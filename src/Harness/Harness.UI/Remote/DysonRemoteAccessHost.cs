@@ -42,6 +42,7 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
     private WebApplication? _app;
     private X509Certificate2? _cert;
     private bool _running;
+    private bool _stopped; // guarded by _gate: set at host shutdown so a late ApplyAsync never starts a listener
     private string? _status;
     private string? _lastError;
     private string? _fingerprint;
@@ -112,6 +113,7 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            _stopped = true;
             await StopLockedAsync().ConfigureAwait(false);
         }
         finally
@@ -128,6 +130,8 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
+            if (_stopped)
+                return VoidResult<string>.AsError("The app is shutting down.");
             await StopLockedAsync().ConfigureAwait(false);
             var settings = await ReadSettingsAsync().ConfigureAwait(false);
             if (settings.IsError)
@@ -238,7 +242,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         {
             try
             {
-                await app.StopAsync().ConfigureAwait(false);
+                // Bounded: open hub WebSockets would otherwise hold Save for the host shutdown timeout.
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await app.StopAsync(timeout.Token).ConfigureAwait(false);
                 await app.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or InvalidOperationException)
@@ -325,7 +331,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             if (forwardFrom.GetService<DysonRemoteSessionFacade>() is { } facade)
                 services.AddSingleton(facade);
             // JSON hub protocol, default keep-alive (15 s) and client timeout (30 s); nulls omitted like the HTTP API.
-            services.AddSignalR()
+            // 20,000-char prompts can exceed the 32 KB default as JSON (non-ASCII/escapes); over the limit SignalR
+            // drops the whole connection instead of returning an error.
+            services.AddSignalR(o => o.MaximumReceiveMessageSize = 256 * 1024)
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
             services.AddSingleton<DysonRemoteHubConnections>();
             services.AddSingleton(new DysonRemoteServerInfo(
@@ -391,7 +399,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         // Failed bearer auth (10/min per IP) lives in DysonFailedBearerLimiter, because it counts auth outcomes.
     }
 
-    internal static string RemoteIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    internal static string RemoteIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress is { } ip
+        ? (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString()
+        : "unknown";
 
     internal static string? FirstPrivateIPv4()
     {

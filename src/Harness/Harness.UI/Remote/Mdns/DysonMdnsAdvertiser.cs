@@ -101,10 +101,7 @@ public sealed partial class DysonMdnsAdvertiser : IDisposable
         return result;
     }
 
-    /// <summary>Instance label safe for a single DNS label: no dots, at most 63 UTF-16 chars.</summary>
-    internal static string ToInstanceLabel(string instanceName)
-    {
-        var label = instanceName.Replace('.', '-').Trim();
-        return label.Length > 63 ? label[..63] : label;
-    }
+    /// <summary>Instance label safe for a single DNS label: no dots, at most 63 UTF-8 bytes (never splits a char).</summary>
+    internal static string ToInstanceLabel(string instanceName) =>
+        DysonRemoteTxtRecord.TruncateUtf8(instanceName.Replace('.', '-').Trim(), 63);
 }

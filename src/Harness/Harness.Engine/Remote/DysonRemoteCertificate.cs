@@ -54,8 +54,17 @@ public static class DysonRemoteCertificate
             {
                 var password = ReadPassword(pwdPath, protector);
                 if (password.IsSuccess)
-                    return Result<X509Certificate2, string>.AsValue(Load(pfxPath, password.Value));
-                // Unreadable password: fall through and regenerate (clients will see a new fingerprint).
+                {
+                    try
+                    {
+                        return Result<X509Certificate2, string>.AsValue(Load(pfxPath, password.Value));
+                    }
+                    catch (CryptographicException)
+                    {
+                        // Corrupt PFX or a half-written pfx/pwd pair: regenerate below.
+                    }
+                }
+                // Unreadable password or PFX: fall through and regenerate (clients will see a new fingerprint).
             }
 
             return Create(pfxPath, pwdPath, protector, commonName);

@@ -36,6 +36,27 @@ public class DysonRemoteCertificateTests
     }
 
     [Fact]
+    public void Corrupt_pfx_is_regenerated()
+    {
+        var (dir, protector) = TempStore();
+        try
+        {
+            using var first = DysonRemoteCertificate.LoadOrCreate(dir, protector, "Dyson test").Value;
+            File.WriteAllBytes(Path.Combine(dir, DysonRemoteCertificate.PfxFileName), [1, 2, 3]);
+
+            var second = DysonRemoteCertificate.LoadOrCreate(dir, protector, "Dyson test");
+            Assert.True(second.IsSuccess, second.IsError ? second.Error : "");
+            using var cert = second.Value;
+            Assert.True(cert.HasPrivateKey);
+            Assert.NotEqual(DysonRemoteCertificate.Fingerprint(first), DysonRemoteCertificate.Fingerprint(cert));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Fingerprint_is_sha256_of_der()
     {
         var (dir, protector) = TempStore();

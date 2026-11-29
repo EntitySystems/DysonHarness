@@ -91,11 +91,15 @@ public sealed class DysonRemoteHubConnections : IDisposable
 
     // The transport flushes asynchronously; aborting right after the write could drop Revoked().
     private const int RevokeFlushDelayMs = 100;
+    private const int RevokeSendTimeoutMs = 1000;
 
     private readonly IHubContext<DysonRemoteHub> _hub;
     private readonly IDisposable? _busSubscription;
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    // Revocation is permanent: remembering ids closes the race where a token validated just before the revoke
+    // event registers its connection just after it. ponytail: grows by one Guid per revoked device per process.
+    private readonly HashSet<Guid> _revoked = [];
     private bool _disposed;
 
     public DysonRemoteHubConnections(IHubContext<DysonRemoteHub> hub, DysonMessageBus? bus = null)
@@ -119,7 +123,8 @@ public sealed class DysonRemoteHubConnections : IDisposable
         ArgumentNullException.ThrowIfNull(context);
         lock (_gate)
         {
-            if (_disposed || _entries.Values.Count(e => e.DeviceId == deviceId) >= MaxConnectionsPerDevice)
+            if (_disposed || _revoked.Contains(deviceId)
+                || _entries.Values.Count(e => e.DeviceId == deviceId) >= MaxConnectionsPerDevice)
                 return false;
             _entries[context.ConnectionId] = new Entry(context.ConnectionId, deviceId, context);
             return true;
@@ -218,7 +223,11 @@ public sealed class DysonRemoteHubConnections : IDisposable
 
         Entry[] targets;
         lock (_gate)
+        {
+            _revoked.UnionWith(revoked);
             targets = [.. _entries.Values.Where(e => revoked.Contains(e.DeviceId))];
+        }
+
         // Runs on the publisher thread: never block it.
         foreach (var target in targets)
             _ = RevokeAsync(target);
@@ -226,9 +235,16 @@ public sealed class DysonRemoteHubConnections : IDisposable
 
     private async Task RevokeAsync(Entry entry)
     {
-        await Send(entry, "Revoked").ConfigureAwait(false);
-        await Task.Delay(RevokeFlushDelayMs).ConfigureAwait(false);
-        entry.Context.Abort();
+        try
+        {
+            // A stalled earlier send must not keep a revoked connection open: bound the wait, then always abort.
+            await Task.WhenAny(Send(entry, "Revoked"), Task.Delay(RevokeSendTimeoutMs)).ConfigureAwait(false);
+            await Task.Delay(RevokeFlushDelayMs).ConfigureAwait(false);
+        }
+        finally
+        {
+            entry.Context.Abort();
+        }
     }
 
     /// <summary>Per-connection FIFO so snapshots of one turn cannot overtake each other.</summary>

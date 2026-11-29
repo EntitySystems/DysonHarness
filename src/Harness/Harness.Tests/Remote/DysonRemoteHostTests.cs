@@ -353,6 +353,18 @@ public class DysonRemoteHostTests
     }
 
     [Fact]
+    public async Task SendPrompt_accepts_max_length_non_ascii_prompt()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true);
+        var (token, _) = await host.PairAsync();
+        await using var hub = await HubClient.ConnectAsync(host, token);
+
+        var sent = await hub.InvokeAsync("SendPrompt", host.SessionId, new string('中', 20_000), null);
+        Assert.False(sent.TryGetProperty("error", out _), sent.ToString());
+        Assert.False((await hub.InvokeAsync("GetServerInfo")).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task GetConversation_sinceTurnId_is_inclusive_and_unknown_id_errors()
     {
         await using var host = await HostFixture.StartAsync(withSessions: true);

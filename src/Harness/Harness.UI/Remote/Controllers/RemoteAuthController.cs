@@ -17,7 +17,11 @@ public sealed class RemoteAuthController(DysonRemoteAccessService access) : Cont
     [EnableRateLimiting(DysonRemoteAccessHost.CreatePolicy)]
     public async Task<IActionResult> Create([FromBody] CreatePairingRequest body, CancellationToken cancellationToken)
     {
-        var remote = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "";
+        var valid = DysonRemoteAccessService.ValidateRequest(body.DeviceName, body.Platform, body.AppVersion);
+        if (valid.IsError)
+            return Problem(statusCode: StatusCodes.Status400BadRequest, title: "invalid_request", detail: valid.Error);
+
+        var remote = DysonRemoteAccessHost.RemoteIp(HttpContext);
         var created = await access.CreateRequestAsync(
             body.DeviceName, body.Platform, body.AppVersion, remote, cancellationToken);
         if (created.IsSuccess)
@@ -30,7 +34,8 @@ public sealed class RemoteAuthController(DysonRemoteAccessService access) : Cont
                 detail: "Too many pairing requests are waiting for approval.");
         }
 
-        return Problem(statusCode: StatusCodes.Status400BadRequest, title: "invalid_request", detail: created.Error);
+        // Storage failures: never echo internal messages to unauthenticated clients.
+        return ServerError();
     }
 
     [HttpGet("{ticketId}")]
@@ -42,7 +47,7 @@ public sealed class RemoteAuthController(DysonRemoteAccessService access) : Cont
             return Ok(poll.Value);
         return poll.Error == DysonRemoteErrors.NotFound
             ? Problem(statusCode: StatusCodes.Status404NotFound, title: DysonRemoteErrors.NotFound, detail: "Unknown ticket.")
-            : Problem(statusCode: StatusCodes.Status500InternalServerError, title: "server_error", detail: poll.Error);
+            : ServerError();
     }
 
     [HttpDelete("{ticketId}")]
@@ -53,6 +58,9 @@ public sealed class RemoteAuthController(DysonRemoteAccessService access) : Cont
             return NoContent();
         return cancelled.Error == DysonRemoteErrors.NotFound
             ? Problem(statusCode: StatusCodes.Status404NotFound, title: DysonRemoteErrors.NotFound, detail: "Unknown or finished ticket.")
-            : Problem(statusCode: StatusCodes.Status500InternalServerError, title: "server_error", detail: cancelled.Error);
+            : ServerError();
     }
+
+    private ObjectResult ServerError() =>
+        Problem(statusCode: StatusCodes.Status500InternalServerError, title: "server_error", detail: "Internal error.");
 }

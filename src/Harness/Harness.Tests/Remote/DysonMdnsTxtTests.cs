@@ -23,4 +23,14 @@ public class DysonMdnsTxtTests
         Assert.True(DysonRemoteTxtRecord.Build("id", "n", "v", "abc").IsError);
         Assert.True(DysonRemoteTxtRecord.Build("id", "n", new string('9', 300), fp).IsError);
     }
+
+    [Fact]
+    public void Instance_label_fits_63_utf8_bytes_without_splitting_chars()
+    {
+        var label = Harness.UI.Remote.Mdns.DysonMdnsAdvertiser.ToInstanceLabel(string.Concat(Enumerable.Repeat("我😀", 30)) + ".x");
+
+        Assert.True(Encoding.UTF8.GetByteCount(label) <= 63);
+        Assert.DoesNotContain('.', label);
+        Assert.False(char.IsHighSurrogate(label[^1]));
+    }
 }

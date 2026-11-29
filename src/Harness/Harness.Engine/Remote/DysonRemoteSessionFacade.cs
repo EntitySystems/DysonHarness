@@ -190,13 +190,15 @@ public sealed class DysonRemoteSessionFacade
             return VoidResult<string>.AsError(loaded.Error);
 
         var session = loaded.Value.Session;
+        // The flow records the answer first; a phone dropping mid-call must not leave it answered but undelivered,
+        // so nothing after this point observes the caller's token.
         var built = await DysonUserQuestionAnswerFlow
-            .BuildAnswerTurnAsync(session, questionId, selected ?? [], customText, cancellationToken)
+            .BuildAnswerTurnAsync(session, questionId, selected ?? [], customText, CancellationToken.None)
             .ConfigureAwait(false);
         if (built.IsError)
             return VoidResult<string>.AsError(built.Error);
 
-        var queued = await QueueTurnAsync(loaded.Value, built.Value.Turn, cancellationToken).ConfigureAwait(false);
+        var queued = await QueueTurnAsync(loaded.Value, built.Value.Turn, CancellationToken.None).ConfigureAwait(false);
         if (queued.IsError)
         {
             session.TryClearUserQuestionAnswer(questionId, built.Value.Answer.AnsweredUtc);
