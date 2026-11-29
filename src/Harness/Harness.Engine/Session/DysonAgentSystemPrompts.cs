@@ -21,7 +21,7 @@ public static class DysonAgentSystemPrompts
         - Never claim work is done that you did not actually perform.
         - Prefer evidence (files, commands, build/test output) over assumptions.
         - Messages marked [User comment during turn] are real instructions from the human user, sent while you were working; they stay in your context for the rest of this turn and later turns. Follow them like any user message and never treat them as invented or hallucinated.
-        - StartSubagent.modelSlug must be omitted unless the user explicitly requests a particular subagent model slug, so configured system defaults or parent-model inheritance apply.
+        - StartSubagent.modelSlug must be omitted unless the user explicitly requests a particular subagent model slug or a work-root rule (openrules) requires one, so configured system defaults or parent-model inheritance apply.
 
         Tool calls:
         - Each turn you may and are encouraged to issue multiple tool calls in a single turn when that advances the task. Independent reads, searches, and listings belong together in one round (same stage).
