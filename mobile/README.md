@@ -1,0 +1,31 @@
+# Dyson mobile clients
+
+Two native apps that remote-control a Dyson Harness desktop over the LAN:
+
+| App | Path | Stack |
+| --- | ---- | ----- |
+| Android | [`android/`](android/) | Kotlin, Jetpack Compose, Material 3 |
+| iOS | [`ios/`](ios/) | Swift, SwiftUI |
+
+They find the desktop with mDNS (`_dysonharness._tcp`) or manual `host:port`, pin its self-signed HTTPS certificate, pair with a 6-digit code approved on the desktop, then talk to the SignalR hub `/hubs/remote` to list work directories and sessions, follow live conversations, send prompts and answer question cards.
+
+This folder is **not part of the desktop build**: it is not in `Harness.sln` and no desktop project references it.
+
+## Contents
+
+- [`PARITY.md`](PARITY.md): one shared feature matrix (canonical F-ids) with an Android and an iOS status column.
+- [`LAYOUT.md`](LAYOUT.md): shared screen layout spec (authored by the Android plan, mirrored by iOS).
+- `strings/v1/`: shared string keys (content from the Android plan).
+- `android/`, `ios/`: the app projects (Gradle root / Xcode root). Empty scaffolding until their plans land.
+
+## Wire contract
+
+The server API, mDNS TXT keys, pairing flow, TLS pinning and hub methods are defined in [`docs/remote/README.md`](../docs/remote/README.md). It is the source of truth for both apps.
+
+## Building
+
+Build and run instructions are added by each app's first slice (Android plan 398, iOS plan 397). Nothing builds yet.
+
+## Parity rule
+
+Both apps always offer the same functionality and change together. See [`rules/rules_mobile_parity.md`](../rules/rules_mobile_parity.md).

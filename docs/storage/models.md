@@ -145,8 +145,45 @@ Known keys (`DysonAppSettingKeys`):
 - `openai_codex_credential:<guid>` — plaintext JSON of one native ChatGPT Codex OAuth credential (`type`, `access_token`, `refresh_token`, `id_token`, `token_type`, `expires_in`, `expired` / `last_refresh` as RFC 3339 UTC strings, `email`, `account_id`, `plan_type`, `user_id`, `base_url`; same shape as CLIProxy `codex-*.json`, SIWC keys ignored). One row per credential, looked up **by handle** (the provider `ApiKey` `dyson-openai-codex:<guid>`), never by subject; `SubjectId` is bookkeeping only. Written by the singleton `IDysonOpenAiCodexCredentialStore` / `DysonOpenAiCodexCredentialStore` (registered by `AddDysonLocalDb`); not reachable through `SetSettingAsync`. Never log the value.
 - `openai_codex_consent_accepted` — `"true"` once the subject accepted the native Codex sign-in notice (localhost redirect on port 1455, plaintext token storage); Connect is refused until set.
 - `file_storage_s3` — JSON `{"endpointUrl","accessKeyId","secretAccessKey"}` for the subject-scoped S3-compatible image bucket. Empty/whitespace deletes the row. Read at each image call (`DysonS3FileStorage.ResolveAsync` via `DysonAgentSessionConfig.ResolveFileStorageAsync` and the composer upload), so root, child and already-running sessions see a save or disconnect immediately; nothing is hydrated or cached on the session. Secret is plaintext in SQLite (same as model API keys). Edited via Settings → File storage.
+- `remote_access_enabled` — `"true"` turns on the LAN remote-access server ([remote README](../remote/README.md)); missing ⇒ off.
+- `remote_access_port` — TCP port of the remote server; missing ⇒ 47100. A port in use is an error on the settings page (no fallback port).
+- `remote_access_display_name` — name advertised over mDNS and shown on phones; missing ⇒ `Environment.MachineName`.
+- `remote_install_id` — GUID "D" string, the stable install id (mDNS TXT `id`, `GET /api/remote/info`); created on first enable.
 
 `DysonToolPolicyStore` depends on `IDysonSubjectSettingsRepository` for the tool-policy document.
+
+## Remote access (`remote_pairing_requests`, `remote_devices`)
+
+Phone pairing for the LAN remote-access server ([docs/remote/README.md](../remote/README.md)). POCOs in `Harness.Abstractions/Storage/`, repository `IDysonRemoteDeviceRepository` (impl `DysonRemoteDeviceRepository` in LocalDb, Scoped; the Engine service uses it through `IServiceScopeFactory`). Local subject only (`DysonSubjects.Local`). Migration `AddRemoteDevices` (two `CreateTable` calls plus indexes).
+
+`remote_pairing_requests` (`DysonRemotePairingRequestEntity`):
+
+| Property | Notes |
+| -------- | ----- |
+| `Id` | Guid PK; also used by the desktop modal |
+| `SubjectId` | required, indexed |
+| `TicketHash` | string(64), required, **unique**: hex SHA-256 of the ticket bytes (the ticket itself is never stored) |
+| `DeviceName`, `Platform`, `AppVersion` | validated input |
+| `PairingCode` | string(6), shown on phone and desktop modal |
+| `RemoteAddress` | shown in the modal |
+| `Status` | int enum `DysonRemotePairingStatus` { `Pending`, `Accepted`, `Denied`, `Expired`, `Collected`, `Cancelled` }; `Cancelled` is set by the phone's `DELETE`, polls on it return 404 |
+| `CreatedUtc`, `DecidedUtc?`, `ExpiresUtc` | `DateTime` UTC |
+| `DeviceId?` | Guid FK to `remote_devices`, SetNull; set at collection |
+
+Pending tickets are not durable across restart: on startup `Pending`/`Accepted` rows past `ExpiresUtc` become `Expired`; a sweep on each create/poll expires stale rows.
+
+`remote_devices` (`DysonRemoteDeviceEntity`):
+
+| Property | Notes |
+| -------- | ----- |
+| `Id` | Guid PK; the contract's `deviceId` |
+| `SubjectId` | required, indexed |
+| `Name`, `Platform`, `AppVersion` | |
+| `TokenId` | string(22), required, **unique**: base64url of 16 bytes, the lookup key |
+| `SecretHash` | string(64): hex SHA-256 of the secret bytes (the secret itself is never stored) |
+| `CreatedUtc`, `LastSeenUtc?`, `RevokedUtc?` | `DateTime` UTC. `LastSeenUtc` is written at most once a minute. Revoked rows are kept for audit and hidden by default; the settings page offers Remove |
+
+Settings keys: `remote_access_enabled`, `remote_access_port`, `remote_access_display_name`, `remote_install_id` (see [App settings](#app-settings-app_settings)). The self-signed certificate is a file, not a row: `{app-data}/remote/remote-cert.pfx`.
 
 ## Configured shells (`configured_shells`)
 

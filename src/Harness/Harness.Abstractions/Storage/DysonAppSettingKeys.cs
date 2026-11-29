@@ -175,6 +175,18 @@ public static class DysonAppSettingKeys
     /// </summary>
     public const string ToolHistoryCompaction = "tool_history_compaction";
 
+    /// <summary>Remote Device Access LAN server: <c>"true"</c> enables it. Missing ⇒ off.</summary>
+    public const string RemoteAccessEnabled = "remote_access_enabled";
+
+    /// <summary>Remote Device Access listen port. Missing ⇒ 47100.</summary>
+    public const string RemoteAccessPort = "remote_access_port";
+
+    /// <summary>Remote Device Access display name (mDNS instance and <c>/api/remote/info</c>). Missing ⇒ machine name.</summary>
+    public const string RemoteAccessDisplayName = "remote_access_display_name";
+
+    /// <summary>Stable install id (GUID "D" string) advertised as TXT <c>id</c>. Created on first enable.</summary>
+    public const string RemoteInstallId = "remote_install_id";
+
     /// <summary>
     /// Local CLIProxyAPI Bearer key for <c>/v1/*</c> (mirrored from
     /// <c>external/cliproxy/keys.json</c> when a managed provider connects).

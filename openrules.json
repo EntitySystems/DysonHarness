@@ -37,6 +37,11 @@
       "Description": "Blazor circuit must not run or await sync/blocking work without a thread-pool hop"
     },
     {
+      "Path": "rules/rules_mobile_parity.md",
+      "Mode": "AgentOptional",
+      "Description": "Android and iOS clients keep feature parity in native code; contract first, then server, then both apps"
+    },
+    {
       "Path": "rules/rules_ponytail.md",
       "Mode": "AutoInclude",
       "Description": "Ponytail lazy-senior efficiency ladder (mandatory)"

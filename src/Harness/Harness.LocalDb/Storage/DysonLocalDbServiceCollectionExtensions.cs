@@ -52,6 +52,7 @@ public static class DysonLocalDbServiceCollectionExtensions
         services.AddScoped<IDysonSubjectSettingsRepository, DysonSubjectSettingsRepository>();
         services.AddScoped<IDysonUsageAnalyticsRepository, DysonUsageAnalyticsRepository>();
         services.AddScoped<IDysonSpeechModelRepository, DysonSpeechModelRepository>();
+        services.AddScoped<IDysonRemoteDeviceRepository, DysonRemoteDeviceRepository>();
 
         services.AddHostedService<DysonSqliteVacuumHostedService>();
 

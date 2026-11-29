@@ -79,6 +79,8 @@ Config key `DysonHosting:Mode` = `Local` | `Cloud` (default **Local**).
 
 Cloud keeps `CircuitOptions.DetailedErrors` off. `dyson.log` is still a single machine file next to that host’s `dyson.db` (not tenant-split); see [models.md](models.md#platform-paths-dysonapppaths).
 
+**Remote device access is disabled in Cloud.** The LAN remote-access server ([docs/remote/README.md](../remote/README.md)) is a local-desktop feature: `DysonRemoteAccessHost` is registered only when `DysonHosting:Mode` is `Local`, the Settings → Remote access NavLink is hidden and the page redirects in Cloud, and all its rows (`remote_devices`, `remote_pairing_requests`) use `DysonSubjects.Local`.
+
 ## User-binding intent (not implemented)
 
 Later:
