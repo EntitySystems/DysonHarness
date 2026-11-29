@@ -1,5 +1,176 @@
 # Shared screen layout (Android + iOS)
 
-Placeholder. The content of this file (the canonical screen layout spec: S-ids, navigation graph, region order, copy as string keys) belongs to the Android client plan (398) and is authored there; the iOS plan (397) mirrors it and does not fork it.
+Canonical screen layout spec for both apps. Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
 
-Until that plan lands this file is intentionally empty of layout. Rules for using it: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Shared string keys: `mobile/strings/v1/`. Feature ids: [PARITY.md](PARITY.md).
+## Shared screen layout spec (canonical; published as `mobile/LAYOUT.md`)
+
+This section is the source of `mobile/LAYOUT.md`. Slice A0 copies it there verbatim. The iOS plan (397) mirrors it and does not fork it. Both apps have the same screens, navigation graph, region order and copy. Copy is given as string keys in backticks; the values live in `mobile/strings/v1/strings.json` (see Shared strings). The platform decides chrome and interaction (see Native rendering). The spec decides structure, order, content and copy. Ids are stable. A removed id is never reused, and a new element gets a new id in the same change on both apps. Each id is also the UI-test tag (Compose `testTag`, iOS `accessibilityIdentifier`).
+
+**Rules for every screen**
+- Regions are listed top to bottom. "Top bar" means the platform title bar. "Trailing" means its end actions.
+- Every screen from S4 on shows S0.a directly under the top bar.
+- At most one primary action per screen, placed where listed. The one screen with a conditional primary is S6: while an unanswered S7 card is visible, S7.e Submit is primary and S6.f Send is secondary; otherwise Send is primary (see S6.f and S7.e).
+- Loading: a first load shows a centered progress indicator with `common_loading`. A refresh keeps the content and shows the platform refresh indicator.
+- Error: S0.b with the message and `common_retry`.
+- No snackbars or toasts. Transient status is inline, so both platforms match.
+
+**Navigation graph (identical on both apps)**
+```
+start: paired host with token ? [S1, S4(host)] : [S1]
+S1 --tap paired host--> S4          S1 --tap discovered host--> S3
+S1 --hosts_enter_address--> S2 --manual_fp_matches--> S3
+S3 --accepted--> S4 (replaces S3)
+S4 --row--> S5 --row--> S6
+S4/S5/S6 --revoked | identity changed | api mismatch--> S8.a | S8.b | S8.c (replaces everything above S1)
+S8.a --blocked_pair_again--> S3     S8.b --blocked_forget_and_pair--> S3 (after wipe)
+S8.* --blocked_back_hosts--> S1     S1 --overflow hosts_about--> S9 (sheet)
+S4 --workdirs_switch_host--> S1
+back: pops one level (leaving S3 while pending sends the ticket DELETE first)
+```
+
+**S0 Shared components**
+- **S0.a Connection banner** (F14). A persistent strip, hidden while connected. It shows one of:
+  - `banner_connecting`.
+  - `banner_reconnecting` ("Reconnecting in {1} s") with the action `banner_retry_now`.
+  - `banner_unreachable` ("Can't reach {1}. Check that Dyson is running with remote access on.") with `banner_retry_now`, for a refused connection or network error to the host (C20).
+  - `banner_rate_limited` ("Too many attempts. Retrying in {1} s.") for a `429`.
+  - `banner_offline` when the phone itself has no network.
+  None of these wipes the token or leaves the current screen.
+- **S0.b Inline error row.** Icon, message, `common_retry`. A `500` uses `common_server_error` ("The desktop hit an error. Try again.").
+- **S0.c Empty state.** Icon, title, body, and at most one action.
+
+**S1 Hosts** (F1, F2, F4, F12). Purpose: pick a desktop, paired ones first, then ones found on this network. Paired hosts are a section of this screen, not a separate screen. One screen keeps the graph shallow and identical on both apps.
+- **S1.a Top bar.** Title `hosts_title` ("Dyson desktops"). Trailing: `hosts_enter_address`, and an overflow with `hosts_about`.
+- **S1.b Paired section.** Header `hosts_paired`. Rows show the name, then a status line (`hosts_online` or `hosts_offline`, plus the relative last-used time), with a trailing overflow holding `hosts_forget`. Forget asks to confirm with `hosts_forget_confirm_title` and `hosts_forget_confirm_body`; the actions are `common_cancel` and `hosts_forget` (destructive). The section is hidden when nothing is paired.
+- **S1.c On this network section.** Header `hosts_on_network` with a scanning indicator. Rows show the name and `ver`. An incompatible host shows the chip `hosts_incompatible`; tapping it opens S8.c.
+- **S1.d Empty state** (no paired hosts and none found). `hosts_empty_title` ("Looking for Dyson on this network…"), `hosts_empty_body` (tips: same Wi-Fi, desktop Settings › Remote access on), action `hosts_enter_address`.
+- Actions: primary is tapping a row. Secondary: Enter address (top bar) and Forget (row overflow).
+- Error: discovery failed shows S0.b with `hosts_discovery_failed`.
+
+**S2 Manual entry** (sheet over S1) (F3, F5)
+- **S2.a Address step.**
+  - Title `manual_title`.
+  - Fields `manual_host` (hint `manual_host_hint`, "192.168.1.10 or name.local") and `manual_port` (prefilled 47100).
+  - Primary `manual_connect` at the sheet bottom. Secondary `common_cancel`.
+  - Loading: progress inside the primary button, fields disabled.
+  - Errors inline under the fields: `manual_error_unreachable`, `manual_error_not_dyson`, `manual_error_fingerprint_mismatch`.
+- **S2.b Fingerprint step.**
+  - Title `manual_fp_title` ("Check the fingerprint"). Body `manual_fp_body` ("Compare it with Settings › Remote access on the desktop.").
+  - The host name and version.
+  - The fingerprint in monospace, 4-character groups, 4 groups per line.
+  - Primary `manual_fp_matches`, which saves the pin and goes to S3.
+  - Secondary `manual_fp_no_match`, which closes and saves nothing.
+
+**S3 Pairing** (F7, F8, F9, F10)
+- **S3.a Request.**
+  - Top bar title `pair_title` ("Pair with {1}"), with back.
+  - Field `pair_device_name` with helper `pair_device_name_help`.
+  - Primary `pair_request`, full width at the bottom. Loading: `pair_requesting`.
+  - A `429` on the request shows an inline line above the button and retries automatically after `Retry-After`: `pair_too_many_pending` ("Other devices are waiting for approval on the desktop. Retrying in {1} s.") for `too_many_pending`, otherwise `pair_rate_limited`.
+- **S3.b Waiting.**
+  - Heading `pair_waiting_title` ("Approve on {1}").
+  - Code block: label `pair_code_label`, then the 6-digit code large and grouped (`123 456`), then `pair_code_hint` ("Check the desktop shows this code.").
+  - Indeterminate progress and the elapsed time `pair_elapsed` ("{1} s").
+  - An inline `pair_rate_limited` line when needed ("Too many requests. Retrying in {1} s.").
+  - Secondary `common_cancel` at the bottom.
+- **S3.c Outcomes.** Each replaces the S3.b body with the same layout: icon, title, body, primary, secondary.
+  - Denied: `pair_denied_title` and `pair_denied_body`. Primary `pair_request_again`, secondary `common_back`.
+  - Expired: `pair_expired_title` and `pair_expired_body`. Same actions.
+  - Ended (404): `pair_ended_title` and `pair_ended_body`. Same actions.
+  - Unreachable (connection refused or network error; there is no `503`): `pair_unreachable_title` ("Can't reach {1}") and `pair_unreachable_body` ("Check that Dyson is running on the desktop with Settings › Remote access on, and that both devices are on the same network."). Primary `common_retry` (it resumes the same ticket if one exists), secondary `common_back`.
+  - Error (`500` `server_error` or a malformed response): `pair_error_title` and `common_server_error` or the message. Primary `common_retry`.
+- Exit: accepted goes to S4, replacing S3. Back or Cancel while pending sends the ticket DELETE and pops.
+
+**S4 Work directories** (F15)
+- **S4.a Top bar.** Title is the host name, subtitle `workdirs_title`. Trailing `workdirs_switch_host`.
+- **S4.b** S0.a.
+- **S4.c List.** Most recently opened first. Each row: the name (headline), the path middle-ellipsized (supporting), and the relative last-opened time (trailing). Pull to refresh.
+- Empty: `workdirs_empty_title` and `workdirs_empty_body` ("Open a folder in Dyson on the desktop.").
+- Primary: tap a row to go to S5.
+
+**S5 Sessions** (F16, F18)
+- **S5.a Top bar.** Title is the work directory name, with back.
+- **S5.b** S0.a.
+- **S5.c Meta Agent section.** Header `sessions_meta`, holding the `isMetaAgent` rows.
+- **S5.d Other sessions.** Header `sessions_other`, sorted by last activity.
+- Each row: a leading status dot (spoken as `sessions_busy` or `sessions_idle`), the title, a supporting line with `agentMode` · relative time, and a trailing pill `sessions_queued` ("{1} queued") when above 0.
+- Empty: `sessions_empty_title` and `sessions_empty_body`.
+- Primary: tap a row to go to S6. Pull to refresh.
+
+**S6 Conversation** (F14, F17, F18, F19)
+- **S6.a Top bar.** Title is the session title. Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0. Back.
+- **S6.b** S0.a.
+- **S6.c Busy strip.** A thin indeterminate progress bar while `isBusy`.
+- **S6.d Feed**, oldest at the top, newest at the bottom:
+  - **S6.d1** Older-history loader at the top while `hasMore` (`conv_load_older`; it also loads automatically on scroll).
+  - Then for each turn, in this order:
+    - **S6.d2** User bubble from `instruction`, trailing-aligned, accent.
+    - **S6.d3** Agent message from `assistantText` as markdown, leading-aligned, with the chip `conv_tool_calls` ("{1} tool calls") and progress while not complete.
+    - **S6.d4** The question card (S7), when present.
+  - **S6.d5** Optimistic bubble, showing `conv_sending` and then `conv_queued_bubble` when queued.
+  - **S6.d6** Failed bubble with `conv_send_failed` and `common_retry`.
+- **S6.e Jump to latest.** `conv_new_messages`, floating above the composer when not at the bottom.
+- **S6.f Composer.** Pinned to the bottom, above the keyboard.
+  - A multiline field with hint `conv_composer_hint`.
+  - One trailing button: `conv_send` when there is text, `conv_stop` when busy and the field is empty, otherwise a disabled `conv_send`.
+  - **Primary-action rule.** Send is the screen's primary action, except while an unanswered S7 card (no `question.answer`, not submitting) is visible in the viewport. Then Send renders as a secondary (tonal / bordered) action and stays enabled, and S7.e Submit is the primary. Stop keeps its own style in both cases.
+  - `conv_char_count` appears near the 20,000 limit. Errors show inline under the field.
+- Empty: `conv_empty`, with the composer active. Loading: centered progress, composer disabled. Error: S0.b.
+- Exit: back to S5, which unsubscribes.
+
+**S7 Question card** (F20), inside S6.d. Regions in order:
+- **S7.a** Label `question_label`.
+- **S7.b** The question text (markdown).
+- **S7.c** Choices in server order: single-select or multi-select rows.
+- **S7.d** The `question_other` field, when `allowCustomAnswer`.
+- **S7.e** `question_submit` at the card bottom, trailing. While the card is unanswered and visible it is the S6 screen's primary action, and S6.f Send is demoted to secondary. If several unanswered cards are visible, only the one lowest in the feed is primary; the others render secondary.
+- **S7.f States.**
+  - Submitting: controls disabled, `question_submitting`.
+  - Error: `question_error` inline, controls unlocked again.
+  - Answered: `question_answered`, the selected choices and custom text read-only, controls removed.
+
+**S8 Host blocked** (full screen; layout: icon, title, body, primary, secondary). S8 is only for revoked, identity changed and version mismatch. An unreachable host, a `429` or a `500` never opens S8; they stay on the current screen with S0.a or S0.b.
+- **S8.a Access revoked** (F13). Opened by a `401` (`revoked` or `invalid_token`) or a `Revoked()` event. `blocked_revoked_title` and `blocked_revoked_body`. Primary `blocked_pair_again`, secondary `blocked_back_hosts`.
+- **S8.b Server identity changed** (F6). `blocked_identity_title` and `blocked_identity_body` ("The desktop's certificate changed. If you regenerated it, pair again."). Primary `blocked_forget_and_pair` (confirm first), secondary `blocked_back_hosts`.
+- **S8.c Version gate** (F4).
+  - The app is older: `blocked_update_app_title` and `blocked_update_app_body`. Primary `blocked_update_app` opens the store or releases page.
+  - The desktop is older: `blocked_update_desktop_title` and `blocked_update_desktop_body`. No primary.
+  - Secondary for both: `blocked_back_hosts`.
+
+**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. There is **no Settings screen in v1**: the theme is fixed, and the device name is asked at pairing.
+
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S2 F3, F5 · S3 F7–F10 · S4 F15 · S5 F16, F18 · S6 F14, F17–F19 · S7 F20 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+
+## Native rendering (Android vs iOS)
+
+Platform conventions win on chrome and interaction: back behaviour, the typography scale (Material type in `sp` vs Dynamic Type text styles), system components, haptics, and icons (Material Symbols vs SF Symbols). The spec wins on structure, order, content and copy. Neither app restyles native controls to look custom.
+
+| Spec element | Android (Compose Material 3) | iOS (SwiftUI / HIG) |
+|---|---|---|
+| Top bar title and subtitle (S1.a, S3.a, S4.a, S5.a, S6.a) | `TopAppBar` (`LargeTopAppBar` on S1); subtitle as a second `Text` in `bodySmall` | `.navigationTitle` (`.large` on S1, `.inline` elsewhere); subtitle via `.navigationSubtitle` or a `.principal` toolbar item |
+| Trailing actions and overflow | `actions` `IconButton`s + `DropdownMenu` | `ToolbarItem(placement: .topBarTrailing)` + `Menu` |
+| Back | system back and predictive-back gesture; navigation icon in the top bar | navigation bar back button + edge swipe-back |
+| Sections and rows (S1.b, S1.c, S4.c, S5.c, S5.d) | `LazyColumn` + `ListItem` (headline / supporting / trailing) with `titleSmall` section headers | `List` (`.insetGrouped`) with `Section(header:)` rows |
+| Row overflow (Forget) | trailing `IconButton` + `DropdownMenu` | `.swipeActions` + `.contextMenu` |
+| Confirm (Forget, S8.b) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
+| Pull to refresh | `PullToRefreshBox` | `.refreshable` |
+| Status dot, queued pill, chips | `Box` dot + `Badge` / `AssistChip` | `Circle` + capsule `Text` / `.badge` |
+| Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
+| Text fields | `OutlinedTextField` | `TextField` inside a `Form` |
+| Primary / secondary buttons | `Button` (filled) / `TextButton` or `OutlinedButton` | `.borderedProminent` + `.controlSize(.large)` / `.bordered` or plain |
+| Progress | `CircularProgressIndicator` / `LinearProgressIndicator` | `ProgressView()` / linear `ProgressView` |
+| S0.a banner | full-width `Surface` strip under the top bar | `.safeAreaInset(edge: .top)` strip |
+| S0.c empty state, S8 blocked screens | `Column` with icon, `Text`s, `Button`s | `ContentUnavailableView` with `actions` |
+| Feed (S6.d) | `LazyColumn` with stable keys | `ScrollView` + `LazyVStack` + `.defaultScrollAnchor(.bottom)` |
+| Markdown | `ui/common/Markdown.kt` (Q4) | `Text(AttributedString(markdown:))` |
+| Jump to latest (S6.e) | `SmallFloatingActionButton` | overlay `Button` with SF Symbol `arrow.down` |
+| Composer (S6.f) | `OutlinedTextField` + send button in a bottom bar with `imePadding()`: `FilledIconButton` when Send is primary, `FilledTonalIconButton` while an unanswered S7 card is visible | `TextField(axis: .vertical)` + button in `.safeAreaInset(edge: .bottom)`: `.borderedProminent` when Send is primary, `.bordered` while an unanswered S7 card is visible |
+| Question Submit (S7.e) | `Button` (filled) while it is the S6 primary; `FilledTonalButton` otherwise (for example, a second visible card) | `.borderedProminent` while it is the S6 primary; `.bordered` otherwise |
+| Question choices (S7.c) | `RadioButton` / `Checkbox` rows in `selectableGroup()` | `Button` rows with a `checkmark` SF Symbol and `.isSelected` trait |
+| Pairing code (S3.b) | `displaySmall`, monospace digits | `.largeTitle.monospacedDigit()` |
+| Icons | Material Symbols (`Icons.Rounded.*`) | SF Symbols |
+| Haptics (accepted, denied, send failed) | `performHapticFeedback(CONFIRM / REJECT)` | `.sensoryFeedback(.success / .error)` |
+
+**Theme, natively.** Dark only, accent `#e25b5b`.
+- Android: one Material 3 `darkColorScheme` built from the desktop tokens (see Theming), with stock M3 components on top.
+- iOS: `.preferredColorScheme(.dark)`, the accent as the app `tint` / `AccentColor` asset, and system semantic colors for backgrounds and labels.

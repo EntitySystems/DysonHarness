@@ -1,0 +1,6 @@
+{
+  "type": "about:blank",
+  "title": "invalid_token",
+  "status": 401,
+  "detail": "A valid device token is required."
+}
