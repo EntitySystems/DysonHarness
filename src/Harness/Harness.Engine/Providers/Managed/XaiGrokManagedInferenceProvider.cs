@@ -11,9 +11,8 @@ public sealed record XaiSwitchOutcome(Guid ProviderId, bool LoginImported, strin
 /// <summary>
 /// Native xAI/Grok Build provider for Settings → Models (no CLIProxy). Scoped: needs the subject for the
 /// provider row and the consent flag. Tokens live in <see cref="XaiGrokAuthService"/>; the provider row only
-/// carries the opaque <c>dyson-xai:&lt;guid&gt;</c> handle as its ApiKey. With <c>openBrowser</c> Begin launches the
-/// system browser (<see cref="DysonOsLauncher"/>); a failed launch is reported on
-/// <see cref="ManagedConnectionBegin.BrowserLaunchError"/> and the card link still works.
+/// carries the opaque <c>dyson-xai:&lt;guid&gt;</c> handle as its ApiKey. Begin never launches a browser: the Models
+/// card shows the device code plus the verification link (<see cref="ManagedConnectionBegin.AuthUrl"/>) for the user to open.
 /// </summary>
 public sealed class XaiGrokManagedInferenceProvider(
     XaiGrokAuthService auth,
@@ -21,10 +20,8 @@ public sealed class XaiGrokManagedInferenceProvider(
     IDysonModelRepository models,
     IDysonSubjectContext subject,
     IDysonSubjectSettingsRepository subjectSettings,
-    XaiGrokClientOptions? options = null,
-    Func<string, Task<VoidResult<string>>>? openUrl = null) : IManagedConnectionProvider
+    XaiGrokClientOptions? options = null) : IManagedConnectionProvider
 {
-    private readonly Func<string, Task<VoidResult<string>>> _openUrl = openUrl ?? DysonOsLauncher.OpenUrlAsync;
     private readonly XaiGrokAuthService _auth = auth ?? throw new ArgumentNullException(nameof(auth));
     private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
     private readonly IDysonModelRepository _models = models ?? throw new ArgumentNullException(nameof(models));
@@ -68,6 +65,7 @@ public sealed class XaiGrokManagedInferenceProvider(
             .ConfigureAwait(false);
     }
 
+    /// <remarks><paramref name="openBrowser"/> is ignored: the device code and link are shown on the card instead.</remarks>
     public async Task<Result<ManagedConnectionBegin, string>> BeginConnectionAsync(
         bool openBrowser = true,
         IProgress<CliProxyDownloadProgress>? progress = null,
@@ -93,17 +91,13 @@ public sealed class XaiGrokManagedInferenceProvider(
         if (url is null)
             return Result<ManagedConnectionBegin, string>.AsError("xAI returned no usable https verification link.");
 
-        var begin = new ManagedConnectionBegin(
+        return Result<ManagedConnectionBegin, string>.AsValue(new ManagedConnectionBegin(
             url,
             s.State,
             s.UserCode,
             "device",
             s.ExpiresInSeconds,
-            s.IntervalSeconds);
-        if (openBrowser)
-            begin = await begin.OpenInBrowserAsync(_openUrl).ConfigureAwait(false);
-
-        return Result<ManagedConnectionBegin, string>.AsValue(begin);
+            s.IntervalSeconds));
     }
 
     public async Task<Result<ManagedConnectionComplete, string>> CompleteConnectionAsync(

@@ -95,6 +95,29 @@ public class XaiGrokManagedInferenceProviderTests
     }
 
     [Fact]
+    public async Task Begin_never_launches_a_browser_even_when_asked_and_the_provider_has_no_launcher_seam()
+    {
+        // The fixture link https://x.ai/d?c=ABCD must never reach the OS: Begin only hands the link to the card.
+        var type = typeof(XaiGrokManagedInferenceProvider);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic;
+        Assert.DoesNotContain(type.GetConstructors().Single().GetParameters(),
+            p => typeof(Delegate).IsAssignableFrom(p.ParameterType));
+        Assert.DoesNotContain(type.GetFields(flags), f => typeof(Delegate).IsAssignableFrom(f.FieldType));
+
+        using var rig = CreateRig();
+        await rig.Provider.ImportAsync();
+        await rig.Provider.AcceptConsentAsync();
+
+        var begin = await rig.Provider.BeginConnectionAsync(openBrowser: true);
+
+        Assert.True(begin.IsSuccess);
+        Assert.Equal("https://x.ai/d?c=ABCD", begin.Value.AuthUrl);
+        Assert.Equal("ABCD", begin.Value.UserCode);
+        Assert.Null(begin.Value.BrowserLaunchError);
+    }
+
+    [Fact]
     public async Task Device_flow_returns_code_link_and_interval_then_stores_the_credential_under_the_row_handle()
     {
         using var rig = CreateRig();
