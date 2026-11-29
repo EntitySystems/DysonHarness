@@ -39,7 +39,10 @@ public class DysonUiSyncGitCallScanTests
                 continue;
 
             var name = Path.GetFileName(file);
-            var allowBlockingWait = name.Equals("DysonUiWebHost.cs", StringComparison.OrdinalIgnoreCase);
+            // DysonMdnsAdvertiser.Windows.cs: bounded (3 s / 2 s) waits on the dnsapi completion callback; only
+            // DysonRemoteAccessHost calls it, always off the circuit (hosted-service Task.Run / page Task.Run).
+            var allowBlockingWait = name.Equals("DysonUiWebHost.cs", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("DysonMdnsAdvertiser.Windows.cs", StringComparison.OrdinalIgnoreCase);
             var text = File.ReadAllText(file);
             foreach (var token in Banned)
             {

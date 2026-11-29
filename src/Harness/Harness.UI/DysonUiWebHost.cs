@@ -55,6 +55,11 @@ public static class DysonUiWebHost
         builder.Services.AddRazorComponents()
             .AddInteractiveServerComponents();
         builder.Services.AddApexCharts();
+        // Controllers are filtered by exact namespace; the default ControllerFeatureProvider is replaced
+        // so remote LAN controllers (Harness.UI.Remote.Controllers) are never mapped on the loopback UI app.
+        builder.Services.AddControllers()
+            .ConfigureApplicationPartManager(m =>
+                global::Harness.UI.Remote.DysonControllerNamespaceFilter.Apply(m, "Harness.UI.Remote.Controllers.UiHost"));
 
         builder.Services.AddHttpClient();
         builder.Services.AddHttpClient(SkillsHubSkillExplorerProvider.ProviderId, client =>
@@ -182,6 +187,7 @@ public static class DysonUiWebHost
         builder.Services.AddSingleton<IDysonSessionRuntimeScopeFactory, DysonUiSessionRuntimeScopeFactory>();
         builder.Services.AddSingleton<DysonSessionRuntimeRegistry>();
         builder.Services.AddSingleton<DysonMessageBus>();
+        global::Harness.UI.Remote.DysonRemoteAccessHost.Register(builder.Services, hostingMode);
         builder.Services.AddSingleton<DysonGitRepoChangePublisher>();
         // Cloud registers no provider: gh would carry the operator's credentials across subjects.
         if (hostingMode == DysonHostingMode.Local)
@@ -344,34 +350,7 @@ public static class DysonUiWebHost
         app.UseAntiforgery();
 
         app.MapStaticAssets();
-        app.MapGet(DysonFilePreviewStore.RoutePrefix + "/{id}", (string id, DysonFilePreviewStore store) =>
-        {
-            // ponytail: unguessable GUID tokens only; no subject binding — fine for local, tighten if cloud shares previews.
-            if (!store.TryGet(id, out var entry))
-                return Results.NotFound();
-
-            // On-disk entries were validated under the work root at open time; stream with ranges (seeking).
-            if (entry.FilePath is { } filePath)
-            {
-                try
-                {
-                    var stream = new FileStream(
-                        filePath,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete,
-                        64 * 1024,
-                        useAsync: true);
-                    return Results.Stream(stream, entry.ContentType, enableRangeProcessing: true);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    return Results.NotFound();
-                }
-            }
-
-            return Results.File(entry.Bytes, entry.ContentType, enableRangeProcessing: true);
-        });
+        app.MapControllers();
         app.MapRazorComponents<App>()
             .AddInteractiveServerRenderMode();
 

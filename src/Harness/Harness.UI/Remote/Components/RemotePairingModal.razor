@@ -1,0 +1,100 @@
+@implements IDisposable
+@inject IServiceProvider Services
+@inject DysonMessageBus Bus
+
+@if (_access is not null)
+{
+    <DysonTransition TItem="DysonRemotePairingRequestEntity" Item="_current" ExitMs="140" RestoreFocus="true" Context="ctx">
+        <div class="confirm-dialog-backdrop dyson-fade-scale @ctx.StateClass" role="presentation" tabindex="-1">
+            <div class="confirm-dialog remote-pairing"
+                 role="dialog"
+                 aria-modal="true"
+                 aria-labelledby="remote-pairing-title">
+                <div class="confirm-dialog__header">
+                    <h3 id="remote-pairing-title">Pair a device?</h3>
+                </div>
+                <div class="confirm-dialog__body">
+                    <p class="confirm-dialog__message">
+                        <b>@ctx.Item.DeviceName</b> (@ctx.Item.Platform, from @ctx.Item.RemoteAddress) wants to control Dyson.
+                        Code <b class="remote-pairing__code">@FormatCode(ctx.Item.PairingCode)</b>.
+                        Check it matches your phone.
+                    </p>
+                    @if (!string.IsNullOrEmpty(_error))
+                    {
+                        <p class="confirm-dialog__progress-text">@_error</p>
+                    }
+                </div>
+                <div class="confirm-dialog__actions">
+                    <button type="button" class="btn btn-ghost" disabled="@_busy" @onclick="() => { if (!ctx.IsExiting) _ = DecideAsync(ctx.Item.Id, false); }">Deny</button>
+                    <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="() => { if (!ctx.IsExiting) _ = DecideAsync(ctx.Item.Id, true); }">Allow</button>
+                </div>
+            </div>
+        </div>
+    </DysonTransition>
+}
+
+@code {
+    private DysonRemoteAccessService? _access;
+    private IDisposable? _sub;
+    private DysonRemotePairingRequestEntity? _current;
+    private string? _error;
+    private bool _busy;
+    private bool _disposed;
+
+    // Cloud mode never registers the service: render nothing.
+    protected override void OnInitialized() => _access = Services.GetService<DysonRemoteAccessService>();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _access is null)
+            return;
+
+        var sub = Bus.Subscribe<DysonRemoteAccessChangedEvent>(
+            DysonBusScopes.Subject(DysonSubjects.Local), evt => _ = InvokeAsync(RefreshAsync));
+        if (sub.IsSuccess)
+            _sub = sub.Value;
+        await RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_disposed || _access is null)
+            return;
+        var access = _access;
+        var pending = await Task.Run(() => access.ListPendingRequestsAsync());
+        if (_disposed)
+            return;
+        // Oldest first; the first answer on any open circuit wins and the event clears the others.
+        _current = pending.IsSuccess ? pending.Value.OrderBy(r => r.CreatedUtc).FirstOrDefault() : null;
+        StateHasChanged();
+    }
+
+    private async Task DecideAsync(Guid id, bool allow)
+    {
+        if (_access is null)
+            return;
+        var access = _access;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var decided = await Task.Run(() => access.DecideAsync(id, allow));
+            if (decided.IsError)
+                _error = decided.Error;
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await RefreshAsync();
+    }
+
+    private static string FormatCode(string code) => code.Length == 6 ? $"{code[..3]} {code[3..]}" : code;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _sub?.Dispose();
+    }
+}

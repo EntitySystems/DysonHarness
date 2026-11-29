@@ -34,6 +34,12 @@
   <string>Agent browser pages can use your location.</string>
   <key>NSLocationWhenInUseUsageDescription</key>
   <string>Agent browser pages can use your location.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Dyson Harness advertises itself so your phone can find it on the local network.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_dysonharness._tcp</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

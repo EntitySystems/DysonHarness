@@ -1,0 +1,5 @@
+.remote-pairing__code {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.08em;
+    font-size: 1.15em;
+}

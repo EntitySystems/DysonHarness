@@ -28,6 +28,15 @@ public sealed record DysonSubagentModelChangedEvent(Guid PersistenceId, int Runt
 /// <summary>A session's todo list changed (create/update/delete/restore/replace). Carries no rows; read DysonAgentSession.Todos.</summary>
 public sealed record DysonSessionTodosChangedEvent(Guid PersistenceId, int RuntimeId) : IDysonMessageBusEvent;
 
+/// <summary>
+/// Remote Device Access state changed (pairing request created/decided/cancelled/collected, device revoked or
+/// removed). Published on <see cref="DysonBusScopes.Subject"/>. <paramref name="RevokedDeviceIds"/> lists devices
+/// whose open hub connections must be closed.
+/// </summary>
+public sealed record DysonRemoteAccessChangedEvent(
+    string SubjectId,
+    IReadOnlyList<Guid>? RevokedDeviceIds = null) : IDysonMessageBusEvent;
+
 public sealed record DysonSessionTurnAddedEvent(
     Guid PersistenceId,
     Guid TurnId,
