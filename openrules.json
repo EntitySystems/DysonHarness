@@ -49,13 +49,13 @@
     {
       "Path": "rules/rules_management_model.md",
       "Mode": "AutoInclude",
-      "Description": "claude-sonnet-5-5 (high; medium for simple ops) for management/ops, implementation, BeginBuildPlan coordinators and simple tasks, claude-opus-5-5 high only for planning, on every root Meta Agent StartAsyncMetaAgentDrone and BeginBuildPlan; omit still selects the Settings Meta Agent Drone default; workers, explores, and reviews inherit the parent model (Sonnet under a Sonnet coordinator)",
+      "Description": "claude-opus-5-5 high for planning and orchestration (BeginBuildPlan coordinators, coordinator drones), claude-sonnet-5-5 high for implementation, simple tasks and ops (medium for simple ops), on every root Meta Agent StartAsyncMetaAgentDrone and BeginBuildPlan; omit still selects the Settings Meta Agent Drone default; coordinator workers started with StartSubagent must be passed claude-sonnet-5-5 high explicitly; explores and reviews inherit the parent model",
       "Providers": ["dyson"]
     },
     {
       "Path": "rules/rules_bug_review.md",
       "Mode": "AutoInclude",
-      "Description": "Meta Agent Drones run a Dyson Bug Review (StartAsyncBugReviewAgent) on their worktree diff before the final report that merges",
+      "Description": "Meta Agent Drones run a Dyson Bug Review (StartAsyncBugReviewAgent) on their worktree diff before the final report that merges; diffs touching only markdown/docs/rules files skip it (report says 'Skipped: docs/rules-only diff')",
       "Providers": ["dyson"]
     },
     {
