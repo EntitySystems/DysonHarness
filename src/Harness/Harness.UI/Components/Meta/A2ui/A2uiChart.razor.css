@@ -106,6 +106,10 @@
   stroke-width: 1;
 }
 
+.a2ui-chart--spark .a2ui-chart__dot {
+  r: 2;
+}
+
 .a2ui-chart__grid {
   stroke: var(--border-subtle);
   stroke-width: 1;

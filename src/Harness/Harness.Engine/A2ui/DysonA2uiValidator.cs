@@ -316,6 +316,17 @@ public static partial class DysonA2uiValidator
             var isPie = name == "PieChart" || (name == "Chart" && AsString(c["chartType"]) is "pie" or "donut");
             if (isPie && c["data"] is JsonArray slices && slices.Count > DysonA2uiProtocol.MaxPieSlices)
                 return Err($"{path}/data/{DysonA2uiProtocol.MaxPieSlices}", $"a pie chart has at most {DysonA2uiProtocol.MaxPieSlices} slices.");
+            // Point caps count the plotted fields (selected series, no numeric xKey). A bound series selector is unknown here: no literal check, the render truncates.
+            if (DysonA2uiChartGeometry.KindOf(name, AsString(c["chartType"])) is { } chartKind
+                && (c["chartType"] is null || AsString(c["chartType"]) is not null)
+                && chartKind is not (DysonA2uiChartKind.Pie or DysonA2uiChartKind.Donut or DysonA2uiChartKind.Gauge)
+                && c["data"] is JsonArray chartRows
+                && c["series"] is null or JsonArray
+                && DysonA2uiChart.CapViolation(chartRows, AsString(c["xKey"]), DysonA2uiChart.ParseSeries(c["series"])) is { } capAt)
+            {
+                return Err($"{path}/data/{capAt}", $"too many chart points (at most {DysonA2uiProtocol.MaxChartPointsPerSeries} per series, {DysonA2uiProtocol.MaxChartPoints} in total).");
+            }
+
             if (name == "PipelineRun" && c.ContainsKey("runId") == c.ContainsKey("jobIds"))
                 return Err(path, "PipelineRun needs exactly one of runId or jobIds.");
             if (name == DysonA2uiImage.ComponentName && c.ContainsKey("url") == c.ContainsKey("path"))
@@ -630,9 +641,7 @@ public static partial class DysonA2uiValidator
                     return le;
             }
 
-            return DysonA2uiChart.CapViolation(data) is { } at
-                ? Err($"{path}/{at}", $"too many chart points (at most {DysonA2uiProtocol.MaxChartPointsPerSeries} per series, {DysonA2uiProtocol.MaxChartPoints} in total).")
-                : null;
+            return null;
         }
 
         private DysonA2uiError? PositiveLongListValue(DysonA2uiPropSpec spec, JsonNode? node, string path)

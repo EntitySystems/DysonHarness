@@ -95,11 +95,11 @@ Tones: default, positive, negative, warning, info, accent, secondary, success, d
 | BarChart | **data**; stacked, layout |
 | LineChart | **data**; showDots |
 | AreaChart | **data**; stacked |
-| PieChart | **data** [{label, value}] |
+| PieChart | **data** [{label, value}] (or xKey/series shape); innerRadius (any number > 0 = donut) |
 | Sparkline | **data** |
-| Gauge | **value**; min, max, label, unit, tone, format |
+| Gauge | **value**; min, max (arc clamped, label raw; `max <= min` falls back to min..min+1), label, unit, tone, format, title, subtitle (no height/showLegend) |
 
-All charts also take title, subtitle, height 120..480, format number/currency/percent/compact, unit, showLegend. Caps: 8 series, 500 points per series, 2000 total, 24 slices.
+Chart, BarChart, LineChart, AreaChart, PieChart and Sparkline also take title, subtitle, format number/currency/percent/compact (percent not scaled), unit, showLegend and `height` 120..480 (applied to bar/line/area only; pie/donut/Sparkline keep their size). Caps: 8 series, 500 points per series, 2000 total (counted over the plotted fields: selected series, numeric xKey excluded), 24 slices. Literal data over a cap is rejected; bound data is truncated with a note. Duplicate category+series: last wins.
 
 ## Media and composites
 
