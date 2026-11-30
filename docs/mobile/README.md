@@ -57,4 +57,8 @@ Run from `mobile/android` (`gradlew.bat` on Windows):
 
 ## FakeDysonServer (dev server)
 
-A fake desktop (HTTPS with a pinned self-signed certificate, pairing endpoints and a SignalR hub) for tests and manual runs: added in slice A4/A5.
+Test-only fakes in `app/src/test`: `testing/FakeDysonServer.kt` (HTTPS with a pinned self-signed certificate, `/info`, pairing and `/me` endpoints) and `hub/FakeHubServer.kt` (SignalR JSON hub over WebSocket). There is no runnable `main()` dev server yet (open question Q10).
+
+## Real-desktop smoke test
+
+`hub/RealServerSmokeTest.kt` is skipped unless `DYSON_REAL_HOST`, `DYSON_REAL_PORT` and `DYSON_REAL_FP` are set, plus `DYSON_REAL_TOKEN` (bearer negotiate over pinned TLS), `DYSON_REAL_REVOKED_TOKEN` (negotiate `401` wipes the token) or `DYSON_REAL_TOKEN_OUT` (pairing helper that writes an approved token to that file). Tokens are never printed; keep the token file outside the repo and delete it afterwards.

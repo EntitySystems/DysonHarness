@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,7 +112,7 @@ fun ConversationScreen(
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            ConnectionBanner(banner, onRetryNow, Modifier.testTag("S6.b"))
+            ConnectionBanner(banner, onRetryNow)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("S6.c"))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -151,6 +152,12 @@ private fun Feed(
 
     // Land on the newest turn once, then follow new items only while already at the bottom.
     var landed by remember { mutableStateOf(false) }
+    // Reduced motion (F22): animator duration scale 0 means jump instead of animating the scroll.
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    suspend fun scrollTo(index: Int) = if (reduceMotion) listState.scrollToItem(index) else listState.animateScrollToItem(index)
     val count = state.turns.size + state.pending.size
     LaunchedEffect(count, lastId) {
         val last = listState.layoutInfo.totalItemsCount - 1
@@ -159,7 +166,7 @@ private fun Feed(
             listState.scrollToItem(last)
             landed = true
         } else if (atBottom) {
-            listState.animateScrollToItem(last)
+            scrollTo(last)
         }
     }
     // Reaching the top loads older history.
@@ -214,7 +221,7 @@ private fun Feed(
         }
         if (!atBottom && (state.turns.isNotEmpty() || state.pending.isNotEmpty())) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1) } },
+                onClick = { scope.launch { scrollTo(listState.layoutInfo.totalItemsCount - 1) } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("S6.e"),
             ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.conv_new_messages))

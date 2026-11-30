@@ -2,6 +2,7 @@ package com.entitysystems.dyson.remote
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
@@ -14,6 +15,8 @@ class NavSmokeTest {
 
     @Test
     fun startsOnHosts() {
+        // AppNav shows a loader until the start route is read from DataStore (off the main thread), so wait for S1.
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S1").fetchSemanticsNodes().isNotEmpty() }
         // The full-screen S1 Scaffold node does not report as "displayed"; assert it exists and its title shows.
         compose.onNodeWithTag("S1").assertExists()
         compose.onNodeWithText(compose.activity.getString(R.string.hosts_title)).assertIsDisplayed()
