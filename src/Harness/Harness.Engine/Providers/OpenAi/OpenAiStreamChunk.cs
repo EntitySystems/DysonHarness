@@ -17,6 +17,12 @@ public sealed class OpenAiModelReply
     /// </summary>
     public string? IncompleteReason { get; init; }
 
+    /// <summary>
+    /// Terminal signal normalized to a known value (<see cref="OpenAiCompatibleHttp.NormalizeFinishReason"/>), else
+    /// <c>unknown</c>. Diagnostics only; never the raw provider string.
+    /// </summary>
+    public string FinishReason { get; init; } = "unknown";
+
     public string? ResponseId { get; init; }
     public string? UsageCacheHint { get; init; }
 

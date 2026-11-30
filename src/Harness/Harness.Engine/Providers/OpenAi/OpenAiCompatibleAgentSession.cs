@@ -1148,7 +1148,7 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
                         harnessFollowUp =
                             $"Your previous assistant reply was not accepted as a finish:\n\n{text}\n\n{childReportNudge}";
                         childReportNudged = true;
-                        AppendLog("child report gate: nudged for SubmitSubagentReport");
+                        AppendLog($"child report gate: nudged for SubmitSubagentReport ({DescribeReportGateReply(reply)})");
                         continue;
                     }
 
@@ -1156,7 +1156,7 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
                     turn.ClearStreamingPreview();
                     turn.ClearReasoningPreview();
                     turn.FinalizeIncompleteTools(incompleteToolReason);
-                    AppendLog("child report gate: missing SubmitSubagentReport after nudge");
+                    AppendLog($"child report gate: missing SubmitSubagentReport after nudge ({DescribeReportGateReply(reply)})");
                     return new VoidResult<string>(DysonChildReportWatch.PromptEndedWithoutReportReason);
                 }
 
@@ -1556,6 +1556,18 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         while (current.Parent is not null)
             current = current.Parent;
         return current.PersistenceId == Guid.Empty ? PersistenceId : current.PersistenceId;
+    }
+
+    /// <summary>
+    /// Safe gate-log metadata only: raw reply shape and length (before the "# Empty reply" placeholder), normalized finish
+    /// signal, and whether the report tool was in the catalog sent on the request. Never any reply content.
+    /// </summary>
+    private string DescribeReportGateReply(OpenAiModelReply reply)
+    {
+        var content = reply.Content;
+        var shape = string.IsNullOrEmpty(content) ? "empty" : string.IsNullOrWhiteSpace(content) ? "whitespace" : "text";
+        var tool = McpPipeline.Tools.ContainsKey("SubmitSubagentReport") ? "advertised" : "absent";
+        return $"reply={shape} chars={content?.Length ?? 0} finish={reply.FinishReason} reportTool={tool}";
     }
 
     private static bool TurnHasSubmitSubagentReport(DysonAgentTurn turn) =>
