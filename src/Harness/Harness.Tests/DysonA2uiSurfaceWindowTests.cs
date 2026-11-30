@@ -67,6 +67,7 @@ public class DysonA2uiSurfaceWindowTests
         var deleted = session.TryApplyA2ui(
             Parse(Env("deleteSurface", new JsonObject { ["surfaceId"] = "s5" })), null, null);
         Assert.False(deleted.IsError);
+        Assert.False(deleted.Value.Rendered);
 
         var items = MetaChatItems.Build(session.Turns, []);
         Assert.Equal("s0", items[0].A2uiSurface!.SurfaceId);

@@ -5379,11 +5379,11 @@ public abstract class DysonAgentSession
             {
                 if (turn is null)
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(
-                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true));
+                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true, Rendered: false));
 
                 turn.A2uiSurface = null;
                 updated = turn;
-                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true);
+                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true, Rendered: false);
             }
             else
             {
@@ -5542,7 +5542,8 @@ public abstract class DysonAgentSession
     /// </summary>
     private string? FindOtherSurfaceEmbedding(Guid questionId, string surfaceId)
     {
-        var first = DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns);
+        // Same cutoff MetaChatItems.Build draws: inside both the chat display window and the newest-50 surfaces.
+        var first = Math.Max(DysonMetaChatWindow.DisplayStart(Turns), DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns));
         for (var i = first; i < Turns.Count; i++)
         {
             var turn = Turns[i];
