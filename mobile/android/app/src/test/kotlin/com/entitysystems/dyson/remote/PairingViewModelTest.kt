@@ -217,6 +217,28 @@ class PairingViewModelTest {
     }
 
     @Test
+    fun leavingWhileThePostIsInFlightDeletesTheTicketItReturns() = runTest {
+        seed()
+        api.createGate = kotlinx.coroutines.CompletableDeferred()
+        requested()
+        owner.clear(); runCurrent() // back during Requesting
+        assertTrue(api.cancelled.isEmpty())
+        api.createGate!!.complete(Unit); runCurrent()
+        assertEquals(listOf(TICKET_ID), api.cancelled)
+    }
+
+    @Test
+    fun clearingAfterAcceptedSendsNoDeleteAndKeepsTheToken() = runTest {
+        seed()
+        api.pollResults.addLast(ApiResult.Ok(AuthPoll("accepted", token = TOKEN, deviceId = "dev-1")))
+        requested()
+        at(2000)
+        owner.clear(); runCurrent()
+        assertTrue(api.cancelled.isEmpty())
+        assertEquals(TOKEN, store.token(HOST_ID))
+    }
+
+    @Test
     fun clearingAfterATerminalOutcomeSendsNoDelete() = runTest {
         seed()
         api.pollResults.addLast(AuthPollResult.denied)

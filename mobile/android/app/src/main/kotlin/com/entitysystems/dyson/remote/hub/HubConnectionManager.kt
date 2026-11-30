@@ -78,6 +78,8 @@ class HubConnectionManager(
     private val scope: CoroutineScope,
     private val tokenBlocking: (hostId: String) -> String?,
     private val clearToken: suspend (hostId: String) -> Unit,
+    /** True while a ciphertext is stored: a null token then means a transient keystore failure, not "pair again". */
+    private val tokenStored: (hostId: String) -> Boolean = { false },
     private val userAgent: String,
     private val apiMajor: Int,
     private val connectivity: StateFlow<Boolean> = MutableStateFlow(true),
@@ -104,6 +106,9 @@ class HubConnectionManager(
     private var loop: Job? = null
     private var graceJob: Job? = null
 
+    /** Bumped whenever the running loop is cancelled; a stale loop must not write state, block or wipe the token. */
+    @Volatile private var generation = 0
+
     init {
         // A network coming back skips the current wait.
         scope.launch { connectivity.drop(1).collect { if (it) skip.trySend(Unit) } }
@@ -113,6 +118,7 @@ class HubConnectionManager(
     @Synchronized
     fun setEndpoint(ep: HostEndpoint?) {
         if (ep == endpoint && !blocked) return
+        generation++
         loop?.cancel()
         loop = null
         endpoint = ep
@@ -151,17 +157,37 @@ class HubConnectionManager(
     private fun reconcile() {
         val ep = endpoint
         if (ep != null && foreground) {
-            if (!blocked && loop?.isActive != true) loop = scope.launch { run(ep) }
+            if (!blocked && loop?.isActive != true) {
+                val gen = generation
+                loop = scope.launch { run(ep, gen) }
+            }
         } else {
+            generation++
             loop?.cancel()
             loop = null
             if (!blocked) _state.value = ConnState.Idle
         }
     }
 
-    private fun block(s: ConnState) {
-        synchronized(this) { blocked = true }
-        _state.value = s
+    private fun block(gen: Int, s: ConnState) {
+        synchronized(this) {
+            if (gen != generation) return
+            blocked = true
+            _state.value = s
+        }
+    }
+
+    private fun set(gen: Int, s: ConnState) {
+        synchronized(this) { if (gen == generation) _state.value = s }
+    }
+
+    /** Epoch first: a collector that sees Connected must already see the new epoch. */
+    private fun markConnected(gen: Int) {
+        synchronized(this) {
+            if (gen != generation) return
+            _epoch.value += 1
+            _state.value = ConnState.Connected
+        }
     }
 
     private class Attempt {
@@ -177,36 +203,41 @@ class HubConnectionManager(
         data object Unreachable : Outcome
     }
 
-    private class NoTokenException : RuntimeException("no token")
+    private class NoTokenException(val transient: Boolean) : RuntimeException("no token")
 
-    private suspend fun run(ep: HostEndpoint) {
+    private suspend fun run(ep: HostEndpoint, gen: Int) {
         var attempt = 0
         var quick = 0
         while (true) {
             if (!connectivity.value) {
-                _state.value = ConnState.Offline
+                set(gen, ConnState.Offline)
                 connectivity.first { it }
                 continue
             }
-            if (tokenBlocking(ep.id) == null) return block(ConnState.Unauthorized)
-            _state.value = ConnState.Connecting
+            if (tokenBlocking(ep.id) == null) {
+                if (!tokenStored(ep.id)) return block(gen, ConnState.Unauthorized)
+                // Ciphertext is still there: the keystore failed transiently. Retry like an unreachable host, never wipe.
+                wait(backoff(attempt++)) { set(gen, ConnState.Unreachable(it)) }
+                continue
+            }
+            set(gen, ConnState.Connecting)
             val a = Attempt()
             val conn = build(ep, a)
             connection = conn
             try {
                 when (start(conn)) {
-                    Outcome.Pin -> return block(ConnState.IdentityChanged)
+                    Outcome.Pin -> return block(gen, ConnState.IdentityChanged)
                     Outcome.Unauthorized -> {
-                        clearToken(ep.id)
-                        return block(ConnState.Unauthorized)
+                        if (gen == generation) clearToken(ep.id)
+                        return block(gen, ConnState.Unauthorized)
                     }
                     Outcome.RateLimited -> {
-                        wait(timing.rateLimitedMs) { _state.value = ConnState.RateLimited(it) }
+                        wait(timing.rateLimitedMs) { set(gen, ConnState.RateLimited(it)) }
                         continue
                     }
                     Outcome.Unreachable -> {
                         val d = backoff(attempt++)
-                        wait(d) { _state.value = ConnState.Unreachable(it) }
+                        wait(d) { set(gen, ConnState.Unreachable(it)) }
                         continue
                     }
                     Outcome.Started -> Unit
@@ -224,7 +255,7 @@ class HubConnectionManager(
                 when (info) {
                     is HubResult.Ok -> {
                         val api = runCatching { DysonJson.decodeFromString<ServerInfo>(info.value).api }.getOrNull()
-                        if (api != null && api != apiMajor) return block(ConnState.VersionMismatch(api))
+                        if (api != null && api != apiMajor) return block(gen, ConnState.VersionMismatch(api))
                     }
                     HubResult.NotConnected -> { // closed right after the handshake (4th connection)
                         dropped = true
@@ -234,21 +265,20 @@ class HubConnectionManager(
                 }
                 if (!dropped) {
                     skip.tryReceive() // stale skip signals must not cut the next wait
-                    _state.value = ConnState.Connected
-                    _epoch.value += 1
+                    markConnected(gen)
                 }
                 a.closed.await()
                 skip.tryReceive()
                 if (a.revoked) {
-                    clearToken(ep.id)
-                    return block(ConnState.Unauthorized)
+                    if (gen == generation) clearToken(ep.id)
+                    return block(gen, ConnState.Unauthorized)
                 }
                 val livedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - handshakeAt)
                 if (livedMs >= timing.stableMs) { attempt = 0; quick = 0 }
                 quick = if (livedMs < timing.quickCloseMs) quick + 1 else 0
                 if (quick >= 3) attempt = maxOf(attempt, Backoff.STEPS - 1) // stay on the 30 s step
                 val d = backoff(attempt++)
-                wait(d) { _state.value = ConnState.Reconnecting(attempt, it) }
+                wait(d) { set(gen, ConnState.Reconnecting(attempt, it)) }
             } finally {
                 if (connection === conn) connection = null
                 withContext(NonCancellable) { withTimeoutOrNull(2_000) { runCatching { conn.stop().await() } } }
@@ -260,7 +290,7 @@ class HubConnectionManager(
         val conn = HubConnectionBuilder.create(ep.url("hubs", "remote").toString())
             .withTransport(TransportEnum.WEBSOCKETS)
             .withAccessTokenProvider(
-                Single.defer<String> { tokenBlocking(ep.id)?.let { Single.just(it) } ?: Single.error(NoTokenException()) },
+                Single.defer<String> { tokenBlocking(ep.id)?.let { Single.just(it) } ?: Single.error(NoTokenException(tokenStored(ep.id))) },
             )
             .withHeaders(mapOf("User-Agent" to userAgent))
             .setHttpClientBuilderCallback { b ->
@@ -322,7 +352,8 @@ class HubConnectionManager(
         val chain = generateSequence(t) { it.cause }.toList()
         return when {
             chain.any { it is CertificateException } -> Outcome.Pin // pin mismatch: TLS failed, nothing was sent
-            chain.any { it is NoTokenException } -> Outcome.Unauthorized
+            chain.any { it is NoTokenException } ->
+                if (chain.filterIsInstance<NoTokenException>().first().transient) Outcome.Unreachable else Outcome.Unauthorized
             else -> when (chain.filterIsInstance<HttpRequestException>().firstOrNull()?.statusCode) {
                 401 -> Outcome.Unauthorized // revoked or invalid_token: both wipe the token
                 429 -> Outcome.RateLimited // never revoked; the token stays

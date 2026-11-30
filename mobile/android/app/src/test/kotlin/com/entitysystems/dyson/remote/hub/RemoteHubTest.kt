@@ -59,6 +59,22 @@ class RemoteHubTest {
     }
 
     @Test
+    fun aLateUnsubscribeFromAnOldOwnerDoesNotCancelTheNewOwnersSubscription(): Unit = runBlocking {
+        HubRig(FakeHubServer()).use { r ->
+            r.start(); r.connect()
+            val old = Any()
+            val new = Any()
+            r.hub.subscribe(sid, old)
+            r.hub.subscribe(sid, new) // the new screen subscribes before the old one's Unsubscribe lands
+            r.hub.unsubscribe(sid, old)
+            assertEquals(0, r.server.invocations.count { it.target == "Unsubscribe" })
+            r.hub.unsubscribe(sid, new)
+            assertEquals(1, r.server.invocations.count { it.target == "Unsubscribe" })
+            assertEquals(2, r.server.invocations.count { it.target == "Subscribe" })
+        }
+    }
+
+    @Test
     fun resultsDecodeFromFixtures(): Unit = runBlocking {
         val server = FakeHubServer().apply {
             replies["ListWorkDirectories"] = { Reply.Result(fixture("hub-work-directories")) }

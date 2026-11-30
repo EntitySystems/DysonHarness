@@ -13,12 +13,13 @@ data class DiscoveredHost(
 ) {
     val compatible get() = incompatible == null
 
-    /** IPv4 first, then IPv6 global/ULA, link-local last (plan Discovery > Multiple hosts). */
-    val bestAddress: String? get() = addresses.minByOrNull(::addressRank)
+    /**
+     * IPv4 first, then IPv6 global/ULA. Link-local is dropped: its scope id is stripped on discovery, and an unscoped fe80:: address
+     * cannot be connected to. ponytail: only the best address is used, there is no try-each-with-3s fallback yet.
+     */
+    val bestAddress: String? get() = addresses.filterNot(::isLinkLocal).minByOrNull(::addressRank)
 }
 
-private fun addressRank(a: String): Int = when {
-    !a.contains(':') -> 0
-    a.startsWith("fe80", ignoreCase = true) -> 2
-    else -> 1
-}
+private fun isLinkLocal(a: String) = a.startsWith("fe80", ignoreCase = true)
+
+private fun addressRank(a: String): Int = if (!a.contains(':')) 0 else 1

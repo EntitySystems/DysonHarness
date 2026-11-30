@@ -40,9 +40,10 @@ interface ConversationHub {
 
 fun RemoteHub.asConversationHub(): ConversationHub {
     val hub = this
+    val owner = Any() // one per ViewModel: see RemoteHub.subscribe
     return object : ConversationHub {
-        override suspend fun subscribe(sessionId: String) = hub.subscribe(sessionId)
-        override suspend fun unsubscribe(sessionId: String) = hub.unsubscribe(sessionId)
+        override suspend fun subscribe(sessionId: String) = hub.subscribe(sessionId, owner)
+        override suspend fun unsubscribe(sessionId: String) = hub.unsubscribe(sessionId, owner)
         override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
             hub.getConversation(sessionId, beforeTurnId, sinceTurnId, limit)
         override suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?) =
@@ -138,11 +139,14 @@ class ConversationViewModel(
     }
 
     private suspend fun resync() {
+        // A status event from before the drop is stale: fall back to the derived busy flag until the next SessionStatus.
+        _state.update { it.copy(busy = null, queuedCount = 0) }
         val held = _state.value.turns
-        if (hub.subscribe(sessionId) !is HubResult.Ok && held.isEmpty()) {
+        if (hub.subscribe(sessionId) !is HubResult.Ok) {
             _state.update { it.copy(loading = false, error = true) }
             return
         }
+        _state.update { it.copy(error = false) }
         if (held.isEmpty()) return loadNewest(replace = false)
         var since = (held.firstOrNull { it.completedUtc == null } ?: held.last()).id
         while (true) {

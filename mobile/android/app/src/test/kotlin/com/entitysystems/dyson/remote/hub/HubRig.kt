@@ -36,6 +36,7 @@ internal class HubRig(
     token: String? = "tok-secret",
     timing: HubTiming = HubTiming(graceMs = 100),
     val connectivity: MutableStateFlow<Boolean> = MutableStateFlow(true),
+    tokenStored: (String) -> Boolean = { false },
 ) : AutoCloseable {
     val tokens = ConcurrentHashMap<String, String>().apply { if (token != null) put(HOST_ID, token) }
     val cleared = CopyOnWriteArrayList<String>()
@@ -47,6 +48,7 @@ internal class HubRig(
         scope = scope,
         tokenBlocking = { tokens[it] },
         clearToken = { tokens.remove(it); cleared += it },
+        tokenStored = tokenStored,
         userAgent = "DysonRemote-Android/test",
         apiMajor = 1,
         connectivity = connectivity,

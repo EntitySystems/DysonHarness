@@ -43,6 +43,7 @@ class AppContainer(val appContext: Context) {
         scope = appScope,
         tokenBlocking = hostStore::tokenBlocking,
         clearToken = hostStore::clearToken,
+        tokenStored = hostStore::tokenStoredBlocking,
         userAgent = "DysonRemote-Android/${BuildConfig.VERSION_NAME}",
         apiMajor = BuildConfig.API_MAJOR,
         connectivity = androidConnectivity(appContext),

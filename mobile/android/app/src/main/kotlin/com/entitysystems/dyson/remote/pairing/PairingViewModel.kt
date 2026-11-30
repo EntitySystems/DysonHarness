@@ -10,11 +10,16 @@ import com.entitysystems.dyson.remote.net.ApiResult
 import com.entitysystems.dyson.remote.net.HostEndpoint
 import com.entitysystems.dyson.remote.nav.BlockReason
 import com.entitysystems.dyson.remote.nav.Route
+import com.entitysystems.dyson.remote.protocol.AuthRequestCreated
 import com.entitysystems.dyson.remote.protocol.ContractCheck
 import com.entitysystems.dyson.remote.protocol.checkContract
 import com.entitysystems.dyson.remote.storage.HostStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,7 +150,7 @@ class PairingViewModel(
         _state.update { it.copy(deviceName = name) }
         while (true) {
             setUi(PairingUiState.Requesting)
-            when (val r = api.createRequest(host.endpoint, name, appVersion)) {
+            when (val r = createDetached(host.endpoint, name)) {
                 is ApiResult.Ok -> {
                     ticketId = r.value.ticketId
                     pairingCode = r.value.pairingCode
@@ -168,6 +173,20 @@ class PairingViewModel(
                 is ApiResult.PinMismatch -> return nav(Route.Blocked(hostId, BlockReason.IdentityChanged))
                 else -> return setUi(PairingUiState.Error())
             }
+        }
+    }
+
+    /**
+     * The POST runs on [appScope]: leaving mid-flight must not abandon a ticket the server may already have created. If this
+     * ViewModel is gone by the time a ticket comes back, that ticket is DELETEd.
+     */
+    private suspend fun createDetached(ep: HostEndpoint, name: String): ApiResult<AuthRequestCreated> {
+        val call = appScope.async { api.createRequest(ep, name, appVersion) }
+        return try {
+            call.await()
+        } catch (e: CancellationException) {
+            appScope.launch { (call.await() as? ApiResult.Ok)?.let { api.cancel(ep, it.value.ticketId) } }
+            throw e
         }
     }
 
@@ -242,7 +261,11 @@ class PairingViewModel(
     /** The token is delivered exactly once (C5): store it first, only then report Accepted. */
     private suspend fun accepted(token: String?, deviceId: String?) {
         if (token == null || deviceId == null) return setUi(PairingUiState.Error())
-        if (!hostStore.savePairing(hostId, token, deviceId, _state.value.deviceName)) return setUi(PairingUiState.Error())
+        clearTicket() // delivered: nothing left to DELETE, even if the user leaves while this is saving
+        // Back during the save cancels viewModelScope; the one-time token must still reach disk.
+        val name = _state.value.deviceName
+        val saved = withContext(NonCancellable) { hostStore.savePairing(hostId, token, deviceId, name) }
+        if (!saved) return setUi(PairingUiState.Error())
         finish(PairingUiState.Accepted)
         nav(Route.WorkDirs(hostId))
     }

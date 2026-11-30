@@ -6,6 +6,9 @@ import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -22,8 +25,29 @@ class RemoteHub(private val manager: HubConnectionManager) {
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
         call(ConversationDto.serializer(), "GetConversation", sessionId, beforeTurnId, sinceTurnId, limit)
 
-    suspend fun subscribe(sessionId: String) = callVoid("Subscribe", sessionId)
-    suspend fun unsubscribe(sessionId: String) = callVoid("Unsubscribe", sessionId)
+    // Subscribe/Unsubscribe are serialized and refcounted per session by owner: a closing screen's late Unsubscribe must not
+    // cancel the subscription a new screen for the same session just made (the server holds one flag per connection).
+    private val subLock = Mutex()
+    private val owners = HashMap<String, MutableSet<Any>>()
+
+    /** Always sent (idempotent on the server), so a reconnect re-subscribes. */
+    suspend fun subscribe(sessionId: String, owner: Any = Unit): HubResult<Unit> = subLock.withLock {
+        owners.getOrPut(sessionId) { HashSet() }.add(owner)
+        guarded { callVoid("Subscribe", sessionId) }
+    }
+
+    /** Only the last owner's Unsubscribe reaches the server. */
+    suspend fun unsubscribe(sessionId: String, owner: Any = Unit): HubResult<Unit> = subLock.withLock {
+        val set = owners[sessionId]
+        set?.remove(owner)
+        if (set != null && set.isNotEmpty()) return@withLock HubResult.Ok(Unit)
+        owners.remove(sessionId)
+        guarded { callVoid("Unsubscribe", sessionId) }
+    }
+
+    // A call on a connection that dies mid-flight may never complete; never hold the lock on it forever.
+    private suspend fun guarded(block: suspend () -> HubResult<Unit>): HubResult<Unit> =
+        withTimeoutOrNull(10_000) { block() } ?: HubResult.NotConnected
 
     suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?) =
         call(SendPromptResult.serializer(), "SendPrompt", sessionId, text, clientMessageId)

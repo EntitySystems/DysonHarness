@@ -149,6 +149,27 @@ class HostsViewModelTest {
     }
 
     @Test
+    fun linkLocalAddressesAreNeverPicked() {
+        assertEquals(null, host("a", addresses = listOf("fe80::1")).bestAddress)
+        assertEquals("2001:db8::1", host("a", addresses = listOf("fe80::1", "2001:db8::1")).bestAddress)
+    }
+
+    @Test
+    fun aWorkingLastAddressIsNotOverwrittenByTheDiscoveredPick() = runTest {
+        pair("a") // lastAddress 10.0.0.9
+        val v = vm()
+        discovery.flow.value = Discovery(listOf(host("a", addresses = listOf("10.0.0.2", "10.0.0.9"))))
+        runCurrent()
+        v.onPairedClick(v.state.value.paired.single()); runCurrent()
+        assertEquals("10.0.0.9", data.file.hosts.single().lastAddress)
+        // Discovery no longer lists the stored address: take the new one.
+        discovery.flow.value = Discovery(listOf(host("a", addresses = listOf("10.0.0.2"))))
+        runCurrent()
+        v.onPairedClick(v.state.value.paired.single()); runCurrent()
+        assertEquals("10.0.0.2", data.file.hosts.single().lastAddress)
+    }
+
+    @Test
     fun aFailedScanIsReportedAndRetryRestartsIt() = runTest {
         val v = vm()
         discovery.flow.value = Discovery(failed = true)

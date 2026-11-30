@@ -61,7 +61,10 @@ class HostsViewModel(
         val h = row.host
         val found = discovered[h.id]
         viewModelScope.launch {
-            if (found != null && !row.identityChanged) found.bestAddress?.let { hostStore.updateAddress(h.id, it, found.port) }
+            // Keep a working address: only replace it when none is stored or discovery no longer reports it.
+            if (found != null && !row.identityChanged && (h.lastAddress.isBlank() || h.lastAddress !in found.addresses)) {
+                found.bestAddress?.let { hostStore.updateAddress(h.id, it, found.port) }
+            }
             nav.value = when {
                 row.identityChanged -> Route.Blocked(h.id, BlockReason.IdentityChanged)
                 else -> gate(h.id, h.api) ?: if (h.hasToken) Route.WorkDirs(h.id) else Route.Pairing(h.id)

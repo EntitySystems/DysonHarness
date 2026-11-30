@@ -17,15 +17,25 @@ class HubLifecycle(private val manager: HubConnectionManager) : DefaultLifecycle
     override fun onStop(owner: LifecycleOwner) = manager.setForeground(false)
 }
 
+/** Online while a default network exists. A late onLost for a network that is no longer the default is ignored (wifi -> cellular handover). */
+internal class DefaultNetworkTracker<N : Any>(initial: N?) {
+    private var current: N? = initial
+    private val _online = MutableStateFlow(initial != null)
+    val online: StateFlow<Boolean> = _online
+
+    @Synchronized fun available(n: N) { current = n; _online.value = true }
+    @Synchronized fun lost(n: N) { if (n == current) { current = null; _online.value = false } }
+}
+
 /** True while a default network exists; the false-to-true flip is the NetworkCallback.onAvailable that skips a wait. */
 fun androidConnectivity(context: Context): StateFlow<Boolean> {
     val cm = context.getSystemService(ConnectivityManager::class.java)
-    val online = MutableStateFlow(cm.activeNetwork != null)
+    val tracker = DefaultNetworkTracker<Network>(cm.activeNetwork)
     cm.registerDefaultNetworkCallback(
         object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { online.value = true }
-            override fun onLost(network: Network) { online.value = false }
+            override fun onAvailable(network: Network) = tracker.available(network)
+            override fun onLost(network: Network) = tracker.lost(network)
         },
     )
-    return online
+    return tracker.online
 }

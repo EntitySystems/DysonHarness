@@ -102,14 +102,22 @@ class HostStore(
         return saved
     }
 
-    /** Null when there is no token or it cannot be decrypted (the caller treats that as "pair again"). */
+    /**
+     * Null when there is no token or it cannot be decrypted. Only a permanent failure (bad tag, invalidated key, corrupt
+     * input) wipes the ciphertext; a transient keystore failure keeps it so the next try can succeed.
+     */
     suspend fun token(hostId: String): String? {
         val host = host(hostId) ?: return null
         val ct = host.tokenCiphertext ?: return null
-        val plain = cipher.decrypt(ct, hostId)
-        if (plain == null) clearToken(hostId) // key lost or ciphertext tampered: drop it
-        return plain
+        return when (val r = cipher.open(ct, hostId)) {
+            is Decrypted.Ok -> r.plain
+            Decrypted.Gone -> { clearToken(hostId); null }
+            Decrypted.Transient -> null
+        }
     }
+
+    /** True while a ciphertext is stored; with a null [token] that means a transient failure. Blocking, like [tokenBlocking]. */
+    fun tokenStoredBlocking(hostId: String): Boolean = runBlocking { host(hostId)?.hasToken == true }
 
     /** For the hub's token provider, which runs on its own thread. ponytail: blocks that thread on disk once per start(). */
     fun tokenBlocking(hostId: String): String? = runBlocking { token(hostId) }

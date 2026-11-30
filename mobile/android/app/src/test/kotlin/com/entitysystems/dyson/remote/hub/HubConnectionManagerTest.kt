@@ -41,6 +41,20 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun aTransientKeystoreFailureRetriesAndNeverWipesOrBlocks(): Unit = runBlocking {
+        // No readable token but the ciphertext is stored: Unreachable + backoff, then it connects once the keystore recovers.
+        HubRig(FakeHubServer(), token = null, tokenStored = { true }).use { r ->
+            r.start()
+            r.await { it is ConnState.Unreachable }
+            assertTrue(r.cleared.isEmpty())
+            r.tokens[HOST_ID] = "tok-secret"
+            r.connect()
+            assertEquals(1, r.manager.connectedEpoch.value) // epoch is already bumped when Connected is visible
+            assertTrue(r.cleared.isEmpty())
+        }
+    }
+
+    @Test
     fun wrongPinIsIdentityChangedAndNothingIsSent(): Unit = runBlocking {
         rig(pin = "0".repeat(64)).use { r ->
             r.start()

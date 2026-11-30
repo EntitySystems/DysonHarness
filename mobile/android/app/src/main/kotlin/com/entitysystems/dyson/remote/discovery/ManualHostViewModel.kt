@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.entitysystems.dyson.remote.nav.BlockReason
 import com.entitysystems.dyson.remote.nav.Route
 import com.entitysystems.dyson.remote.net.ApiResult
+import com.entitysystems.dyson.remote.net.HostEndpoint
 import com.entitysystems.dyson.remote.pairing.PairingApi
 import com.entitysystems.dyson.remote.protocol.ContractCheck
 import com.entitysystems.dyson.remote.protocol.InfoDto
@@ -56,7 +57,7 @@ class ManualHostViewModel(
         val s = _state.value
         val host = s.host.trim().removePrefix("[").removeSuffix("]")
         val port = s.port.toIntOrNull()
-        if (s.loading || host.isEmpty() || port == null || port !in 1..65535) {
+        if (s.loading || host.isEmpty() || port == null || port !in 1..65535 || !HostEndpoint.isValidHost(host)) {
             return _state.update { it.copy(error = ManualError.Unreachable) }
         }
         _state.update { it.copy(loading = true, error = null) }

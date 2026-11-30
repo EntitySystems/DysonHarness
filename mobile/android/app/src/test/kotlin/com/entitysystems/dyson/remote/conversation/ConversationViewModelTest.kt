@@ -47,7 +47,8 @@ private class FakeConversationHub : ConversationHub {
     var answerResult: HubResult<Unit> = HubResult.Ok(Unit)
     val sent = mutableListOf<Triple<String, String, String?>>()
 
-    override suspend fun subscribe(sessionId: String): HubResult<Unit> { calls += "subscribe"; return HubResult.Ok(Unit) }
+    var subscribeResult: HubResult<Unit> = HubResult.Ok(Unit)
+    override suspend fun subscribe(sessionId: String): HubResult<Unit> { calls += "subscribe"; return subscribeResult }
     override suspend fun unsubscribe(sessionId: String): HubResult<Unit> { calls += "unsubscribe"; return HubResult.Ok(Unit) }
     override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?): HubResult<ConversationDto> {
         calls += "get(before=$beforeTurnId,since=$sinceTurnId)"
@@ -213,6 +214,31 @@ class ConversationViewModelTest {
         runCurrent()
         assertEquals(listOf("t7", "t8"), v.ids())
         assertFalse(v.state.value.hasMore)
+    }
+
+    @Test
+    fun resyncDropsAStaleBusyAndQueuedStatus() = runTest {
+        val v = vm()
+        events.emit(HubEvent.SessionStatus("s1", SessionStatusDto("Busy", isBusy = true, queuedCount = 2)))
+        runCurrent()
+        epoch.value = 2
+        runCurrent()
+        assertEquals(null, v.state.value.busy)
+        assertEquals(0, v.state.value.queuedCount)
+        assertFalse(v.state.value.isBusy) // derived from the last completed turn
+    }
+
+    @Test
+    fun aFailedSubscribeWithHeldTurnsSurfacesTheErrorAndRetryClearsIt() = runTest {
+        val v = vm()
+        hub.subscribeResult = HubResult.Failed("too_many_subscriptions")
+        epoch.value = 2
+        runCurrent()
+        assertTrue(v.state.value.error)
+        hub.subscribeResult = HubResult.Ok(Unit)
+        v.onRetry()
+        runCurrent()
+        assertFalse(v.state.value.error)
     }
 
     @Test

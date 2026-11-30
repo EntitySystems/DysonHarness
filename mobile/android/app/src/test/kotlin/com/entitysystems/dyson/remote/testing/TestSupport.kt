@@ -54,12 +54,16 @@ class FakePairingApi : PairingApi {
     val createdNames = mutableListOf<String>()
     var cancelResult: ApiResult<Unit> = ApiResult.Ok(Unit)
 
+    /** When set, createRequest suspends until it completes (a POST still in flight). */
+    var createGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun info(ep: HostEndpoint): ApiResult<InfoDto> = ApiResult.Unreachable
     override suspend fun probe(address: String, port: Int): Pair<ApiResult<InfoDto>, String?> = ApiResult.Unreachable to null
 
     override suspend fun createRequest(ep: HostEndpoint, deviceName: String, appVersion: String): ApiResult<AuthRequestCreated> {
         createCalls++
         createdNames += deviceName
+        createGate?.await()
         return createResults.pollFirst() ?: ApiResult.Ok(created())
     }
 

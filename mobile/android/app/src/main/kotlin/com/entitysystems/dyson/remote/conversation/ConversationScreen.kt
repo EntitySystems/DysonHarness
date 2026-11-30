@@ -117,7 +117,7 @@ fun ConversationScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    state.error && state.turns.isEmpty() -> ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
+                    state.error -> ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
                     else -> Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer)
                 }
             }
