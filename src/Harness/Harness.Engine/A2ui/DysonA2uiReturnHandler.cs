@@ -2,8 +2,11 @@ using System.Text.Json.Nodes;
 
 namespace DysonHarness;
 
-/// <summary>Outcome of <see cref="DysonAgentSession.TryApplyA2ui"/>. <see cref="TurnId"/> is the surface's DisplayInfo turn.</summary>
-public sealed record DysonA2uiApplied(Guid TurnId, string SurfaceId, int Revision, bool Deleted);
+/// <summary>
+/// Outcome of <see cref="DysonAgentSession.TryApplyA2ui"/>. <see cref="TurnId"/> is the surface's DisplayInfo turn.
+/// <see cref="Rendered"/> is false for a surface outside the newest-50 display window (stored and updatable, not drawn).
+/// </summary>
+public sealed record DysonA2uiApplied(Guid TurnId, string SurfaceId, int Revision, bool Deleted, bool Rendered = true);
 
 /// <summary>A question answer computed from an A2UI Button action. Feed it to the existing answer path.</summary>
 public sealed record DysonA2uiReturn(
