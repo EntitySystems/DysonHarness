@@ -301,9 +301,27 @@ public class DysonA2uiChartEdgeTests
     }
 
     [Fact]
-    public void Series_cap_of_eight_is_enforced_in_the_literal_check()
+    public void Blank_xKey_is_treated_as_absent_like_the_render_does()
     {
-        // 9 literal series x 3 rows is within the point caps; the Props schema already limits the series list to 8.
+        // 3 playground series x 400 points = 1200 valid points; a blank xKey must not switch to the standard shape.
+        var rows = string.Join(",", Enumerable.Range(0, 1200).Select(i => $"{{\"x\":{i % 400},\"y\":{i},\"series\":\"s{i / 400}\"}}"));
+        Assert.True(Parse($"\"component\":\"Chart\",\"data\":[{rows}]").IsSuccess);
+        Assert.True(Parse($"\"component\":\"Chart\",\"xKey\":\"\",\"data\":[{rows}]").IsSuccess);
+        Assert.True(Parse($"\"component\":\"Chart\",\"xKey\":\"   \",\"data\":[{rows}]").IsSuccess);
+    }
+
+    [Fact]
+    public void Sparse_rows_that_plot_few_points_are_not_over_the_cap()
+    {
+        // 2100 rows but only 100 carry a value: 100 points plotted.
+        var rows = string.Join(",", Enumerable.Range(0, 2100).Select(i => i < 100 ? $"{{\"k\":\"r{i}\",\"v\":{i}}}" : $"{{\"k\":\"r{i}\"}}"));
+        Assert.True(Parse($"\"component\":\"Chart\",\"xKey\":\"k\",\"series\":[\"v\"],\"data\":[{rows}]").IsSuccess);
+    }
+
+    [Fact]
+    public void Series_list_over_eight_is_rejected_by_the_schema()
+    {
+        // The Props schema limits the series list to 8 (the literal point check is not what fails here).
         var nine = string.Join(",", Enumerable.Range(0, 9).Select(c => $"\"c{c}\""));
         Assert.True(Parse($"\"component\":\"Chart\",\"xKey\":\"k\",\"series\":[{nine}],\"data\":{Wide(3, 9)}").IsError);
     }

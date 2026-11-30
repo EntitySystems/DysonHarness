@@ -43,6 +43,8 @@ public static class DysonA2uiChart
         var rows = data.OfType<JsonObject>().ToList();
         if (rows.Count == 0)
             return null;
+        if (string.IsNullOrWhiteSpace(xKey))
+            xKey = null; // the render treats a blank xKey as absent
         var playground = series is null && xKey is null && IsPlayground(rows[0]);
         List<string> keys = playground ? [] : SelectedKeys(rows, XKeyOf(rows, xKey), series).Take(DysonA2uiProtocol.MaxChartSeries).ToList();
         var perSeries = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -62,9 +64,6 @@ public static class DysonA2uiChart
         {
             if (data[i] is not JsonObject row)
                 continue;
-            // A row can plot at most one point per series, so more rows than the total cap never fits.
-            if (i >= DysonA2uiProtocol.MaxChartPoints)
-                return i;
             if (playground)
             {
                 if (Number(row["y"]) is not null && Over(Text(row["series"]) ?? DefaultSeries))
