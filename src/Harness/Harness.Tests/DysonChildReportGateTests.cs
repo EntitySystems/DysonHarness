@@ -131,6 +131,30 @@ public class DysonChildReportGateTests
         }
     }
 
+    [Theory]
+    [InlineData("stop", "stop")]
+    [InlineData("length", "length")]
+    [InlineData("done", "done")]
+    [InlineData("completed", "completed")]
+    [InlineData("SECRET-provider-value", "unknown")]
+    [InlineData("", "unknown")]
+    [InlineData(null, "unknown")]
+    public void NormalizeFinishReason_KnownPassesThrough_ElseUnknown(string? raw, string expected) =>
+        Assert.Equal(expected, OpenAiCompatibleHttp.NormalizeFinishReason(raw));
+
+    [Theory]
+    [InlineData("""{"status":"completed","output":[]}""", "completed")]
+    [InlineData("""{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}""", "max_output_tokens")]
+    [InlineData("""{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}""", "incomplete")]
+    [InlineData("""{"status":"failed","output":[]}""", "unknown")]
+    public void ResponsesParse_FinishReason_IsNormalized(string json, string expected)
+    {
+        var parsed = OpenAiResponsesClient.Parse((JsonObject)JsonNode.Parse(json)!);
+
+        Assert.True(parsed.IsSuccess);
+        Assert.Equal(expected, parsed.Value.FinishReason);
+    }
+
     private static List<string> GateLogs(DysonAgentSession session) =>
         session.SnapshotLog().Where(l => l.StartsWith("child report gate:", StringComparison.Ordinal)).ToList();
 
