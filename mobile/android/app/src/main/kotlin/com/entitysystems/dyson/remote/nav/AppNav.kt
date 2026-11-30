@@ -1,0 +1,365 @@
+package com.entitysystems.dyson.remote.nav
+
+import android.content.Intent
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import com.entitysystems.dyson.remote.AppContainer
+import com.entitysystems.dyson.remote.BuildConfig
+import com.entitysystems.dyson.remote.conversation.ConversationScreen
+import com.entitysystems.dyson.remote.conversation.ConversationViewModel
+import com.entitysystems.dyson.remote.conversation.asConversationHub
+import com.entitysystems.dyson.remote.discovery.AboutSheet
+import com.entitysystems.dyson.remote.discovery.BlockedScreen
+import com.entitysystems.dyson.remote.discovery.HostsScreen
+import com.entitysystems.dyson.remote.discovery.HostsViewModel
+import com.entitysystems.dyson.remote.discovery.ManualHostSheet
+import com.entitysystems.dyson.remote.discovery.ManualHostViewModel
+import com.entitysystems.dyson.remote.hub.ConnState
+import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.hub.blockReason
+import com.entitysystems.dyson.remote.hub.toBanner
+import com.entitysystems.dyson.remote.pairing.PairingScreen
+import com.entitysystems.dyson.remote.pairing.PairingUiState
+import com.entitysystems.dyson.remote.pairing.PairingViewModel
+import com.entitysystems.dyson.remote.pairing.defaultDeviceName
+import com.entitysystems.dyson.remote.sessions.SessionsScreen
+import com.entitysystems.dyson.remote.sessions.SessionsViewModel
+import com.entitysystems.dyson.remote.storage.PairedHost
+import com.entitysystems.dyson.remote.ui.common.CenteredLoading
+import com.entitysystems.dyson.remote.workdirs.WorkDirsScreen
+import com.entitysystems.dyson.remote.workdirs.WorkDirsViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+
+/** Why S8 (Host blocked) is shown: S8.a revoked, S8.b identity changed, S8.c app or desktop too old. */
+@Serializable
+enum class BlockReason { Revoked, IdentityChanged, UpdateApp, UpdateDesktop }
+
+/** Navigation 3 back stack keys (mobile/LAYOUT.md navigation graph). S2 Manual entry and S9 About are sheets on [Hosts]. */
+@Serializable
+sealed interface Route : NavKey {
+    @Serializable data object Hosts : Route                                                 // S1
+    @Serializable data class Pairing(val hostId: String) : Route                            // S3
+    @Serializable data class WorkDirs(val hostId: String) : Route                           // S4
+    @Serializable data class Sessions(val hostId: String, val workDirId: String) : Route    // S5
+    @Serializable data class Conversation(val hostId: String, val workDirId: String, val sessionId: String) : Route // S6
+    @Serializable data class Blocked(val hostId: String, val reason: BlockReason) : Route   // S8
+}
+
+/** Replaces the whole stack with [routes] (revoked / identity changed / api mismatch replace everything above S1). */
+internal fun NavBackStack<NavKey>.resetTo(vararg routes: Route) {
+    clear()
+    addAll(routes)
+}
+
+/** Accepted pairing: S3 is replaced by S4. */
+internal fun NavBackStack<NavKey>.replaceTop(route: Route) {
+    if (isNotEmpty()) removeAt(lastIndex)
+    add(route)
+}
+
+private const val RELEASES_URL = "https://github.com/EntitySystems/DysonHarness/releases"
+
+@Composable
+fun AppNav(container: AppContainer, modifier: Modifier = Modifier) {
+    // Start route: [Hosts, WorkDirs(host)] when a paired host with a token exists (the most recently paired), else [Hosts].
+    val start by produceState<Route?>(null, container) {
+        val last = container.hostStore.hosts.first().filter { it.hasToken }.maxByOrNull { it.pairedUtc ?: "" }
+        value = last?.let { Route.WorkDirs(it.id) } ?: Route.Hosts
+    }
+    val first = start ?: return CenteredLoading(modifier)
+    val backStack = if (first is Route.WorkDirs) rememberNavBackStack(Route.Hosts, first) else rememberNavBackStack(Route.Hosts)
+    NavDisplay(
+        backStack = backStack,
+        modifier = modifier,
+        onBack = { backStack.removeLastOrNull() },
+        entryDecorators = listOf(
+            rememberSaveableStateHolderNavEntryDecorator(),
+            rememberViewModelStoreNavEntryDecorator(),
+        ),
+        entryProvider = entryProvider {
+            entry<Route.Hosts> { HostsRoute(container, backStack) }
+            entry<Route.Pairing> { key -> PairingRoute(container, backStack, key.hostId) }
+            entry<Route.WorkDirs> { key -> WorkDirsRoute(container, backStack, key.hostId) }
+            entry<Route.Sessions> { key -> SessionsRoute(container, backStack, key) }
+            entry<Route.Conversation> { key -> ConversationRoute(container, backStack, key) }
+            entry<Route.Blocked> { key -> BlockedRoute(container, backStack, key) }
+        },
+    )
+}
+
+/** Connection of the active host on S4-S6: its name for the banner, its live state; points the hub at it, routes S8 blocks. */
+private class HostConn(val hostName: String, val state: ConnState)
+
+/**
+ * One active host (Q15): sets the hub endpoint while an S4-S6 screen for [hostId] is shown. A forgotten host returns to S1;
+ * a blocking state (revoked, identity changed, api mismatch) replaces everything above S1 with S8.
+ */
+@Composable
+private fun rememberHostConn(container: AppContainer, backStack: NavBackStack<NavKey>, hostId: String): HostConn {
+    val hosts by produceState<List<PairedHost>?>(null, container) { container.hostStore.hosts.collect { value = it } }
+    val host = hosts?.firstOrNull { it.id == hostId }
+    val endpoint = host?.endpoint
+    val loaded = hosts != null
+    LaunchedEffect(loaded, endpoint) {
+        if (!loaded) return@LaunchedEffect
+        if (endpoint == null) {
+            container.hubManager.setEndpoint(null)
+            backStack.resetTo(Route.Hosts)
+            return@LaunchedEffect
+        }
+        container.hubManager.setEndpoint(endpoint)
+        container.hubManager.state.collect { s ->
+            s.blockReason()?.let { backStack.resetTo(Route.Hosts, Route.Blocked(hostId, it)) }
+        }
+    }
+    val state by container.hubManager.state.collectAsStateWithLifecycle()
+    return HostConn(host?.name.orEmpty(), state)
+}
+
+/** S4. */
+@Composable
+private fun WorkDirsRoute(container: AppContainer, backStack: NavBackStack<NavKey>, hostId: String) {
+    val conn = rememberHostConn(container, backStack, hostId)
+    val vm: WorkDirsViewModel = viewModel(
+        key = "wd-$hostId",
+        factory = viewModelFactory {
+            initializer { WorkDirsViewModel({ container.hub.listWorkDirectories() }, container.hubManager.state, container.hubManager.connectedEpoch) }
+        },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    WorkDirsScreen(
+        hostName = conn.hostName,
+        state = state,
+        banner = conn.state.toBanner(conn.hostName),
+        onRetryNow = container.hubManager::retryNow,
+        onRefresh = vm::onRefresh,
+        onOpen = { backStack.add(Route.Sessions(hostId, it.id)) },
+        onSwitchHost = { backStack.resetTo(Route.Hosts) },
+    )
+}
+
+/** S5. The work directory name comes from a ListWorkDirectories lookup (the route only carries the id). */
+@Composable
+private fun SessionsRoute(container: AppContainer, backStack: NavBackStack<NavKey>, key: Route.Sessions) {
+    val conn = rememberHostConn(container, backStack, key.hostId)
+    val epoch by container.hubManager.connectedEpoch.collectAsStateWithLifecycle()
+    val connected = conn.state is ConnState.Connected
+    val dirName by produceState("", connected, epoch) {
+        if (connected) (container.hub.listWorkDirectories() as? HubResult.Ok)?.value?.firstOrNull { it.id == key.workDirId }?.let { value = it.name }
+    }
+    val vm: SessionsViewModel = viewModel(
+        key = "s-${key.workDirId}",
+        factory = viewModelFactory {
+            initializer { SessionsViewModel({ container.hub.listSessions(key.workDirId) }, container.hubManager.state, container.hubManager.connectedEpoch) }
+        },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    SessionsScreen(
+        workDirName = dirName,
+        state = state,
+        banner = conn.state.toBanner(conn.hostName),
+        onRetryNow = container.hubManager::retryNow,
+        onRefresh = vm::onRefresh,
+        onOpen = { backStack.add(Route.Conversation(key.hostId, key.workDirId, it.id)) },
+        onBack = { backStack.removeLastOrNull() },
+    )
+}
+
+/** S6 / S7. The session title comes from a ListSessions lookup (the route only carries the id). */
+@Composable
+private fun ConversationRoute(container: AppContainer, backStack: NavBackStack<NavKey>, key: Route.Conversation) {
+    val conn = rememberHostConn(container, backStack, key.hostId)
+    val connected = conn.state is ConnState.Connected
+    val title by produceState("", connected) {
+        if (connected) (container.hub.listSessions(key.workDirId) as? HubResult.Ok)?.value?.firstOrNull { it.id == key.sessionId }?.let { s ->
+            value = s.title?.takeIf { it.isNotBlank() } ?: s.agentMode
+        }
+    }
+    val vm: ConversationViewModel = viewModel(
+        key = "c-${key.sessionId}",
+        factory = viewModelFactory {
+            initializer {
+                ConversationViewModel(
+                    sessionId = key.sessionId,
+                    hub = container.hub.asConversationHub(),
+                    events = container.hubManager.events,
+                    connState = container.hubManager.state,
+                    connectedEpoch = container.hubManager.connectedEpoch,
+                    appScope = container.appScope,
+                )
+            }
+        },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    ConversationScreen(
+        title = title,
+        state = state,
+        banner = conn.state.toBanner(conn.hostName),
+        connected = connected,
+        onRetryNow = container.hubManager::retryNow,
+        onRetryLoad = vm::onRetry,
+        onBack = { backStack.removeLastOrNull() },
+        onDraftChange = vm::onDraftChange,
+        onSend = vm::onSend,
+        onStop = vm::onStop,
+        onRetrySend = vm::onRetrySend,
+        onLoadOlder = vm::onLoadOlder,
+        onAnswer = vm::onAnswer,
+    )
+}
+
+/** S1 with the S2 Manual entry and S9 About sheets. No host is active on S1: the hub is pointed at none. */
+@Composable
+private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>) {
+    LaunchedEffect(Unit) { container.hubManager.setEndpoint(null) }
+    val vm: HostsViewModel = viewModel(
+        factory = viewModelFactory { initializer { HostsViewModel(container.hostStore, container.discovery, BuildConfig.API_MAJOR) } },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    val pendingNav by vm.pendingNav.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingNav) { pendingNav?.let { backStack.add(it); vm.onNavHandled() } }
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    HostsScreen(
+        state = state,
+        onPairedClick = vm::onPairedClick,
+        onDiscoveredClick = vm::onDiscoveredClick,
+        onForget = vm::onForget,
+        onEnterAddress = { showManual = true },
+        onAbout = { showAbout = true },
+        onRetryDiscovery = vm::onRetryDiscovery,
+    )
+    if (showManual) {
+        val mvm: ManualHostViewModel = viewModel(
+            key = "manual",
+            factory = viewModelFactory {
+                initializer { ManualHostViewModel(container.pairingApi, container.hostStore, BuildConfig.API_MAJOR, BuildConfig.DEFAULT_PORT) }
+            },
+        )
+        LaunchedEffect(Unit) { mvm.onReset() }
+        val manual by mvm.state.collectAsStateWithLifecycle()
+        ManualHostSheet(
+            state = manual,
+            onHostChange = mvm::onHostChange,
+            onPortChange = mvm::onPortChange,
+            onConnect = mvm::onConnect,
+            onFingerprintMatches = mvm::onFingerprintMatches,
+            onDismiss = { showManual = false },
+            onNavigate = { route ->
+                showManual = false
+                if (route is Route.Blocked) backStack.resetTo(Route.Hosts, route) else backStack.add(route)
+            },
+            onNavHandled = mvm::onNavHandled,
+        )
+    }
+    if (showAbout) AboutSheet(BuildConfig.VERSION_NAME, BuildConfig.API_MAJOR, onClose = { showAbout = false })
+}
+
+/** S3. Accepted replaces S3 with S4; a gate or pin failure replaces everything above S1 with S8. */
+@Composable
+private fun PairingRoute(container: AppContainer, backStack: NavBackStack<NavKey>, hostId: String) {
+    val context = LocalContext.current
+    val vm: PairingViewModel = viewModel(
+        key = "pair-$hostId",
+        factory = viewModelFactory {
+            initializer {
+                PairingViewModel(
+                    hostId = hostId,
+                    savedState = createSavedStateHandle(),
+                    hostStore = container.hostStore,
+                    api = container.pairingApi,
+                    appScope = container.appScope,
+                    defaultDeviceName = defaultDeviceName(context),
+                    appVersion = BuildConfig.VERSION_NAME,
+                    apiMajor = BuildConfig.API_MAJOR,
+                    now = SystemClock::elapsedRealtime,
+                )
+            }
+        },
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.pendingNav) {
+        when (val nav = state.pendingNav) {
+            null -> Unit
+            is Route.Blocked -> backStack.resetTo(Route.Hosts, nav)
+            else -> backStack.replaceTop(nav)
+        }
+        if (state.pendingNav != null) vm.onNavHandled()
+    }
+    // System back while pending sends the DELETE; the ViewModel's onCleared covers any other way of leaving.
+    BackHandler(enabled = state.ui is PairingUiState.Waiting) {
+        vm.onCancel()
+        backStack.removeLastOrNull()
+    }
+    PairingScreen(
+        state = state,
+        onNameChange = vm::onDeviceNameChange,
+        onRequest = vm::onRequest,
+        onRetry = vm::onRetry,
+        onCancel = vm::onCancel,
+        onBack = { backStack.removeLastOrNull() },
+    )
+}
+
+/** S8.*. Identity changed: forget the old pin, pick up the new one from discovery, then go to S3. */
+@Composable
+private fun BlockedRoute(container: AppContainer, backStack: NavBackStack<NavKey>, key: Route.Blocked) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    BlockedScreen(
+        reason = key.reason,
+        onBackToHosts = { backStack.resetTo(Route.Hosts) },
+        onPrimary = {
+            when (key.reason) {
+                BlockReason.Revoked -> scope.launch {
+                    container.hostStore.clearToken(key.hostId) // the pin stays
+                    backStack.resetTo(Route.Hosts, Route.Pairing(key.hostId))
+                }
+                BlockReason.IdentityChanged -> scope.launch {
+                    container.hostStore.forget(key.hostId)
+                    // The new pin can only come from the desktop itself: wait briefly for its advertisement.
+                    val found = withTimeoutOrNull(5_000) {
+                        container.discovery.discover().first { d -> d.hosts.any { it.id == key.hostId && it.compatible } }
+                    }?.hosts?.first { it.id == key.hostId }
+                    val address = found?.bestAddress
+                    val fp = found?.fp
+                    val api = found?.api
+                    if (found != null && address != null && fp != null && api != null) {
+                        container.hostStore.savePendingPin(found.id, found.name, address, found.port, fp, api)
+                        backStack.resetTo(Route.Hosts, Route.Pairing(found.id))
+                    } else {
+                        backStack.resetTo(Route.Hosts) // not seen on the network: pick it again (or enter its address) on S1
+                    }
+                }
+                BlockReason.UpdateApp -> context.startActivity(Intent(Intent.ACTION_VIEW, RELEASES_URL.toUri()))
+                BlockReason.UpdateDesktop -> Unit
+            }
+        },
+    )
+}

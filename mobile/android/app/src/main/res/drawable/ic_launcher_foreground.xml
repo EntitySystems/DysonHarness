@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple "D" mark inside the adaptive-icon safe zone (66 of 108 dp). Also used as the monochrome layer. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#e25b5b"
+        android:pathData="M38,30 L38,78 L56,78 C70,78 78,68 78,54 C78,40 70,30 56,30 Z M48,39 L55,39 C63,39 68,45 68,54 C68,63 63,69 55,69 L48,69 Z"
+        android:fillType="evenOdd" />
+</vector>

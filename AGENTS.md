@@ -19,6 +19,7 @@ AI model harness.
 - Inference providers: [docs/inference-providers/README.md](docs/inference-providers/README.md)
 - UI: [docs/ui/README.md](docs/ui/README.md)
 - Remote access: [docs/remote/README.md](docs/remote/README.md) (LAN API, mDNS, pairing, hub contract)
+- Mobile: [docs/mobile/README.md](docs/mobile/README.md) (Android + iOS remote clients; build, run, emulator tips)
 - Packaging: [docs/packaging/releases.md](docs/packaging/releases.md) (continuous downloads: zips + Windows MSI) · [webview.md](docs/packaging/webview.md) (Windows WebView2 host + macOS WKWebView host, each with an agent browser window)
 
 ## Rules

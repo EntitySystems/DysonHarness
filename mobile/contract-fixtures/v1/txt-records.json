@@ -1,0 +1,305 @@
+{
+  "_comment": "Values are what a client decodes from the TXT map (UTF-8 strings). expect.valid=false: drop the service. expect.compatible=false: list it as incompatible, cannot pair. name falls back to serviceName when TXT name is missing. fp is lowercased on parse. api null = missing or not an integer.",
+  "cases": [
+    {
+      "name": "valid",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": true,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      }
+    },
+    {
+      "name": "extra unknown key is ignored",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "future": "x"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": true,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      }
+    },
+    {
+      "name": "non-ASCII name",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Büro-PC 🖥",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": true,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Büro-PC 🖥",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      }
+    },
+    {
+      "name": "missing id is dropped",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": false
+      }
+    },
+    {
+      "name": "missing name falls back to service name",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": true,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Dyson (Desk)",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      }
+    },
+    {
+      "name": "api missing is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": null,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "api"
+      }
+    },
+    {
+      "name": "api not an integer is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "one",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": null,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "api"
+      }
+    },
+    {
+      "name": "api 2 is incompatible (desktop newer)",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "2",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 2,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "api"
+      }
+    },
+    {
+      "name": "api 0 is incompatible (desktop older)",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "0",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 0,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "api"
+      }
+    },
+    {
+      "name": "tls missing is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "tls"
+      }
+    },
+    {
+      "name": "tls 0 is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "0",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6",
+        "incompatibleReason": "tls"
+      }
+    },
+    {
+      "name": "uppercase fp is lowercased",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "A3F1C9D2E45B7860B1D4C2F9E8A7063514D2B9C8E7F6A5B4C3D2E1F0A9B8C7D6"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": true,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8c7d6"
+      }
+    },
+    {
+      "name": "fp too short is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "a3f1c9d2e45b7860b1d4c2f9e8a7063514d2b9c8e7f6a5b4c3d2e1f0a9b8"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": null,
+        "incompatibleReason": "fp"
+      }
+    },
+    {
+      "name": "fp not hex is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1",
+        "fp": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": null,
+        "incompatibleReason": "fp"
+      }
+    },
+    {
+      "name": "fp missing is incompatible",
+      "serviceName": "Dyson (Desk)",
+      "txt": {
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "ver": "2.14.0",
+        "api": "1",
+        "tls": "1"
+      },
+      "expect": {
+        "valid": true,
+        "compatible": false,
+        "id": "7c1f2a4e-9b3d-4e58-a1c6-2d8f5b0e3a97",
+        "name": "Studio PC",
+        "api": 1,
+        "fp": null,
+        "incompatibleReason": "fp"
+      }
+    }
+  ]
+}

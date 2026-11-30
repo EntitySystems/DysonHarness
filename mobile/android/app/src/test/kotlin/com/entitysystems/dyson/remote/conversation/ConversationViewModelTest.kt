@@ -1,0 +1,286 @@
+package com.entitysystems.dyson.remote.conversation
+
+import com.entitysystems.dyson.remote.hub.ConnState
+import com.entitysystems.dyson.remote.hub.HubEvent
+import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.protocol.ConversationDto
+import com.entitysystems.dyson.remote.protocol.QuestionDto
+import com.entitysystems.dyson.remote.protocol.SendPromptResult
+import com.entitysystems.dyson.remote.protocol.SessionStatusDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+internal fun turn(n: Int, done: Boolean = true, cmid: String? = null, q: QuestionDto? = null) = TurnDto(
+    id = "t$n",
+    kind = "Normal",
+    instruction = "i$n",
+    assistantText = "a$n",
+    startedUtc = Instant.parse("2026-01-01T00:00:00Z").plusSeconds(n.toLong()).toString(),
+    completedUtc = if (done) "2026-01-01T01:00:00Z" else null,
+    clientMessageId = cmid,
+    question = q,
+)
+
+private class FakeConversationHub : ConversationHub {
+    val calls = mutableListOf<String>()
+    var newest = ConversationDto(listOf(turn(1), turn(2)), hasMore = true)
+    val older = mutableMapOf<String, ConversationDto>()
+    val since = mutableMapOf<String, HubResult<ConversationDto>>()
+    var sendResult: HubResult<SendPromptResult> = HubResult.Ok(SendPromptResult("t9", queued = false))
+    var answerResult: HubResult<Unit> = HubResult.Ok(Unit)
+    val sent = mutableListOf<Triple<String, String, String?>>()
+
+    var subscribeResult: HubResult<Unit> = HubResult.Ok(Unit)
+    override suspend fun subscribe(sessionId: String): HubResult<Unit> { calls += "subscribe"; return subscribeResult }
+    override suspend fun unsubscribe(sessionId: String): HubResult<Unit> { calls += "unsubscribe"; return HubResult.Ok(Unit) }
+    override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?): HubResult<ConversationDto> {
+        calls += "get(before=$beforeTurnId,since=$sinceTurnId)"
+        return when {
+            beforeTurnId != null -> HubResult.Ok(older.getValue(beforeTurnId))
+            sinceTurnId != null -> since[sinceTurnId] ?: HubResult.Ok(ConversationDto(emptyList()))
+            else -> HubResult.Ok(newest)
+        }
+    }
+    override suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?): HubResult<SendPromptResult> {
+        sent += Triple(sessionId, text, clientMessageId)
+        return sendResult
+    }
+    override suspend fun cancelPrompt(sessionId: String): HubResult<Unit> { calls += "cancel"; return HubResult.Ok(Unit) }
+    override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit> {
+        calls += "answer($questionId,$selected,$customText)"
+        return answerResult
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ConversationViewModelTest {
+    private val hub = FakeConversationHub()
+    private val events = MutableSharedFlow<HubEvent>(extraBufferCapacity = 16)
+    private val conn = MutableStateFlow<ConnState>(ConnState.Connected)
+    private val epoch = MutableStateFlow(1)
+    private var ids = 0
+
+    @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
+    @After fun resetMain() = Dispatchers.resetMain()
+
+    private fun TestScope.vm(): ConversationViewModel {
+        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" })
+        runCurrent()
+        return v
+    }
+
+    private fun ConversationViewModel.ids() = state.value.turns.map { it.id }
+
+    @Test
+    fun initialLoadSubscribesThenLoadsNewestPage() = runTest {
+        val v = vm()
+        assertEquals(listOf("subscribe", "get(before=null,since=null)"), hub.calls)
+        assertEquals(listOf("t1", "t2"), v.ids())
+        assertFalse(v.state.value.loading)
+        assertTrue(v.state.value.hasMore)
+    }
+
+    @Test
+    fun olderPageUsesOldestIdAsBeforeCursor() = runTest {
+        hub.older["t1"] = ConversationDto(listOf(turn(0)), hasMore = false)
+        val v = vm()
+        v.onLoadOlder()
+        runCurrent()
+        assertTrue("get(before=t1,since=null)" in hub.calls)
+        assertEquals(listOf("t0", "t1", "t2"), v.ids())
+        assertFalse(v.state.value.hasMore)
+    }
+
+    @Test
+    fun sameSnapshotTwiceIsOneTurnAndNewTurnsAppend() = runTest {
+        val v = vm()
+        events.emit(HubEvent.TurnUpserted("s1", turn(3)))
+        events.emit(HubEvent.TurnUpserted("s1", turn(3)))
+        events.emit(HubEvent.TurnUpserted("other", turn(4)))
+        runCurrent()
+        assertEquals(listOf("t1", "t2", "t3"), v.ids())
+        events.emit(HubEvent.TurnUpserted("s1", turn(2).copy(assistantText = "changed")))
+        runCurrent()
+        assertEquals("changed", v.state.value.turns[1].assistantText)
+        assertEquals(3, v.state.value.turns.size)
+    }
+
+    @Test
+    fun sessionStatusDrivesBusyAndQueued() = runTest {
+        val v = vm()
+        events.emit(HubEvent.SessionStatus("s1", SessionStatusDto("Busy", isBusy = true, queuedCount = 2)))
+        runCurrent()
+        assertTrue(v.state.value.isBusy)
+        assertEquals(2, v.state.value.queuedCount)
+    }
+
+    @Test
+    fun optimisticBubbleIsReconciledByClientMessageId() = runTest {
+        hub.sendResult = HubResult.Ok(SendPromptResult("t3", queued = true))
+        val v = vm()
+        v.onDraftChange("hello")
+        v.onSend()
+        assertEquals("", v.state.value.draft)
+        assertEquals(1, v.state.value.pending.size) // shown at once
+        runCurrent()
+        assertEquals("c1", hub.sent.single().third)
+        assertTrue(v.state.value.pending.single().queued)
+        events.emit(HubEvent.TurnUpserted("s1", turn(3, cmid = "c1")))
+        runCurrent()
+        assertTrue(v.state.value.pending.isEmpty())
+        assertEquals(listOf("t1", "t2", "t3"), v.ids())
+    }
+
+    @Test
+    fun optimisticBubbleIsReconciledByTurnIdWhenTheEchoIsMissing() = runTest {
+        hub.sendResult = HubResult.Ok(SendPromptResult("t3", queued = false))
+        val v = vm()
+        v.onDraftChange("hello")
+        v.onSend()
+        runCurrent()
+        assertEquals("t3", v.state.value.pending.single().turnId)
+        events.emit(HubEvent.TurnUpserted("s1", turn(3, cmid = null)))
+        runCurrent()
+        assertTrue(v.state.value.pending.isEmpty())
+    }
+
+    @Test
+    fun failedSendKeepsTextAndRetryResends() = runTest {
+        hub.sendResult = HubResult.Failed("boom")
+        val v = vm()
+        v.onDraftChange("hello")
+        v.onSend()
+        runCurrent()
+        assertTrue(v.state.value.pending.single().failed)
+        assertEquals("hello", v.state.value.draft)
+        assertTrue(v.state.value.sendError)
+        hub.sendResult = HubResult.Ok(SendPromptResult("t3"))
+        v.onRetrySend("c1")
+        runCurrent()
+        assertEquals(listOf("hello", "hello"), hub.sent.map { it.second })
+        assertEquals(listOf("c1", "c2"), hub.sent.map { it.third })
+        assertEquals(listOf("c2"), v.state.value.pending.map { it.clientMessageId })
+        assertFalse(v.state.value.pending.single().failed)
+        assertEquals("", v.state.value.draft)
+    }
+
+    @Test
+    fun reconnectSubscribesFirstThenCatchesUpFromOldestIncompleteTurn() = runTest {
+        hub.newest = ConversationDto(listOf(turn(1), turn(2, done = false), turn(3)), hasMore = false)
+        val v = vm()
+        hub.calls.clear()
+        hub.since["t2"] = HubResult.Ok(ConversationDto(listOf(turn(2), turn(3)), hasMore = true))
+        hub.since["t3"] = HubResult.Ok(ConversationDto(listOf(turn(3), turn(4)), hasMore = false))
+        epoch.value = 2
+        runCurrent()
+        assertEquals(listOf("subscribe", "get(before=null,since=t2)", "get(before=null,since=t3)"), hub.calls)
+        assertEquals(listOf("t1", "t2", "t3", "t4"), v.ids())
+        assertNotNull(v.state.value.turns[1].completedUtc)
+    }
+
+    @Test
+    fun reconnectUsesNewestTurnWhenAllAreComplete() = runTest {
+        val v = vm()
+        hub.calls.clear()
+        epoch.value = 2
+        runCurrent()
+        assertEquals(listOf("subscribe", "get(before=null,since=t2)"), hub.calls)
+        assertEquals(2, v.state.value.turns.size)
+    }
+
+    @Test
+    fun unknownTurnReloadsAndReplacesTheList() = runTest {
+        val v = vm()
+        hub.since["t2"] = HubResult.Failed("unknown_turn")
+        hub.newest = ConversationDto(listOf(turn(7), turn(8)), hasMore = false)
+        epoch.value = 2
+        runCurrent()
+        assertEquals(listOf("t7", "t8"), v.ids())
+        assertFalse(v.state.value.hasMore)
+    }
+
+    @Test
+    fun resyncDropsAStaleBusyAndQueuedStatus() = runTest {
+        val v = vm()
+        events.emit(HubEvent.SessionStatus("s1", SessionStatusDto("Busy", isBusy = true, queuedCount = 2)))
+        runCurrent()
+        epoch.value = 2
+        runCurrent()
+        assertEquals(null, v.state.value.busy)
+        assertEquals(0, v.state.value.queuedCount)
+        assertFalse(v.state.value.isBusy) // derived from the last completed turn
+    }
+
+    @Test
+    fun aFailedSubscribeWithHeldTurnsSurfacesTheErrorAndRetryClearsIt() = runTest {
+        val v = vm()
+        hub.subscribeResult = HubResult.Failed("too_many_subscriptions")
+        epoch.value = 2
+        runCurrent()
+        assertTrue(v.state.value.error)
+        hub.subscribeResult = HubResult.Ok(Unit)
+        v.onRetry()
+        runCurrent()
+        assertFalse(v.state.value.error)
+    }
+
+    @Test
+    fun stopCallsCancelPrompt() = runTest {
+        val v = vm()
+        v.onStop()
+        runCurrent()
+        assertTrue("cancel" in hub.calls)
+    }
+
+    @Test
+    fun questionSubmitLocksThenMarksAnswered() = runTest {
+        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
+        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
+        val v = vm()
+        v.onAnswer("q1", listOf("a"), null)
+        assertTrue("q1" in v.state.value.submitting)
+        runCurrent()
+        assertTrue("answer(q1,[a],null)" in hub.calls)
+        assertTrue(v.state.value.submitting.isEmpty())
+        assertEquals(listOf("a"), v.state.value.turns[0].question!!.answer!!.selected)
+    }
+
+    @Test
+    fun questionErrorUnlocksAndFlagsTheCard() = runTest {
+        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
+        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
+        hub.answerResult = HubResult.Failed("nope")
+        val v = vm()
+        v.onAnswer("q1", listOf("a"), null)
+        runCurrent()
+        assertTrue(v.state.value.submitting.isEmpty())
+        assertTrue("q1" in v.state.value.questionErrors)
+        assertEquals(null, v.state.value.turns[0].question!!.answer)
+    }
+
+    @Test
+    fun clearedViewModelUnsubscribesOnTheAppScope() = runTest {
+        val v = vm()
+        val onCleared = ConversationViewModel::class.java.getDeclaredMethod("onCleared").apply { isAccessible = true }
+        onCleared.invoke(v)
+        runCurrent()
+        assertTrue("unsubscribe" in hub.calls)
+    }
+}

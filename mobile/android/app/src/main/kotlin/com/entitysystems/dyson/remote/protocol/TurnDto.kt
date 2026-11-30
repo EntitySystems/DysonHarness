@@ -1,0 +1,35 @@
+package com.entitysystems.dyson.remote.protocol
+
+import kotlinx.serialization.Serializable
+
+/** kind is the desktop DysonAgentTurnKind name; unknown kinds render as plain text. Replace turns by [id]. */
+@Serializable
+data class TurnDto(
+    val id: String,
+    val kind: String,
+    val instruction: String? = null,
+    val assistantText: String? = null,
+    val title: String? = null,
+    val startedUtc: String,
+    val completedUtc: String? = null,
+    val toolCallCount: Int = 0,
+    val clientMessageId: String? = null,
+    val question: QuestionDto? = null,
+)
+
+@Serializable
+data class QuestionDto(
+    val id: String,
+    val question: String,
+    val choices: List<String> = emptyList(),
+    val multiSelect: Boolean = false,
+    val allowCustomAnswer: Boolean = false,
+    val answer: QuestionAnswerDto? = null,
+)
+
+@Serializable
+data class QuestionAnswerDto(
+    val selected: List<String> = emptyList(),
+    val customText: String? = null,
+    val answeredUtc: String,
+)

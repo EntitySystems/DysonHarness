@@ -1,0 +1,6 @@
+{
+  "title": "too_many_pending",
+  "status": 429,
+  "detail": "Too many pairing requests are waiting for approval.",
+  "traceId": "00-8f3c1d2e4b5a69788796a5b4c3d2e1f0-1a2b3c4d5e6f7081-00"
+}
