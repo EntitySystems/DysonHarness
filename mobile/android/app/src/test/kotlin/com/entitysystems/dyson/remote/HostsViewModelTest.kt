@@ -152,6 +152,8 @@ class HostsViewModelTest {
     fun linkLocalAddressesAreNeverPicked() {
         assertEquals(null, host("a", addresses = listOf("fe80::1")).bestAddress)
         assertEquals("2001:db8::1", host("a", addresses = listOf("fe80::1", "2001:db8::1")).bestAddress)
+        assertEquals(null, host("a", addresses = listOf("febf::1")).bestAddress)
+        assertEquals("fec0::1", host("a", addresses = listOf("fec0::1")).bestAddress)
     }
 
     @Test
@@ -167,6 +169,18 @@ class HostsViewModelTest {
         runCurrent()
         v.onPairedClick(v.state.value.paired.single()); runCurrent()
         assertEquals("10.0.0.2", data.file.hosts.single().lastAddress)
+    }
+
+    @Test
+    fun aChangedDesktopPortIsRefreshedEvenWhenTheAddressIsKept() = runTest {
+        pair("a") // 10.0.0.9:47100
+        val v = vm()
+        discovery.flow.value = Discovery(listOf(host("a", addresses = listOf("10.0.0.9")).copy(port = 47200)))
+        runCurrent()
+        v.onPairedClick(v.state.value.paired.single()); runCurrent()
+        val saved = data.file.hosts.single()
+        assertEquals("10.0.0.9", saved.lastAddress)
+        assertEquals(47200, saved.port)
     }
 
     @Test

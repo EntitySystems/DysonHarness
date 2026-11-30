@@ -117,8 +117,12 @@ fun ConversationScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    state.error -> ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                    else -> Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer)
+                    state.error && state.turns.isEmpty() -> ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
+                    // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
+                    else -> Column(Modifier.fillMaxSize()) {
+                        if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer) }
+                    }
                 }
             }
             Composer(

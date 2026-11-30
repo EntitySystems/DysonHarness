@@ -62,8 +62,11 @@ class HostsViewModel(
         val found = discovered[h.id]
         viewModelScope.launch {
             // Keep a working address: only replace it when none is stored or discovery no longer reports it.
-            if (found != null && !row.identityChanged && (h.lastAddress.isBlank() || h.lastAddress !in found.addresses)) {
-                found.bestAddress?.let { hostStore.updateAddress(h.id, it, found.port) }
+            // The port (SRV) is always refreshed, since the desktop port is configurable.
+            if (found != null && !row.identityChanged) {
+                val keep = h.lastAddress.isNotBlank() && h.lastAddress in found.addresses
+                val address = if (keep) h.lastAddress else found.bestAddress
+                if (address != null && (address != h.lastAddress || found.port != h.port)) hostStore.updateAddress(h.id, address, found.port)
             }
             nav.value = when {
                 row.identityChanged -> Route.Blocked(h.id, BlockReason.IdentityChanged)

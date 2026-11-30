@@ -20,6 +20,7 @@ data class DiscoveredHost(
     val bestAddress: String? get() = addresses.filterNot(::isLinkLocal).minByOrNull(::addressRank)
 }
 
-private fun isLinkLocal(a: String) = a.startsWith("fe80", ignoreCase = true)
+// fe80::/10 covers fe80 through febf.
+private fun isLinkLocal(a: String) = a.length >= 4 && a.substring(0, 4).lowercase().let { it.startsWith("fe") && it[2] in "89ab" }
 
 private fun addressRank(a: String): Int = if (!a.contains(':')) 0 else 1
