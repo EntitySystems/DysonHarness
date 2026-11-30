@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Desktop bg-0 and the brand accent; Compose theming lives in ui/theme. -->
+    <color name="dyson_window_bg">#0e1116</color>
+    <color name="dyson_accent">#e25b5b</color>
+
+    <!-- Dark only, no action bar (Compose draws the top bars). -->
+    <style name="Theme.Dyson" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dyson_window_bg</item>
+        <item name="android:colorBackground">@color/dyson_window_bg</item>
+        <item name="android:colorAccent">@color/dyson_accent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

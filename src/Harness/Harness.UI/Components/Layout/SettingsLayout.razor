@@ -4,6 +4,7 @@
 @using DysonHarness
 @using Microsoft.AspNetCore.Components.Routing
 @inject NavigationManager Nav
+@inject Microsoft.Extensions.Options.IOptions<DysonHostingOptions> Hosting
 
 <div class="settings-shell">
     <aside class="settings-shell__nav">
@@ -22,6 +23,10 @@
             <NavLink class="settings-shell__link" href="/settings/file-storage" Match="NavLinkMatch.All">File storage</NavLink>
             <NavLink class="settings-shell__link" href="/settings/shells" Match="NavLinkMatch.All">Shells</NavLink>
             <NavLink class="settings-shell__link" href="/settings/plugins" Match="NavLinkMatch.All">Plugins</NavLink>
+            @if (Hosting.Value.Mode != DysonHostingMode.Cloud)
+            {
+                <NavLink class="settings-shell__link" href="/settings/remote-access" Match="NavLinkMatch.All">Remote access</NavLink>
+            }
             <NavLink class="settings-shell__link" href="/settings/agent-modes" Match="NavLinkMatch.Prefix">Agent modes</NavLink>
             @if (DysonPreviewFeatures.DemoModeEnabled)
             {

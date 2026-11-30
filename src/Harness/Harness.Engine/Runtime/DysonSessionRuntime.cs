@@ -349,6 +349,33 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
         return Result<DysonQueuedPrompt, string>.AsValue(entry);
     }
 
+    /// <summary>
+    /// Enqueues <paramref name="turn"/> and drains the queue through the same route the voice sidecar uses:
+    /// <see cref="MetaPromptDrainHook"/> when a host set it and accepts, else the runtime drain. For headless
+    /// callers (remote access). The session must be live; load a cold one with <see cref="LoadSessionAsync"/> first.
+    /// Returns once the queue is drained, so a long turn blocks the caller; queued turns return at once while
+    /// another drain runs. <paramref name="onQueued"/> runs right after a successful enqueue (before the drain),
+    /// so a caller that must not wait for the turn can still learn the turn was accepted.
+    /// </summary>
+    public async Task<VoidResult<string>> EnqueueAndDrainAsync(
+        Guid sessionId,
+        DysonAgentTurn turn,
+        CancellationToken cancellationToken = default,
+        Action? onQueued = null)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        var queued = EnqueuePrompt(sessionId, turn);
+        if (queued.IsError)
+            return VoidResult<string>.AsError(queued.Error);
+        onQueued?.Invoke();
+
+        if (!TryGetSession(sessionId, out var session))
+            return VoidResult<string>.AsError("Session is not registered with this runtime.");
+
+        return await DrainRoutedAsync(session, toSidecar: false, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Read-only FIFO snapshot (order kept) for display projections.</summary>
     public IReadOnlyList<DysonQueuedPrompt> GetQueuedPrompts(Guid sessionId)
     {

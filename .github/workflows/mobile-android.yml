@@ -1,0 +1,105 @@
+name: Mobile Android
+
+on:
+  pull_request:
+    branches: [master, release-preview]
+    paths:
+      - "mobile/android/**"
+      - "mobile/contract-fixtures/**"
+      - "mobile/strings/**"
+      - ".github/workflows/mobile-android.yml"
+  push:
+    branches-ignore: [master, release-preview]
+    paths:
+      - "mobile/android/**"
+      - "mobile/contract-fixtures/**"
+      - "mobile/strings/**"
+      - ".github/workflows/mobile-android.yml"
+  workflow_dispatch:
+
+jobs:
+  build-test:
+    name: Lint, unit tests, debug + release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # The release build runs R8, so keep-rule breakage surfaces here. It is signed with the debug key and not published.
+      - name: Lint, test, assemble
+        run: ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-reports
+          path: |
+            mobile/android/app/build/reports/
+            mobile/android/app/build/test-results/
+          retention-days: 7
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: dyson-remote-debug-apk
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
+  # Manual only in v1: real Keystore round trip and Compose UI tests on an emulator.
+  instrumented:
+    name: Instrumented tests (emulator API 34)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run instrumented tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          working-directory: mobile/android
+          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-instrumented-reports
+          path: mobile/android/app/build/reports/
+          retention-days: 7

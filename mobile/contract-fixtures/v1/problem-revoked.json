@@ -1,0 +1,6 @@
+{
+  "type": "about:blank",
+  "title": "revoked",
+  "status": 401,
+  "detail": "A valid device token is required."
+}

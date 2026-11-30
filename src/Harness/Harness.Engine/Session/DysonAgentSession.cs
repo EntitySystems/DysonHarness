@@ -5379,11 +5379,11 @@ public abstract class DysonAgentSession
             {
                 if (turn is null)
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(
-                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true));
+                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true, Rendered: false));
 
                 turn.A2uiSurface = null;
                 updated = turn;
-                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true);
+                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true, Rendered: false);
             }
             else
             {
@@ -5391,20 +5391,11 @@ public abstract class DysonAgentSession
                 if (slotError is not null)
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsError(slotError);
 
-                if (creating
-                    && surface.Components.Count > 0
-                    && CountLiveA2uiSurfaces() >= DysonA2uiProtocol.MaxLiveSurfacesPerSession)
-                {
-                    return A2uiFail(
-                        surfaceId,
-                        messages[0].Path,
-                        $"At most {DysonA2uiProtocol.MaxLiveSurfacesPerSession} live surfaces per session; deleteSurface one first.");
-                }
-
                 if (turn is null)
                 {
-                    // ponytail: appended under the gate so the live-surface cap and the append are atomic;
-                    // TurnAdded handlers then run inside the (reentrant) gate.
+                    // No creation cap: the chat renders only the newest DysonA2uiProtocol.MaxRenderedSurfaces
+                    // (DysonA2uiSurfaceWindow); an aged-out surface stays stored and still takes updates/deletes.
+                    // ponytail: appended under the gate; TurnAdded handlers then run inside the (reentrant) gate.
                     var text = string.IsNullOrWhiteSpace(message) ? "Interactive view" : message;
                     var added = AppendDisplayInfoTurn(text, a2uiSurface: surface);
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(
@@ -5413,7 +5404,12 @@ public abstract class DysonAgentSession
 
                 turn.A2uiSurface = surface;
                 updated = turn;
-                applied = new DysonA2uiApplied(turn.Id, surfaceId, surface.Revision, Deleted: false);
+                applied = new DysonA2uiApplied(
+                    turn.Id,
+                    surfaceId,
+                    surface.Revision,
+                    Deleted: false,
+                    Rendered: TurnHistory.IndexOf(turn) >= DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns));
             }
         }
 
@@ -5500,18 +5496,6 @@ public abstract class DysonAgentSession
         return null;
     }
 
-    private int CountLiveA2uiSurfaces()
-    {
-        var count = 0;
-        foreach (var turn in Turns)
-        {
-            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.A2uiSurface is { Components.Count: > 0 })
-                count++;
-        }
-
-        return count;
-    }
-
     /// <summary>
     /// QuestionSlot session checks on the applied, unpublished surface. Ids the previous revision already
     /// embedded skip the open check, so a slot whose question was answered later still updates.
@@ -5552,10 +5536,17 @@ public abstract class DysonAgentSession
         return null;
     }
 
+    /// <summary>
+    /// Another rendered surface already embedding <paramref name="questionId"/>. An aged-out surface (outside the
+    /// newest-50 window) does not render its slot, so it does not block a new embedding.
+    /// </summary>
     private string? FindOtherSurfaceEmbedding(Guid questionId, string surfaceId)
     {
-        foreach (var turn in Turns)
+        // Same cutoff MetaChatItems.Build draws: inside both the chat display window and the newest-50 surfaces.
+        var first = Math.Max(DysonMetaChatWindow.DisplayStart(Turns), DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns));
+        for (var i = first; i < Turns.Count; i++)
         {
+            var turn = Turns[i];
             if (turn.Kind != DysonAgentTurnKind.DisplayInfo
                 || turn.A2uiSurface is not { } other
                 || string.Equals(other.SurfaceId, surfaceId, StringComparison.Ordinal))

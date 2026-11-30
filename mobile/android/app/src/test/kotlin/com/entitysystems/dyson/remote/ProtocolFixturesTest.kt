@@ -1,0 +1,156 @@
+package com.entitysystems.dyson.remote
+
+import com.entitysystems.dyson.remote.protocol.AuthPoll
+import com.entitysystems.dyson.remote.protocol.AuthRequestBody
+import com.entitysystems.dyson.remote.protocol.AuthRequestCreated
+import com.entitysystems.dyson.remote.protocol.ContractCheck
+import com.entitysystems.dyson.remote.protocol.ConversationDto
+import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.InfoDto
+import com.entitysystems.dyson.remote.protocol.MeDto
+import com.entitysystems.dyson.remote.protocol.ProblemDetails
+import com.entitysystems.dyson.remote.protocol.SendPromptResult
+import com.entitysystems.dyson.remote.protocol.ServerInfo
+import com.entitysystems.dyson.remote.protocol.SessionDto
+import com.entitysystems.dyson.remote.protocol.SessionStatusDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import com.entitysystems.dyson.remote.protocol.checkContract
+import com.entitysystems.dyson.remote.protocol.parseUtc
+import com.entitysystems.dyson.remote.testing.Fixtures
+import java.io.File
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProtocolFixturesTest {
+    private val decoders: Map<String, (String) -> Any> = mapOf(
+        "txt-records.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.size > 10) } },
+        "info.json" to { s -> DysonJson.decodeFromString<InfoDto>(s) },
+        "auth-request-body.json" to { s -> DysonJson.decodeFromString<AuthRequestBody>(s) },
+        "auth-request-created.json" to { s -> DysonJson.decodeFromString<AuthRequestCreated>(s) },
+        "auth-poll-pending.json" to { s -> DysonJson.decodeFromString<AuthPoll>(s) },
+        "auth-poll-accepted.json" to { s -> DysonJson.decodeFromString<AuthPoll>(s) },
+        "auth-poll-denied.json" to { s -> DysonJson.decodeFromString<AuthPoll>(s) },
+        "auth-poll-expired.json" to { s -> DysonJson.decodeFromString<AuthPoll>(s) },
+        "me.json" to { s -> DysonJson.decodeFromString<MeDto>(s) },
+        "problem-invalid-token.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "problem-revoked.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "problem-too-many-pending.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "problem-rate-limited.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "problem-server-error.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "problem-bad-request.json" to { s -> DysonJson.decodeFromString<ProblemDetails>(s) },
+        "hub-server-info.json" to { s -> DysonJson.decodeFromString<ServerInfo>(s) },
+        "hub-work-directories.json" to { s -> DysonJson.decodeFromString<List<WorkDirectoryDto>>(s) },
+        "hub-sessions.json" to { s -> DysonJson.decodeFromString<List<SessionDto>>(s) },
+        "hub-conversation-page.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-conversation-minimal.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-send-prompt-result.json" to { s -> DysonJson.decodeFromString<SendPromptResult>(s) },
+        "hub-send-prompt-result-queued.json" to { s -> DysonJson.decodeFromString<SendPromptResult>(s) },
+        "hub-session-status.json" to { s -> DysonJson.decodeFromString<SessionStatusDto>(s) },
+        "hub-event-turn-upserted.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+        },
+        "hub-event-session-status.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<SessionStatusDto>(a[1].toString())
+        },
+    )
+
+    @Test
+    fun everyFixtureFileDecodes() {
+        val dir = File(checkNotNull(javaClass.classLoader.getResource("v1/info.json")).toURI()).parentFile
+        val files = dir.listFiles { f -> f.extension == "json" && f.name != "strings.json" }!!.map { it.name }.toSet()
+        assertEquals("fixture files without a decoder (add one) or decoders without a file", files, decoders.keys)
+        for (name in files) assertNotNull(name, decoders.getValue(name)(Fixtures.text(name)))
+    }
+
+    @Test
+    fun conversationPageDecodesUnknownKindQuestionsAndTimestamps() {
+        val page = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-page.json"))
+        assertTrue(page.hasMore)
+        assertEquals("SomeFutureKind", page.turns[0].kind)
+        val answered = page.turns[1].question!!
+        assertTrue(answered.multiSelect)
+        assertEquals(listOf("Android", "iOS"), answered.answer!!.selected)
+        assertEquals("and a quick smoke on macOS", answered.answer!!.customText)
+        assertNull(page.turns[2].question!!.answer)
+        assertNull(page.turns[4].completedUtc)
+        assertEquals("3f6a1c2e-8b4d-4f7a-9e05-c1d2b3a4f5e6", page.turns[5].clientMessageId)
+        page.turns.forEach { assertNotNull(it.id, parseUtc(it.startedUtc)) }
+        page.turns.mapNotNull { it.completedUtc }.forEach { assertNotNull(it, parseUtc(it)) }
+    }
+
+    @Test
+    fun timestampsWithZeroThreeAndSevenFractionDigitsParse() {
+        assertEquals(1_794_997_600L, parseUtc("2026-11-18T10:26:40Z")!!.epochSecond)
+        assertNotNull(parseUtc("2026-11-27T14:20:31.904Z"))
+        assertNotNull(parseUtc("2026-11-29T09:58:12.2210945Z"))
+        assertNull(parseUtc("nope"))
+        assertNull(parseUtc(null))
+    }
+
+    @Test
+    fun sessionsAllowMissingTitleAndPascalCaseStatus() {
+        val s = DysonJson.decodeFromString<List<SessionDto>>(Fixtures.text("hub-sessions.json"))
+        assertNull(s[2].title)
+        assertEquals("Completed", s[2].status)
+        assertEquals("Meta Agent", s[1].agentMode)
+        assertTrue(s[1].isMetaAgent)
+        assertEquals(2, s[0].queuedCount)
+    }
+
+    @Test
+    fun minimalPayloadsDecodeWithEveryOptionalFieldMissing() {
+        val turn = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-minimal.json")).turns.single()
+        assertNull(turn.instruction); assertNull(turn.assistantText); assertNull(turn.title)
+        assertNull(turn.completedUtc); assertNull(turn.clientMessageId); assertNull(turn.question)
+        assertEquals(0, turn.toolCallCount)
+        val poll = DysonJson.decodeFromString<AuthPoll>("""{"status":"denied"}""")
+        assertNull(poll.token); assertNull(poll.deviceId); assertNull(poll.retryAfterMs)
+        assertNull(DysonJson.decodeFromString<SendPromptResult>("""{"turnId":"t","queued":false}""").clientMessageId)
+        assertNull(DysonJson.decodeFromString<WorkDirectoryDto>("""{"id":"a","name":"n","path":"p"}""").lastOpenedUtc)
+        val q = DysonJson.decodeFromString<TurnDto>("""{"id":"a","kind":"Normal","startedUtc":"2026-11-29T09:00:00Z","question":{"id":"q","question":"?"}}""").question!!
+        assertTrue(q.choices.isEmpty()); assertFalse(q.multiSelect); assertNull(q.answer)
+    }
+
+    @Test
+    fun problemTitleIsTheStableKeyWhateverTypeSays() {
+        fun title(f: String) = DysonJson.decodeFromString<ProblemDetails>(Fixtures.text(f)).title
+        assertEquals("invalid_token", title("problem-invalid-token.json"))
+        assertEquals("revoked", title("problem-revoked.json"))
+        assertEquals("too_many_pending", title("problem-too-many-pending.json")) // no `type` at all
+        assertEquals("rate_limited", title("problem-rate-limited.json"))
+        assertEquals("server_error", title("problem-server-error.json"))
+        assertEquals("invalid_request", title("problem-bad-request.json"))
+    }
+
+    @Test
+    fun requestBodyEncodesLikeTheFixture() {
+        val body = DysonJson.encodeToString(AuthRequestBody(deviceName = "Pixel 9", appVersion = "1.0.0"))
+        assertEquals(DysonJson.parseToJsonElement(Fixtures.text("auth-request-body.json")), DysonJson.parseToJsonElement(body))
+    }
+
+    @Test
+    fun contractVersionGate() {
+        assertEquals(ContractCheck.Compatible, checkContract(1, 1))
+        assertEquals(ContractCheck.UpdateApp, checkContract(2, 1))
+        assertEquals(ContractCheck.UpdateDesktop, checkContract(0, 1))
+        assertEquals(ContractCheck.UpdateDesktop, checkContract(null, 1))
+    }
+
+    @Test
+    fun txtRecordsFixtureIsAnObject() {
+        assertTrue(DysonJson.parseToJsonElement(Fixtures.text("txt-records.json")) is JsonObject)
+    }
+}

@@ -111,6 +111,8 @@ public sealed partial class DysonWorkspaceToolExecutor
             turnId = a.TurnId,
             revision = a.Revision,
             deleted = a.Deleted,
+            // false: older than the newest 50 live surfaces, so the user no longer sees it (it still updates).
+            rendered = a.Rendered,
         }));
     }
 

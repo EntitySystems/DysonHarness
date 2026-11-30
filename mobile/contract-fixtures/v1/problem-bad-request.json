@@ -1,0 +1,7 @@
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+  "title": "invalid_request",
+  "status": 400,
+  "detail": "deviceName must be 1-64 characters.",
+  "traceId": "00-5d7f9b1c3e5a7c9e1b3d5f7a9c1e3b50-7e9a1c3e5b7d9f10-00"
+}

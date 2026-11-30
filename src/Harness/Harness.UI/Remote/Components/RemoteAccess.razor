@@ -1,0 +1,298 @@
+@page "/settings/remote-access"
+@layout SettingsLayout
+@implements IDisposable
+@inject IServiceProvider Services
+@inject IOptions<DysonHostingOptions> Hosting
+@inject IDysonSubjectSettingsRepository AppSettings
+@inject DysonMessageBus Bus
+@inject ConfirmDialogService ConfirmDialog
+
+<PageTitle>Remote access — Settings</PageTitle>
+
+<div class="settings-page remote-access">
+    <h1 class="settings-page__title">Remote access</h1>
+
+    @if (_unavailable)
+    {
+        <p class="settings-page__copy">Remote access is only available in the local desktop app.</p>
+    }
+    else
+    {
+        <p class="settings-page__copy">
+            Lets the Dyson Harness phone app on your network connect to this computer over HTTPS (pinned certificate).
+            Every new phone must be approved here first.
+        </p>
+        <p class="settings-page__copy remote-access__warning">
+            A paired device can run prompts, which can run tools and shells on this computer.
+        </p>
+
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <div class="error-banner">@_error</div>
+        }
+
+        <div class="settings-page__panel panel">
+            <label class="checkbox-row">
+                <input type="checkbox" @bind="_enabled" />
+                Enable remote access
+            </label>
+            <div class="field">
+                <label for="remote-name">Display name</label>
+                <input id="remote-name" @bind="_displayName" placeholder="@Environment.MachineName" />
+            </div>
+            <div class="field">
+                <label for="remote-port">Port</label>
+                <input id="remote-port" type="number" min="1" max="65535" @bind="_port" />
+            </div>
+            <div class="btn-row">
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="SaveAsync">Save</button>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_host?.Status))
+            {
+                <p class="settings-page__copy remote-access__status">@_host.Status</p>
+            }
+
+            @if (_host?.Fingerprint is { Length: > 0 } fingerprint)
+            {
+                <div class="field">
+                    <label>Certificate fingerprint (SHA-256)</label>
+                    <span class="mono remote-access__fingerprint">@DysonRemoteCertificate.FormatFingerprint(fingerprint)</span>
+                </div>
+            }
+
+            <p class="settings-page__copy">
+                If phones can't connect, allow Dyson Harness on Private networks in Windows Firewall.
+            </p>
+        </div>
+
+        <div class="settings-page__panel panel">
+            <div class="tool-panel__title">Paired devices</div>
+            <label class="checkbox-row">
+                <input type="checkbox" checked="@_showRevoked" @onchange="ToggleRevokedAsync" />
+                Show revoked
+            </label>
+            @if (_devices.Count == 0)
+            {
+                <div class="empty-state">No paired devices.</div>
+            }
+            else
+            {
+                <table class="remote-access__table">
+                    <thead>
+                        <tr><th>Name</th><th>Platform</th><th>Created</th><th>Last seen</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var device in _devices)
+                        {
+                            <tr class="@(device.RevokedUtc is null ? null : "remote-access__row--revoked")">
+                                <td>@device.Name</td>
+                                <td>@device.Platform</td>
+                                <td>@FormatUtc(device.CreatedUtc)</td>
+                                <td>@(device.LastSeenUtc is { } seen ? FormatUtc(seen) : "never")</td>
+                                <td>
+                                    @if (device.RevokedUtc is null)
+                                    {
+                                        <button type="button" class="btn btn-ghost btn-sm" disabled="@_busy" @onclick="() => RevokeAsync(device.Id)">Revoke</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn btn-ghost btn-sm" disabled="@_busy" @onclick="() => RemoveAsync(device.Id)">Remove</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+
+        <div class="settings-page__panel panel">
+            <div class="tool-panel__title">Certificate</div>
+            <p class="settings-page__copy">
+                Regenerating the certificate revokes every paired device, because phones pin the current one.
+            </p>
+            <div class="btn-row">
+                <button type="button" class="btn" disabled="@(_busy || _host is null)" @onclick="RegenerateAsync">Regenerate certificate</button>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private DysonRemoteAccessHost? _host;
+    private DysonRemoteAccessService? _access;
+    private IDisposable? _sub;
+    private IReadOnlyList<DysonRemoteDeviceEntity> _devices = [];
+    private bool _unavailable;
+    private bool _busy;
+    private bool _enabled;
+    private bool _showRevoked;
+    private bool _disposed;
+    private string _displayName = "";
+    private int _port = DysonRemoteAccessHost.DefaultPort;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _host = Services.GetService<DysonRemoteAccessHost>();
+        _access = Services.GetService<DysonRemoteAccessService>();
+        if (Hosting.Value.Mode == DysonHostingMode.Cloud || _host is null || _access is null)
+        {
+            _unavailable = true;
+            return;
+        }
+
+        var sub = Bus.Subscribe<DysonRemoteAccessChangedEvent>(
+            DysonBusScopes.Subject(DysonSubjects.Local), evt => _ = InvokeAsync(ReloadDevicesAsync));
+        if (sub.IsSuccess)
+            _sub = sub.Value;
+
+        await LoadSettingsAsync();
+        await ReloadDevicesAsync();
+    }
+
+    private async Task LoadSettingsAsync()
+    {
+        var read = await Task.Run(async () =>
+        {
+            var enabled = await AppSettings.GetSettingAsync(DysonAppSettingKeys.RemoteAccessEnabled);
+            var port = await AppSettings.GetSettingAsync(DysonAppSettingKeys.RemoteAccessPort);
+            var name = await AppSettings.GetSettingAsync(DysonAppSettingKeys.RemoteAccessDisplayName);
+            return (enabled, port, name);
+        });
+        if (read.enabled.IsError || read.port.IsError || read.name.IsError)
+        {
+            _error = (read.enabled.IsError ? read.enabled.Error : read.port.IsError ? read.port.Error : read.name.Error);
+            return;
+        }
+
+        _enabled = string.Equals(read.enabled.Value, "true", StringComparison.OrdinalIgnoreCase);
+        _port = int.TryParse(read.port.Value, out var p) && p is >= 1 and <= 65535 ? p : DysonRemoteAccessHost.DefaultPort;
+        _displayName = read.name.Value ?? "";
+    }
+
+    private async Task ReloadDevicesAsync()
+    {
+        if (_disposed || _access is null)
+            return;
+        var access = _access;
+        var includeRevoked = _showRevoked;
+        var list = await Task.Run(() => access.ListDevicesAsync(includeRevoked));
+        if (_disposed)
+            return;
+        if (list.IsError)
+            _error = list.Error;
+        else
+            _devices = list.Value;
+        StateHasChanged();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_host is null || _port is < 1 or > 65535)
+        {
+            _error = "Port must be between 1 and 65535.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        var enabled = _enabled;
+        var port = _port;
+        var name = _displayName.Trim();
+        var host = _host;
+        try
+        {
+            var saved = await Task.Run(async () =>
+            {
+                var a = await AppSettings.SetSettingAsync(DysonAppSettingKeys.RemoteAccessEnabled, enabled ? "true" : "false");
+                if (a.IsError) return a;
+                var b = await AppSettings.SetSettingAsync(DysonAppSettingKeys.RemoteAccessPort, port.ToString());
+                if (b.IsError) return b;
+                return await AppSettings.SetSettingAsync(DysonAppSettingKeys.RemoteAccessDisplayName, name);
+            });
+            if (saved.IsError)
+            {
+                _error = saved.Error;
+                return;
+            }
+
+            var applied = await Task.Run(() => host.ApplyAsync());
+            if (applied.IsError)
+                _error = applied.Error;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ToggleRevokedAsync(ChangeEventArgs e)
+    {
+        _showRevoked = e.Value is true;
+        await ReloadDevicesAsync();
+    }
+
+    private Task RevokeAsync(Guid id) => RunAsync(access => access.RevokeAsync(id));
+
+    private Task RemoveAsync(Guid id) => RunAsync(access => access.RemoveRevokedDeviceAsync(id));
+
+    private async Task RunAsync(Func<DysonRemoteAccessService, Task<VoidResult<string>>> action)
+    {
+        if (_access is null)
+            return;
+        var access = _access;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Task.Run(() => action(access));
+            if (result.IsError)
+                _error = result.Error;
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await ReloadDevicesAsync();
+    }
+
+    private async Task RegenerateAsync()
+    {
+        if (_host is null)
+            return;
+        var confirmed = await ConfirmDialog.ConfirmAsync(
+            "Regenerate certificate?",
+            "Every paired device is revoked and must pair again, because phones pin the current certificate.",
+            "Regenerate");
+        if (!confirmed)
+            return;
+
+        var host = _host;
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Task.Run(() => host.RegenerateCertificateAsync());
+            if (result.IsError)
+                _error = result.Error;
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await ReloadDevicesAsync();
+    }
+
+    private static string FormatUtc(DateTime utc) =>
+        DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("g");
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _sub?.Dispose();
+    }
+}

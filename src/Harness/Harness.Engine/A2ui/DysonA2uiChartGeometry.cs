@@ -114,6 +114,12 @@ public sealed record DysonA2uiChartGeometry
     /// <summary>NaN, Infinity, non-numbers and (pie) non-positive values that were not plotted.</summary>
     public int Dropped { get; init; }
 
+    /// <summary>Visible note for <see cref="Dropped"/> (pie: "not a finite number above zero"), null when nothing was ignored.</summary>
+    public string? IgnoredNote { get; init; }
+
+    /// <summary>Sparkline only: a text summary (count, range, last value) for the accessible name, since a sparkline has no visible text.</summary>
+    public string? Description { get; init; }
+
     public bool ShowDots { get; init; }
     public bool ShowLegend { get; init; }
     public IReadOnlyList<DysonA2uiChartLine> Grid { get; init; } = [];
@@ -179,7 +185,7 @@ public sealed record DysonA2uiChartGeometry
 
         var pie = kind is Pie or Donut;
         var xKey = Blank(DysonA2uiBinding.ResolveString(c["xKey"], model, scope));
-        var series = ParseSeries(DysonA2uiBinding.ResolveValue(c["series"], model, scope));
+        var series = DysonA2uiChart.ParseSeries(DysonA2uiBinding.ResolveValue(c["series"], model, scope));
         var raw = DysonA2uiBinding.ResolveValue(c["data"], model, scope);
         if (pie)
             raw = PieRows(raw, xKey, series?[0].Key);
@@ -275,22 +281,6 @@ public sealed record DysonA2uiChartGeometry
         _ => DysonA2uiFormat.Compact(v),
     };
 
-    private static IReadOnlyList<(string Key, string Label)>? ParseSeries(JsonNode? node)
-    {
-        if (node is not JsonArray array)
-            return null;
-        var list = new List<(string, string)>();
-        foreach (var item in array)
-        {
-            if (DysonA2uiValidator.AsString(item) is { } key)
-                list.Add((key, key));
-            else if (item is JsonObject o && DysonA2uiValidator.AsString(o["key"]) is { } k)
-                list.Add((k, DysonA2uiValidator.AsString(o["label"]) ?? k));
-        }
-
-        return list.Count == 0 ? null : list;
-    }
-
     /// <summary>
     /// Standard-shape pie data (<c>xKey</c> + a numeric field) becomes <c>{label, value}</c> rows. Rows that
     /// already have <c>value</c> pass through unchanged.
@@ -318,11 +308,29 @@ public sealed record DysonA2uiChartGeometry
         IsEmpty = true,
         Message = NoData,
         Truncated = data?.Truncated ?? false,
+        TruncationNote = data is null ? null : Note(data, kind is Pie or Donut),
         Dropped = dropped,
+        IgnoredNote = Ignored(dropped, kind is Pie or Donut),
     };
 
-    private static string? Note(DysonA2uiChartData data) =>
-        data.Truncated ? $"showing first {data.Categories.Count.ToString(CultureInfo.InvariantCulture)} points" : null;
+    private static string? Ignored(int count, bool pie) => count <= 0
+        ? null
+        : $"{count.ToString(CultureInfo.InvariantCulture)} {(count == 1 ? "value" : "values")} ignored (not a finite number{(pie ? " above zero" : "")})";
+
+    /// <summary>What a cap cut: rows past the per-series/slice limit, and/or series past the series/total-point limit.</summary>
+    private static string? Note(DysonA2uiChartData data, bool pie = false)
+    {
+        var parts = new List<string>();
+        if (data.RowsCut)
+        {
+            var n = data.Categories.Count.ToString(CultureInfo.InvariantCulture);
+            parts.Add(pie ? $"only the first {n} slices were read" : $"showing first {n} points");
+        }
+
+        if (data.SeriesCut)
+            parts.Add($"series or points beyond the limits ({DysonA2uiProtocol.MaxChartSeries} series, {DysonA2uiProtocol.MaxChartPoints} points) were omitted");
+        return parts.Count == 0 ? null : string.Join("; ", parts);
+    }
 
     private static DysonA2uiChartGeometry Cartesian(DysonA2uiChartData data, DysonA2uiChartOptions o, int height)
     {
@@ -464,11 +472,19 @@ public sealed record DysonA2uiChartGeometry
                 var line = new StringBuilder();
                 var fill = new StringBuilder();
                 var run = new List<int>();
+                var dotted = o.ShowDots && !spark && kind == Line;
 
                 void Flush()
                 {
                     if (run.Count == 0)
                         return;
+                    // A one-point run has no segment: draw it as a dot so isolated points (single row, between gaps) stay visible.
+                    if (run.Count == 1 && !dotted)
+                    {
+                        var only = run[0];
+                        dots.Add(new(s % PaletteSize, F(CatX(only)), F(ValueY(upper[s, only]!.Value)), PointTitle(s, only, series[s].Values[only] ?? 0)));
+                    }
+
                     foreach (var i in run)
                         line.Append(i == run[0] ? "M" : " L").Append(F(CatX(i))).Append(' ').Append(F(ValueY(upper[s, i]!.Value)));
                     line.Append(' ');
@@ -498,7 +514,7 @@ public sealed record DysonA2uiChartGeometry
                     }
 
                     run.Add(i);
-                    if (o.ShowDots && !spark && kind == Line)
+                    if (dotted)
                         dots.Add(new(s % PaletteSize, F(CatX(i)), F(ValueY(upper[s, i]!.Value)), PointTitle(s, i, series[s].Values[i] ?? 0)));
                 }
 
@@ -526,6 +542,8 @@ public sealed record DysonA2uiChartGeometry
             Truncated = data.Truncated,
             TruncationNote = Note(data),
             Dropped = data.Dropped,
+            IgnoredNote = Ignored(data.Dropped, false),
+            Description = spark ? SparkDescription(series[0], cats, o) : null,
             ShowDots = o.ShowDots,
             ShowLegend = !spark && (o.ShowLegend ?? count > 1),
             Grid = grid,
@@ -537,6 +555,13 @@ public sealed record DysonA2uiChartGeometry
             TableHeader = header,
             TableRows = rows,
         };
+    }
+
+    private static string SparkDescription(DysonA2uiChartSeries s, IReadOnlyList<string> cats, DysonA2uiChartOptions o)
+    {
+        var plotted = s.Values.Where(v => v is not null).Select(v => v!.Value).ToList();
+        var last = s.Values.Select((v, i) => (v, i)).Last(p => p.v is not null);
+        return $"{plotted.Count.ToString(CultureInfo.InvariantCulture)} {(plotted.Count == 1 ? "point" : "points")}, from {Fmt(plotted.Min(), o)} to {Fmt(plotted.Max(), o)}, last {cats[last.i]}: {Fmt(last.v!.Value, o)}";
     }
 
     private static DysonA2uiChartGeometry PieChart(DysonA2uiChartData data, DysonA2uiChartOptions o)
@@ -582,8 +607,9 @@ public sealed record DysonA2uiChartGeometry
             Height = ClampHeight(o.Height),
             ViewBox = $"0 0 {PieSize} {PieSize}",
             Truncated = data.Truncated,
-            TruncationNote = data.Truncated ? $"showing first {slices.Count.ToString(CultureInfo.InvariantCulture)} slices" : null,
+            TruncationNote = Note(data, pie: true),
             Dropped = dropped,
+            IgnoredNote = Ignored(dropped, true),
             ShowLegend = o.ShowLegend ?? true,
             Arcs = arcs,
             Legend = legend,
