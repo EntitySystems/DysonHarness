@@ -25,6 +25,7 @@ description: >-
 - Stable UAX#31 `surfaceId` (e.g. `deploy_form`; no `dyson_` prefix).
 - `createSurface {surfaceId, catalogId?, components, dataModel?}` once; exactly one `"id":"root"`, every child id must exist.
 - Then `updateComponents {surfaceId, components}` (same id replaces) / `updateDataModel {surfaceId, path?, value}` (RFC 6901, default `/`; `null` deletes). Re-create is `INTEGRITY_ERROR`; `deleteSurface {surfaceId}` drops it.
+- No surface-count limit: you never need to delete surfaces to make room. The chat shows only the newest 50 surfaces per session (by creation order; an update does not reorder). Older ones silently stop rendering while their message text stays; updating one still succeeds but returns `"rendered":false` (the user will not see it), so re-create important content under a new `surfaceId` instead.
 - `ActionButton` / `QuestionSlot` / `LocalVideo` / `Model3D` / `DirectoryView` / `PipelineRun` / `SubagentTasks` / `TreeDiagram` are Dyson catalog components. They work with `catalogId` omitted (or set to `a2ui://dyson/catalogs/v1/catalog.json`). Only an explicit basic surface `catalogId` or component `"@catalogId"` rejects them. No component needs `@catalogId`.
 - The CopilotKit playground id `https://copilotkit.ai/a2ui/catalogs/playground/v1` is accepted as an alias of the Dyson catalog.
 
@@ -50,10 +51,12 @@ Rejected: `Svg`, `HtmlView`, Icon `svgPath` (no model markup), `Treemap`, `Sanke
 ## 4b. Charts
 
 - Inline SVG drawn by Dyson. `chartType` bar/line/area/pie/donut; `BarChart`, `LineChart`, `AreaChart`, `PieChart`, `Sparkline` are the same with a fixed kind; `Gauge {value, min, max}`.
-- Standard shape: `data` = flat objects, `xKey` = category field, `series` = field names or `{key, label}` (default: every numeric field).
-- Playground shape: `data` = `[{x, y, series?}]`; pie: `[{label, value}]`.
-- Options: `stacked`, `layout` horizontal, `showDots`, `format` number/currency/percent/compact, `unit`, `title`, `subtitle`, `height` 120..480.
-- Caps: 8 series, 500 points per series, 2000 in total, 24 slices. Summarise: keep it to about 300 points. Bound data over a cap is truncated with a note.
+- Standard shape: `data` = flat objects, `xKey` = category field (default: the first text field), `series` = field names or `{key, label}` (default: every numeric field except `xKey`). Pie/donut read `xKey` (label) and the first series (or the first numeric field).
+- Playground shape: `data` = `[{x, y, series?}]`; pie: `[{label, value}]`. A duplicate category + series keeps the last value.
+- Options: `stacked`, `layout` horizontal, `showDots`, `format` number/currency/percent/compact (percent values are shown as given: `50` is `50%`, `0.5` is `0.5%`, never scaled), `unit`, `title`, `subtitle`, `showLegend`. `height` 120..480 sizes bar/line/area only; pie/donut/Sparkline keep their fixed size (the prop is accepted, not applied). `Gauge` takes no `height`/`showLegend`.
+- `PieChart`/`Chart` with a numeric `innerRadius` > 0 draws a donut (the value is not a radius; any positive number is the same ring). Gaps (missing/NaN values) break a line/area and a lone point is drawn as a dot; Sparkline has a text summary for screen readers.
+- Gauge: the arc is clamped to min..max, the centre text shows the raw value. `max <= min` (or non-finite) falls back to a range of `min`..`min + 1`.
+- Caps: 8 series, 500 points per series, 2000 in total, 24 slices. Literal `data` is rejected when it would plot more points than that (counted per plotted field: selected series only, a numeric `xKey` is not a point). Bound data (`{"@path"}`) and a bound `series` are never rejected: the render truncates and says what was cut. Pie slices past 24 are rejected when literal. Non-finite values (pie: also zero/negative) are skipped with an "ignored" note. Summarise: keep it to about 300 points.
 
 ## 4c. Links and media
 

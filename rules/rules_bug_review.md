@@ -1,6 +1,6 @@
 # Meta Agent drones: Dyson Bug Review before merge
 
-Every Meta Agent Drone started with `useWorktree` true, including `BeginBuildPlan` coordinators, whose worktree has commits runs a Dyson Bug Review of its diff before it merges. Always: no exception for small changes. A purpose=plan drone is read-only and never commits, so it skips the review even if started with `useWorktree` true.
+Every Meta Agent Drone started with `useWorktree` true, including `BeginBuildPlan` coordinators, whose worktree has commits runs a Dyson Bug Review of its diff before it merges. No exception for small changes, with one exception: a worktree whose diff touches only markdown/docs/rules files (`*.md` under `docs/`, `rules/`, `skills/`, or elsewhere) and no code, project, config (`.json`, `.yml`, `.csproj`), script or build files skips the review. Any non-markdown file in the diff keeps the review mandatory. A purpose=plan drone is read-only and never commits, so it skips the review even if started with `useWorktree` true.
 
 ## When
 
@@ -22,13 +22,13 @@ After the final build, tests and commit, and **before** the final `SubmitSubagen
 
 ## Report
 
-The final `SubmitSubagentReport` has a "Bug review" section: the reviewer `agentId`, the findings, what was fixed (commit SHAs), and what was not fixed and why.
+The final `SubmitSubagentReport` has a "Bug review" section. For a docs/rules-only diff it says "Skipped: docs/rules-only diff". Otherwise: the reviewer `agentId`, the findings, what was fixed (commit SHAs), and what was not fixed and why.
 
 If the review cannot start or fails, retry once. If it still fails, `SubmitSubagentReport` with status `failed` and say the review could not run, so the root decides. Never merge unreviewed in silence.
 
 ## Root Meta Agent
 
-Names this rule in every `useWorktree` true brief and in `BeginBuildPlan` `extraInstructions`, and checks that the report has the Bug review section.
+Names this rule in every `useWorktree` true brief and in `BeginBuildPlan` `extraInstructions`, except briefs whose diff is docs/rules-only (markdown only, no code, project, config, script or build files), which do not request a review. Checks that the report has the Bug review section ("Skipped: docs/rules-only diff" for those).
 
 ## Not in scope
 

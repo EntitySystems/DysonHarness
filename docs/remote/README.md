@@ -1,0 +1,200 @@
+# Remote device access
+
+Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing server (HTTPS controllers plus one SignalR hub), mDNS/DNS-SD advertising, and device pairing with an Allow/Deny modal on the desktop. The Android and iOS clients in [`mobile/`](../../mobile/README.md) use it to list work directories and sessions, follow live conversations, send prompts and answer question cards.
+
+- The Blazor UI stays on loopback and is never exposed on the LAN.
+- Off by default. Local hosting mode only (not available in Cloud, see [cloud-hosting.md](../storage/cloud-hosting.md)).
+- Everything ships inside the existing desktop app: no new project, no NuGet package.
+- Implementation status: the desktop server (persistence, pairing UI, mDNS, hub) shipped with plan 399; the Android and iOS apps follow plans 398 and 397. This page is the contract and feature doc. Mobile parity rules: [rules/rules_mobile_parity.md](../../rules/rules_mobile_parity.md).
+
+**The Contract section below is the source of truth for the Android and iOS plans.** Any change bumps `api` and edits this section first.
+
+## Contract (final, API version 1)
+
+### Discovery (mDNS / DNS-SD)
+
+- Service type `_dysonharness._tcp`, domain `local.`. The instance name is the display name from settings (default `Environment.MachineName`). On a name conflict the OS responder renames it, so clients key on `id`, never on the name.
+- The port comes from the SRV record (default **47100**, configurable). It is not in TXT.
+- TXT keys (all lowercase ASCII):
+  - `id`: stable install id, a GUID "D" string from app setting `remote_install_id`.
+  - `name`: display name, UTF-8, at most 63 bytes.
+  - `ver`: app version (`DysonAppVersionInfo.Local.Version`).
+  - `api`: `1`.
+  - `tls`: `1`.
+  - `fp`: lowercase hex SHA-256 of the server certificate DER (64 chars).
+- Clients must also offer **manual entry** (`host:port`). Discovery can be blocked (guest Wi-Fi, AP isolation, Linux/CLI host with no advertiser).
+
+### Versioning
+
+- The API version is only ever read from TXT `api` and from `GET /api/remote/info` `api`. It is an integer major version (v1 = `1`).
+- A client refuses a server whose `api` differs from the major version it implements, and shows "Update Dyson Harness or this app".
+- There is no `X-Dyson-Api` header and no `426 Upgrade Required` (YAGNI). Additive changes (new optional fields, new hub methods or events) do not bump `api`. Clients ignore unknown JSON fields and unknown hub events.
+
+### Transport
+
+- **HTTPS only**, self-signed server certificate. Clients do not use CA validation. They accept the server only if the SHA-256 of the presented leaf certificate DER equals the pinned fingerprint, compared case-insensitively.
+  - Before pairing, the pin comes from TXT `fp`, or from `GET /api/remote/info` for manual entry, where the user confirms the fingerprint shown in desktop settings (trust on first use).
+  - After pairing, the pin is stored with the token and never replaced silently. A changed fingerprint makes the client show "server identity changed, re-pair".
+- Hostname is not verified (clients connect by IP or `.local` host). Pinning replaces it.
+- Consequences: no cleartext anywhere.
+  - Android needs no `cleartextTrafficPermitted`. It uses a custom `X509TrustManager` (plus a `HostnameVerifier` that accepts because pinned) on its OkHttp client.
+  - iOS sets only `NSAllowsLocalNetworking = YES` (no arbitrary loads, no cleartext); plan 397 slices I3 and I10 verify whether it is needed with the key removed. (Since iOS 17, ATS blocks connections to raw IP addresses by default, and clients connect to raw LAN IPs.) It does pinning in `URLSessionDelegate` `urlSession(_:didReceive:completionHandler:)` on `serverTrust`. iOS still needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`.
+- JSON is camelCase UTF-8. Timestamps are ISO-8601 UTC strings with a `Z` suffix. Errors are `application/problem+json` (`{ type, title, status, detail }`).
+
+### HTTP endpoints (remote host only)
+
+| Method + path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /api/remote/info` | none | | `200 { id, name, ver, api: 1, fingerprint }` |
+| `POST /api/remote/auth/requests` | none | `{ deviceName, platform, appVersion }`. `deviceName` 1-64 chars with no control chars. `platform` is `"android"` or `"ios"`. `appVersion` at most 32 chars. | `201 { ticketId, pairingCode, pollAfterMs: 2000, expiresInMs: 300000 }`. `400` on invalid input. `429` (with `Retry-After`) when rate-limited or when 3 requests are already pending. When remote access is disabled the listener is not running, so the connection is refused (no `503`). |
+| `GET /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `200 { status, retryAfterMs?, token?, deviceId? }`. `404` for an unknown, cancelled or already-delivered ticket. `429` if polled faster than once per second. |
+| `DELETE /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `204`. The phone cancels its own request while it is `pending`; the desktop modal closes via the bus event. Later polls return `404`. Returns `404` if the ticket is unknown or already terminal. |
+| `GET /api/remote/me` | bearer | | `200 { deviceId, name, platform, createdUtc }`. `401` if revoked or invalid. |
+| `DELETE /api/remote/me` | bearer | | `204`. The device unpairs itself (revokes its token). |
+
+Poll `status` values:
+- `pending` (with `retryAfterMs: 2000`): poll again after that delay.
+- `denied`: terminal. Show "request denied".
+- `expired`: terminal. Nobody answered within 5 minutes, or an accepted token was not collected within 5 minutes. Start a new request.
+- `accepted` (with `token` and `deviceId`): terminal. **The token is minted at this moment and returned exactly once.** Any later poll of the same ticket returns `404`.
+
+Ticket and token details:
+- `ticketId`: 32 random bytes, base64url without padding (43 chars, 256-bit). The server stores only its SHA-256.
+- `pairingCode`: 6 digits. The phone shows it, and the desktop Allow/Deny modal shows the same code next to the device name. The user checks they match. This blocks a LAN attacker who submits a look-alike device name at the same moment.
+- `token`: a **single opaque bearer string**, `dyson1.{tokenId}.{secret}`. `tokenId` is 16 random bytes and `secret` is 32 random bytes, both base64url.
+  - Why one string: clients store and send one secret (Keystore / Keychain) and never parse it.
+  - The `tokenId` prefix gives the server an indexed lookup, and only `secret` is compared, as a hash.
+- The token never expires on its own. It ends on Revoke (desktop) or `DELETE /api/remote/me`.
+
+Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
+- `POST` auth requests: 5 per minute.
+- Polls: 1 per second per ticket.
+- Failed bearer auth: 10 per minute.
+- At most 3 pending requests overall.
+- At most 3 hub connections per device.
+
+### SignalR hub `/hubs/remote` (v1)
+
+- **Auth:** an `Authorization: Bearer <token>` header on **every** request, including `POST /hubs/remote/negotiate` and the WebSocket upgrade `GET`. Both mobile clients send the header. The `access_token` query parameter is accepted only as a fallback for clients that cannot set upgrade headers.
+- **Transport:** WebSockets only, JSON hub protocol. The server accepts **both** modes:
+  - With negotiate: the Android SignalR Java client always negotiates.
+  - With `skipNegotiation` (a direct WebSocket to `wss://host:port/hubs/remote`, then the `{"protocol":"json","version":1}\u001e` handshake): the iOS hand-written client.
+  - Server config: `HttpConnectionDispatcherOptions.Transports = WebSockets` only.
+- **Auth failures** on negotiate and on the WebSocket upgrade return a readable `401` with `application/problem+json` before any upgrade. The `title` is `invalid_token` (missing, malformed or unknown) or `revoked`. Clients treat `revoked` as "wipe token, show re-pair". An already-open connection gets `Revoked()` and is then aborted.
+- Keep-alive is 15 s and the client timeout is 30 s, the server defaults.
+
+Client to server (invocations; results are DTOs or a `HubException` message):
+- `GetServerInfo()` returns `{ id, name, ver, api }`.
+- `ListWorkDirectories()` returns `[{ id, name, path, lastOpenedUtc }]`.
+- `ListSessions(workDirectoryId)` returns root sessions, Meta Agent included:
+  - `[{ id, title, agentMode, status, isMetaAgent, isBusy, queuedCount, lastActivityUtc }]`.
+- `GetConversation(sessionId, beforeTurnId?, sinceTurnId?, limit = 50)` returns `{ turns: [TurnDto], hasMore }`, oldest first, in session order. Pass at most one cursor.
+  - Neither cursor: the newest `limit` turns.
+  - `beforeTurnId`: older history, exclusive.
+  - `sinceTurnId`: **catch-up**, inclusive. It returns that turn and every newer one. `hasMore` true means call again with the last returned id.
+  - An unknown cursor id is a `HubException` `unknown_turn`; the client then reloads with no cursor.
+- `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
+- `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
+  - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
+  - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
+  - `ponytail:` echo is in-memory in the desktop process (bounded map, last 1,000). After a desktop restart, `GetConversation` returns that turn without `clientMessageId`. Clients also match by `turnId` from the `SendPrompt` result.
+- `CancelPrompt(sessionId)`.
+- `AnswerQuestion(sessionId, questionId, selected: string[], customText?)` answers a Meta `PostUserQuestion` card.
+
+Server to client:
+- `TurnUpserted(sessionId, TurnDto)`: a new turn, or a changed live turn. Coalesced to at most one every 250 ms per turn, as a full snapshot (no deltas). **Idempotent:** a snapshot with the same `id` replaces the earlier one, so duplicates and replays are harmless.
+- **Reconnect catch-up:** there is no per-event `seq`. After any (re)connect the client:
+  1. calls `Subscribe(sessionId)` first, so no update is lost in between;
+  2. calls `GetConversation(sessionId, sinceTurnId: X)`, where X is the id of the oldest turn it holds with no `completedUtc` (an in-flight turn may have changed), otherwise its newest turn id;
+  3. applies the results and any `TurnUpserted` by id-replace.
+- `SessionStatus(sessionId, { status, isBusy, queuedCount })`.
+- `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
+
+`TurnDto` fields:
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question? }`.
+- `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
+- `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
+- v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+
+### Client checklist (both apps)
+
+1. **Pin before anything.** TLS pinning to `fp` (TXT), or to the user-confirmed `info.fingerprint` for manual entry, is mandatory before any pairing call, and on every later request and WebSocket. On a mismatch, do not send anything.
+2. **Refuse a different major `api`** (Versioning above).
+3. **Shown only once.** The token arrives in exactly one `accepted` poll response. Store it in Keystore / Keychain right away, together with the pin, `id` and `deviceId`. It is never sent again.
+4. **404 vs `expired`.** A `404` on poll means the ticket was already delivered, cancelled, or is unknown. Stop polling and start over; never retry the same ticket. `expired` is a distinct `200` status meaning nobody answered in time (or the token was not collected); offer "Request again".
+5. **Cancel when leaving.** If the user leaves the pairing screen while `pending`, send `DELETE /api/remote/auth/requests/{ticketId}`.
+6. **Poll pacing.** Poll at `pollAfterMs` / `retryAfterMs` (2 s) and honor `Retry-After` on `429`.
+7. **401 handling.** A `401` with `revoked` (HTTP, negotiate or upgrade) or a `Revoked()` event means: wipe the token and show re-pair. `invalid_token` means the same unless the pin also changed, which shows "server identity changed".
+8. **Reconnect.** Follow the catch-up order: `Subscribe`, then `GetConversation(sinceTurnId)`, then id-replace.
+
+**Follow-ups (not v1):**
+- Blocking `AskQuestion` / `PromptUserDialog` answers.
+- `RequestSecureData`.
+- Tool-call detail.
+- Subagent tree, todos, plans and scratch.
+- Image or file attachments.
+- Model and mode switching.
+- Creating sessions and work directories.
+- Push notifications.
+
+## Architecture
+
+Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../../rules/rules_engine_ui.md)):
+
+| Where | What |
+| ----- | ---- |
+| `Harness.Engine/Remote/` | Pure domain logic: `DysonRemoteAccessService`, `DysonRemoteToken`, `DysonRemoteCertificate`, `DysonRemoteTxtRecord`, `DysonRemoteSessionFacade`, `DysonRemoteDtos`. Namespace `DysonHarness`. API list: [api-surface.md](../engine/api-surface.md#remote-access) |
+| `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`. See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
+| `Harness.UI/Remote/` | Hosting and hooks only: `DysonRemoteAccessHost`, `DysonControllerNamespaceFilter`, `DysonDeviceAuthHandler`, `DysonRemoteHub`, `Controllers/` (remote controllers), `Controllers/UiHost/` (loopback file preview), `Mdns/` (native advertiser), `Components/` (settings page + pairing modal) |
+
+Runtime shape:
+
+- **Two Kestrel apps, one process.** The existing UI app stays on loopback, unchanged. A new **remote app** (`WebApplication.CreateBuilder`, its own `ServiceCollection`) is built and started by `DysonRemoteAccessHost` (singleton + `IHostedService`, registered by one `DysonRemoteAccessHost.Register(services, hostingMode)` call in `DysonUiWebHost.Create`).
+  - It listens with `ListenAnyIP(port, l => l.UseHttps(cert))` (IPv4 and IPv6) and maps **only** `MapControllers()` (remote controllers) and `MapHub<DysonRemoteHub>("/hubs/remote")`.
+  - No Razor, no static files, no file preview, no antiforgery. Enabling remote access can never expose the Blazor UI.
+  - The app gets the shared singletons forwarded from the UI app's provider: `DysonRemoteAccessService`, `DysonRemoteSessionFacade`, `DysonMessageBus`.
+- **Controller discovery.** Both apps use `AddControllers().ConfigureApplicationPartManager(...)` with `DysonControllerNamespaceFilter`, a `ControllerFeatureProvider` that requires an **exact** namespace match. The UI app takes `Harness.UI.Remote.Controllers.UiHost` (file preview); the remote app takes `Harness.UI.Remote.Controllers`. The file preview can therefore never be mapped on the LAN, and remote endpoints never appear on the UI host.
+- **File preview controller.** `/__dyson/file-preview/{id}` moved from a minimal API `MapGet` in `DysonUiWebHost` to `FilePreviewController` (same URL, same Range/stream behavior). It is mapped on the loopback UI app only.
+- **Auth.** One `AuthenticationHandler<AuthenticationSchemeOptions>` (`DysonDeviceAuthHandler`) reads `Authorization: Bearer` first, with an `access_token` query fallback only under `/hubs/remote`. It calls `DysonRemoteAccessService.ValidateTokenAsync` (distinct error for revoked vs invalid). `HandleChallengeAsync` writes the `401` problem+json (`invalid_token` / `revoked`). Controllers and the hub use `[Authorize]`, except info and the auth request endpoints. The claims are `deviceId` and `name`.
+- **Prompt without a circuit.** The facade queues prompts through `DysonSessionRuntime.EnqueueAndDrainAsync`, which reuses the runtime's existing drain path: with an open circuit the prompt routes through `MetaPromptDrainHook` to the host's drain (full follow-up logic); with no circuit it goes through the runtime voice drain, which skips host follow-ups (build-plan and expand-thought continuations) until a circuit reattaches. Accepted for v1. A Work-mode worktree root with no worktree yet is rejected with "Open this session on the desktop first."
+- **Answering a question card.** `DysonUserQuestionAnswerFlow` (Engine) holds the functional core lifted from `DysonUiHost.SubmitMetaUserQuestionAnswerAsync`; both the UI host and the facade call it.
+- **Revocation.** `RevokeAsync(deviceId)` publishes `DysonRemoteAccessChangedEvent`. `DysonRemoteHub` tracks connections per device in a static map (`ponytail:` single process); on revoke it sends `Revoked()` and aborts. Every HTTP request and hub connect re-validates. `LastSeenUtc` is written at most once a minute per device.
+- **Start/stop.** `DysonRemoteAccessHost.StartAsync` reads `remote_access_enabled` and, when true, starts in `Task.Run`. `ApplyAsync()` (called by the settings page after a save) stops the running app and advertiser, then starts with the current settings. A port in use is a Result error shown on the page; there is no silent fallback port, because mobile clients remember it. Stop runs on `ApplicationStopping`.
+- **Cloud mode.** `DysonRemoteAccessHost` is registered only when `hostingMode == DysonHostingMode.Local`. The settings NavLink and page are hidden or redirect in Cloud. Subject is always `DysonSubjects.Local`.
+- **Pending tickets** are not durable across restart. On startup the service marks `Pending`/`Accepted` rows older than `ExpiresUtc` as `Expired`; a sweep on each create/poll expires stale rows, so no timer is needed.
+- **Other listeners are unaffected.** The Codex OAuth callback (port 1455), CLIProxy sidecar (8317) and speech sidecars stay separate loopback concerns.
+
+## Settings and pairing UI
+
+Settings → **Remote access** (`/settings/remote-access`, `Harness.UI/Remote/Components/RemoteAccess.razor`). Details: [ui/README.md](../ui/README.md#remote-access-settings-and-pairing).
+
+- **Enable** checkbox, default **off** (a LAN listener is attack surface and most users never pair a phone).
+- Display name, port (default 47100), and a status line ("Listening on https://192.168.1.10:47100 · advertised as `_dysonharness._tcp`", or the error).
+- Certificate fingerprint, shown in groups for manual verification. **Regenerate certificate** revokes all devices (they pinned the old one) after a confirm.
+- **Paired devices** table (name, platform, created, last seen, Revoke) plus "Show revoked".
+- Copy states plainly that a paired device can run prompts, which can run tools and shells on this machine.
+- Windows hint: "If phones can't connect, allow Dyson Harness on Private networks in Windows Firewall."
+- `RemotePairingModal` (mounted in `MainLayout`) shows the oldest pending request: "**{DeviceName}** ({platform}, from {RemoteAddress}) wants to control Dyson. Code **123 456**. Check it matches your phone." with **Deny** / **Allow**. Every open circuit shows it and the first answer wins. With no circuit open (CLI host, no browser tab) the request stays `Pending` until a circuit opens or it expires after 5 minutes; there is no OS notification in v1.
+
+## Settings keys and storage
+
+App settings (`DysonAppSettingKeys`): `remote_access_enabled` (missing = off), `remote_access_port` (missing = 47100), `remote_access_display_name` (missing = machine name), `remote_install_id` (created on first enable). Tables: `remote_pairing_requests`, `remote_devices`. See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices).
+
+## Security
+
+- **TLS + pinning** (the contract above). `DysonRemoteCertificate.LoadOrCreate` makes an ECDSA P-256 self-signed cert (CN `Dyson {installId}`, 10-year validity) stored as PKCS#12 at `{app-data}/remote/remote-cert.pfx`. The PFX password is random and protected with the existing `DysonPluginVariableProtector` key pattern. It is loaded with `X509CertificateLoader.LoadPkcs12FromFile`. Plain HTTP was rejected: the bearer would be sniffable on shared Wi-Fi and it grants prompt execution.
+- **Token storage.** Only the hex SHA-256 of the 32-byte random secret is stored. Validation looks up by `TokenId`, hashes the presented secret, compares with `CryptographicOperations.FixedTimeEquals`, and rejects when `RevokedUtc != null`. SHA-256 rather than a slow KDF because the secret has 256 bits of entropy. Tickets are handled the same way.
+- **Pairing abuse.** Rate limits and pending caps are in the contract. The pairing code is compared by a human. A `deviceName` with control chars or bidi overrides (U+202A–U+202E, U+2066–U+2069) is rejected. Tickets expire in 5 minutes; an accepted token is delivered once, then the row becomes `Collected`.
+- **Surface.** The remote app maps only remote controllers and the hub. No static files, so even with a bug it cannot serve Razor pages, previews or the CLIProxy keys. Request body limit is 64 KB.
+- **Privilege.** A paired device can run prompts, which can run tools, which can run shells. The pairing gate is the security boundary.
+- **Logging.** Never log tickets, tokens or secrets. Log `deviceId` and name only.
+- **Bind scope.** `ListenAnyIP` exposes the port on every interface, including public Wi-Fi. Pairing still needs desktop approval and TLS. A follow-up may restrict to private-network addresses.
+
+## Platform prompts and notes
+
+- **Windows mDNS.** P/Invoke `dnsapi.dll` (`DnsServiceConstructInstance` / `DnsServiceRegister` / `DnsServiceDeRegister` / `DnsServiceFreeInstance`, Windows 10+). Goes through the OS mDNS responder, so there is no port 5353 conflict. Registration is tied to the process lifetime.
+- **macOS mDNS.** P/Invoke `libsystem_dnssd.dylib` (`DNSServiceRegister`, `TXTRecord*`), in-process in the .NET exe that hosts the WKWebView shell. No Swift change.
+- **Windows Firewall.** The first `ListenAnyIP` triggers the Windows Defender Firewall "allow access" prompt for `DysonHarness.exe`. The app does not run `netsh` (needs elevation). If dismissed, the listener works locally but phones time out; the settings page shows the hint above. See [webview.md](../packaging/webview.md#remote-access-prompts-windows-firewall-macos-local-network).
+- **macOS Local Network privacy.** `src/native/macos/Info.plist` carries `NSLocalNetworkUsageDescription` and `NSBonjourServices = [_dysonharness._tcp]`. The prompt appears when the user first enables remote access. If denied, `DNSServiceRegister` returns `kDNSServiceErr_PolicyDenied` (-65570) and the page says to allow Dyson Harness in System Settings › Privacy & Security › Local Network (manual address still works). Ad-hoc signed dev builds behave unreliably; test with Developer-ID builds.
+- **Linux / CLI `Harness.UI`.** The remote host works; the advertiser is a no-op ("mDNS not supported on this OS; use manual address").
+- **iOS / Android.** iOS needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`. Android needs no runtime permission at targetSdk 36. Details live in the mobile plans.

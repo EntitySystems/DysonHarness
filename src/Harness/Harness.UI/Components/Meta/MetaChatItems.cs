@@ -152,7 +152,10 @@ public static class MetaChatItems
 
         var start = DysonMetaChatWindow.DisplayStart(turns);
         var items = new List<MetaChatItem>(turns.Count - start + queued.Count);
-        var embedded = EmbeddedQuestionIds(turns, start);
+        // Surfaces older than the newest MaxRenderedSurfaces are not drawn (their turn text still is). Derived from
+        // the turn order each Build, so live and reloaded sessions agree and nothing is cached.
+        var firstSurface = DysonA2uiSurfaceWindow.FirstRenderedIndex(turns);
+        var embedded = EmbeddedQuestionIds(turns, Math.Max(start, firstSurface));
         var questions = embedded.Count == 0 ? null : QuestionsById(turns);
         for (var t = start; t < turns.Count; t++)
         {
@@ -206,7 +209,10 @@ public static class MetaChatItems
                 // surface bound to it) hides here. Derived, so deleting the layout brings the card back.
                 var embeddedHere = turn.UserQuestion is { } own && embedded.Contains(own.Id);
                 // A surface forwarding that embedded question hides with it; the slot draws the derived card.
-                var surface = voiceInput || (embeddedHere && turn.A2uiSurface?.QuestionId == turn.UserQuestion!.Id)
+                // An aged-out surface hides too: its question-bound turn then shows the standalone card, which answers.
+                var surface = voiceInput
+                    || t < firstSurface
+                    || (embeddedHere && turn.A2uiSurface?.QuestionId == turn.UserQuestion!.Id)
                     ? null
                     : turn.A2uiSurface;
                 var rendered = surface is { Components.Count: > 0 };
@@ -251,7 +257,7 @@ public static class MetaChatItems
         return items;
     }
 
-    /// <summary>QuestionSlot ids of every rendered surface in the display window.</summary>
+    /// <summary>QuestionSlot ids of every rendered surface (display window and newest-50 surface window, from <paramref name="start"/>).</summary>
     private static HashSet<Guid> EmbeddedQuestionIds(IReadOnlyList<DysonAgentTurn> turns, int start)
     {
         var ids = new HashSet<Guid>();

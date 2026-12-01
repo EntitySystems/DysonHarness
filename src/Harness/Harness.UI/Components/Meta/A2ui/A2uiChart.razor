@@ -97,11 +97,11 @@
     {
         <p class="a2ui-chart__note">@g.TruncationNote</p>
     }
-    @if (g.Dropped > 0)
+    @if (g.IgnoredNote is not null)
     {
-        <p class="a2ui-chart__note">@Count(g.Dropped) values ignored (not a finite number)</p>
+        <p class="a2ui-chart__note">@g.IgnoredNote</p>
     }
-    @if (!g.IsEmpty && g.TableRows.Count > 0 && g.Kind != DysonA2uiChartKind.Sparkline)
+    @if (!g.IsEmpty && g.TableRows.Count > 0)
     {
         <table class="a2ui-chart__table">
             <thead>
@@ -189,11 +189,10 @@
             _ => "max-height:" + g.Height.ToString(CultureInfo.InvariantCulture) + "px",
         };
 
-    private static string Count(int n) => n.ToString(CultureInfo.InvariantCulture);
-
-    /// <summary>aria-label text: the title or a fixed kind name (agent text is escaped by Blazor).</summary>
-    private static string Summary(DysonA2uiChartGeometry g) =>
-        g.Title ?? g.Kind switch
+    /// <summary>aria-label text: the title or a fixed kind name, plus the sparkline description (agent text is escaped by Blazor).</summary>
+    private static string Summary(DysonA2uiChartGeometry g)
+    {
+        var name = g.Title ?? g.Kind switch
         {
             DysonA2uiChartKind.Pie or DysonA2uiChartKind.Donut => "Pie chart",
             DysonA2uiChartKind.Gauge => "Gauge",
@@ -202,6 +201,8 @@
             DysonA2uiChartKind.Area => "Area chart",
             _ => "Bar chart",
         };
+        return g.Description is null ? name : name + ": " + g.Description;
+    }
 
     /// <summary>Fixed class from the tone enum; the default is the accent.</summary>
     private string GaugeTone() => A2uiProps.Str(Component["tone"]) switch

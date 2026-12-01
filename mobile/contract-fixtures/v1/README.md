@@ -1,0 +1,35 @@
+# Contract fixtures v1
+
+Shared JSON samples that both apps' unit tests decode (Android: JUnit, iOS: XCTest / Swift Testing). Source of truth: [docs/remote/README.md](../../../docs/remote/README.md) (contract version `api` 1), verified against the server code (`DysonRemoteDtos.cs`, `DysonRemoteTxtRecord.cs`, `DysonRemoteAccessService.cs`, `Harness.UI/Remote/*`).
+
+**Null fields are omitted on purpose**, exactly as the server does (`JsonIgnoreCondition.WhenWritingNull` on HTTP and on the hub JSON protocol). A missing field means null. Clients must also ignore unknown fields (see `futureField` in `hub-conversation-page.json`). Timestamps are ISO-8601 UTC with `Z`; the fractional-second part varies (none, 3 digits, 7 digits), so parsers must accept all. GUIDs are lowercase "D" strings. The fingerprint, token, ticket id and GUIDs are fake.
+
+| File | What it is | Contract section |
+| ---- | ---------- | ---------------- |
+| `txt-records.json` | mDNS TXT maps with the expected parse result (valid, compatible, `id`, `name`, `api`, lowercased `fp`) | Discovery, Versioning, Transport |
+| `info.json` | `GET /api/remote/info` 200 | HTTP endpoints |
+| `auth-request-body.json` | `POST /api/remote/auth/requests` body the phone sends | HTTP endpoints |
+| `auth-request-created.json` | `201` response (43-char `ticketId`, 6-digit `pairingCode`) | HTTP endpoints, Ticket and token details |
+| `auth-poll-pending.json` | poll `200`, `status` pending with `retryAfterMs` | Poll `status` values |
+| `auth-poll-accepted.json` | poll `200`, accepted with `token` and `deviceId` (delivered once) | Poll `status` values |
+| `auth-poll-denied.json` | poll `200`, denied | Poll `status` values |
+| `auth-poll-expired.json` | poll `200`, expired | Poll `status` values |
+| `me.json` | `GET /api/remote/me` 200 | HTTP endpoints |
+| `problem-invalid-token.json` | `401` problem+json, title `invalid_token` | Hub auth failures, checklist 7 |
+| `problem-revoked.json` | `401` problem+json, title `revoked` | Hub auth failures, checklist 7 |
+| `problem-too-many-pending.json` | `429` (with `Retry-After: 30`), title `too_many_pending` | HTTP endpoints, Rate limits |
+| `problem-rate-limited.json` | `429` (with `Retry-After`), title `rate_limited` | Rate limits |
+| `problem-server-error.json` | `500` problem+json, title `server_error` | Transport (errors) |
+| `problem-bad-request.json` | `400` problem+json, title `invalid_request` | HTTP endpoints |
+| `hub-server-info.json` | hub `GetServerInfo()` result | SignalR hub |
+| `hub-work-directories.json` | hub `ListWorkDirectories()` result | SignalR hub |
+| `hub-sessions.json` | hub `ListSessions()` result: busy session with `queuedCount` 2, Meta Agent row, a session with no `title` | SignalR hub |
+| `hub-conversation-page.json` | hub `GetConversation()` result, `hasMore` true: unknown kind, answered multi-select question with `customText`, unanswered single-select question, completed turn with `toolCallCount`, in-flight turn (no `completedUtc`), turn with `clientMessageId` | SignalR hub, `TurnDto` |
+| `hub-conversation-minimal.json` | one turn with every optional field omitted | `TurnDto` |
+| `hub-send-prompt-result.json` | hub `SendPrompt()` result, not queued | SignalR hub |
+| `hub-send-prompt-result-queued.json` | hub `SendPrompt()` result, `queued` true | SignalR hub |
+| `hub-session-status.json` | `SessionStatus` payload object `{ status, isBusy, queuedCount }` | Server to client |
+| `hub-event-turn-upserted.json` | `TurnUpserted` event arguments array `[sessionId, TurnDto]` | Server to client |
+| `hub-event-session-status.json` | `SessionStatus` event arguments array `[sessionId, { status, isBusy, queuedCount }]` | Server to client |
+
+Notes: `problem-*` bodies are the exact shapes the server writes. The `401` and rate-limiter `429` bodies come from hand-written handlers (`type` is `about:blank`, no `traceId`); `400`, `404`, `500` and the controller `429` come from ASP.NET `Problem()` (they carry a `traceId`, and `type` is an RFC 9110 URL where ASP.NET has a default for the status, none for `429`). Clients rely on `title` and `status` only. `status` in session DTOs is the desktop `DysonSessionStatus` name (`Active`, `Completed`, `Stopped`, `Failed`, `Interrupted`, `Blocked`); `agentMode` is the desktop mode name (`Work`, `Plan`, `Meta Agent`, ...); `kind` is the `DysonAgentTurnKind` name.

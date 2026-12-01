@@ -34,7 +34,9 @@ public static class DysonA2uiProtocol
 
     /// <summary>Nesting cap for the data model; well under System.Text.Json's default 64 so it always serializes and reloads.</summary>
     public const int MaxDataModelDepth = 32;
-    public const int MaxLiveSurfacesPerSession = 20;
+
+    /// <summary>Newest live surfaces (by hosting-turn order) the chat renders; older ones stay stored but are not drawn. Not a creation limit.</summary>
+    public const int MaxRenderedSurfaces = 50;
     public const int MaxIdentifierLength = 64;
     public const int MaxChecks = 8;
     public const int MaxOptions = 50;

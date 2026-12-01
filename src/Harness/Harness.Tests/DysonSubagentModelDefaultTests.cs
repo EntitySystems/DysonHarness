@@ -110,10 +110,11 @@ public class DysonSubagentModelDefaultTests
     private static void AssertModelSlugOmissionGuidance(string prompt, string subject)
     {
         if (!prompt.Contains("StartSubagent.modelSlug", StringComparison.Ordinal)
-            || !prompt.Contains("omit", StringComparison.OrdinalIgnoreCase))
+            || !prompt.Contains("omit", StringComparison.OrdinalIgnoreCase)
+            || !prompt.Contains("work-root rule (openrules) requires one", StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
-                $"{subject} should instruct agents to omit StartSubagent.modelSlug unless explicitly requested.");
+                $"{subject} should instruct agents to omit StartSubagent.modelSlug unless explicitly requested or required by a work-root openrules rule.");
         }
     }
 }

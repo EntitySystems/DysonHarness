@@ -18,6 +18,8 @@ AI model harness.
 - Storage: [docs/storage/cloud-hosting.md](docs/storage/cloud-hosting.md) · [models](docs/storage/models.md) · [sessions](docs/storage/sessions.md) · [plans](docs/storage/plans.md) · [scratch](docs/storage/scratch.md) · [file-changes](docs/storage/file-changes.md) · [work-directories](docs/storage/work-directories.md)
 - Inference providers: [docs/inference-providers/README.md](docs/inference-providers/README.md)
 - UI: [docs/ui/README.md](docs/ui/README.md)
+- Remote access: [docs/remote/README.md](docs/remote/README.md) (LAN API, mDNS, pairing, hub contract)
+- Mobile: [docs/mobile/README.md](docs/mobile/README.md) (Android + iOS remote clients; build, run, emulator tips)
 - Packaging: [docs/packaging/releases.md](docs/packaging/releases.md) (continuous downloads: zips + Windows MSI) · [webview.md](docs/packaging/webview.md) (Windows WebView2 host + macOS WKWebView host, each with an agent browser window)
 
 ## Rules
@@ -30,9 +32,10 @@ AI model harness.
 - UI restart: [rules/rules_ui_restart.md](rules/rules_ui_restart.md)
 - UI CSS isolation: [rules/rules_ui_css.md](rules/rules_ui_css.md) (new CSS in `<Component>.razor.css`; tokens/keyframes stay in `app.css`)
 - Blazor circuit: [rules/rules_blazor_circuit.md](rules/rules_blazor_circuit.md) (no sync or blocking work on the circuit without a thread-pool hop)
+- Mobile parity: [rules/rules_mobile_parity.md](rules/rules_mobile_parity.md) (Android + iOS apps in mobile/ keep functional parity, each in native code; every change lands in both)
 - Ponytail (lazy senior, mandatory): [rules/rules_ponytail.md](rules/rules_ponytail.md)
-- Management model (Dyson only): [rules/rules_management_model.md](rules/rules_management_model.md) (every root Meta Agent `StartAsyncMetaAgentDrone` and `BeginBuildPlan` sets `modelSlug` `claude-sonnet-5-5` with `reasoningEffort` `high` (implementation, `BeginBuildPlan` coordinators, simple tasks, complex ops; `medium` for simple ops) or `claude-opus-5-5` `high` for planning only (purpose=plan drones, plan revisions); unsure means Opus for plan authoring, Sonnet for everything else (`high` if in doubt); omit selects the Settings Meta Agent Drone default, not the parent; workers, explores, and reviews inherit the parent model, so a Sonnet coordinator's workers are Sonnet `high`)
-- Bug review (Dyson only): [rules/rules_bug_review.md](rules/rules_bug_review.md) (every Meta Agent Drone with `useWorktree` true and commits calls `StartAsyncBugReviewAgent` on its diff after the final commit and before the completed report that merges; fix findings, add a "Bug review" section to the report)
+- Management model (Dyson only): [rules/rules_management_model.md](rules/rules_management_model.md) (every root Meta Agent `StartAsyncMetaAgentDrone` and `BeginBuildPlan` sets both `modelSlug` and `reasoningEffort`; `claude-opus-5-5` `high` for planning (purpose=plan drones, plan revisions) and orchestration (`BeginBuildPlan` coordinators, coordinator drones); `claude-sonnet-5-5` `high` for non-coordinator implementation, simple tasks and ops (`medium` for simple ops); when unsure: Opus for plan authoring and orchestration, Sonnet for everything else; omitting the model selects the Settings Meta Agent Drone default, not the parent; a coordinator MUST pass `modelSlug` `claude-sonnet-5-5` and `reasoningEffort` `high` on its `StartSubagent` workers; explores and reviews inherit the parent model)
+- Bug review (Dyson only): [rules/rules_bug_review.md](rules/rules_bug_review.md) (every Meta Agent Drone with `useWorktree` true and commits calls `StartAsyncBugReviewAgent` on its diff after the final commit and before the completed report that merges; fix findings, add a "Bug review" section to the report; exception: a diff touching only markdown/docs/rules files (no code, project, config, script or build files) skips the review and the report says "Skipped: docs/rules-only diff")
 - Cursor rules migration: [rules/rules_cursor_rules.md](rules/rules_cursor_rules.md) (aimed at Cursor; `.cursor/` is gitignored, rules live in `rules/`)
 - Model roles: [rules/rules_model_roles.md](rules/rules_model_roles.md) (migrated from `.cursor/rules/model-roles.mdc`)
 

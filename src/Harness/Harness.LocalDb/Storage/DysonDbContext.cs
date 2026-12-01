@@ -41,6 +41,8 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonSpeechModelEntity> SpeechModels => Set<DysonSpeechModelEntity>();
     public DbSet<DysonSpeechVoiceEntity> SpeechVoices => Set<DysonSpeechVoiceEntity>();
     public DbSet<DysonSpeechWakeNameEntity> SpeechWakeNames => Set<DysonSpeechWakeNameEntity>();
+    public DbSet<DysonRemoteDeviceEntity> RemoteDevices => Set<DysonRemoteDeviceEntity>();
+    public DbSet<DysonRemotePairingRequestEntity> RemotePairingRequests => Set<DysonRemotePairingRequestEntity>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -485,6 +487,40 @@ public sealed class DysonDbContext : DbContext
             e.Property(x => x.Variant7).IsRequired();
             e.Property(x => x.Variant8).IsRequired();
             e.HasIndex(x => x.SubjectId).IsUnique();
+        });
+
+        modelBuilder.Entity<DysonRemoteDeviceEntity>(e =>
+        {
+            e.ToTable("remote_devices");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Name).IsRequired();
+            e.Property(x => x.Platform).IsRequired();
+            e.Property(x => x.AppVersion).IsRequired();
+            e.Property(x => x.TokenId).IsRequired().HasMaxLength(22);
+            e.Property(x => x.SecretHash).IsRequired().HasMaxLength(64);
+            e.HasIndex(x => x.TokenId).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+        });
+
+        modelBuilder.Entity<DysonRemotePairingRequestEntity>(e =>
+        {
+            e.ToTable("remote_pairing_requests");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.TicketHash).IsRequired().HasMaxLength(64);
+            e.Property(x => x.DeviceName).IsRequired();
+            e.Property(x => x.Platform).IsRequired();
+            e.Property(x => x.AppVersion).IsRequired();
+            e.Property(x => x.PairingCode).IsRequired().HasMaxLength(6);
+            e.Property(x => x.RemoteAddress).IsRequired();
+            e.Property(x => x.Status).HasConversion<int>();
+            e.HasIndex(x => x.TicketHash).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+            e.HasOne<DysonRemoteDeviceEntity>()
+                .WithMany()
+                .HasForeignKey(x => x.DeviceId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         // SQLite materializes DateTime as Unspecified. One converter stamps Kind=Utc on

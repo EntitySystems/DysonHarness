@@ -1,0 +1,103 @@
+package com.entitysystems.dyson.remote.conversation
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.protocol.TurnDto
+import com.entitysystems.dyson.remote.ui.common.Markdown
+
+/** Kinds whose assistantText is markdown. Anything else (a kind newer than this app) is shown as plain text. */
+private val MARKDOWN_KINDS = setOf(
+    "Normal", "ExpandThoughtProcess", "TaskCompletionConfirm", "Continuation", "ReportSummary", "InitializeSession", "PlanResult",
+    "BeginBuildPlan", "SubagentReportProcessing", "ShellExited", "RethinkToolUsage", "DisplayInfo", "ModeSwitch", "DropContext",
+    "TaskEndReflect", "BugReview", "FullSummarize", "WorktreeCreating", "MetaMaintenance", "ChildReportReminder", "ParentEvent",
+)
+
+internal fun isMarkdownKind(kind: String) = kind in MARKDOWN_KINDS
+
+/**
+ * Markdown renderer seam. The library is compiled for Java 21 and the JVM unit tests run on 17, so UI tests swap in plain
+ * text here; production always uses [Markdown].
+ */
+internal val LocalMarkdownRenderer = staticCompositionLocalOf<@Composable (String, Modifier) -> Unit> { { text, mod -> Markdown(text, mod) } }
+
+/** S6.d2: the user's prompt, trailing and accent coloured. */
+@Composable
+fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalAlignment = Alignment.End) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+        }
+        if (caption != null) Text(caption, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** S6.d3: the agent's reply, leading. [announce] makes it a polite live region (set once, when the turn completes). */
+@Composable
+fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .then(if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge)
+        if (turn.toolCallCount > 0 || turn.completedUtc == null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (turn.toolCallCount > 0) {
+                    AssistChip(onClick = {}, enabled = false, label = { Text(stringResource(R.string.conv_tool_calls, turn.toolCallCount)) })
+                }
+                if (turn.completedUtc == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            }
+        }
+    }
+}
+
+/** S6.d5: optimistic bubble while the send is in flight or queued. */
+@Composable
+fun PendingBubble(text: String, queued: Boolean, modifier: Modifier = Modifier) {
+    UserBubble(
+        text,
+        modifier.testTag("S6.d5"),
+        caption = stringResource(if (queued) R.string.conv_queued_bubble else R.string.conv_sending),
+    )
+}
+
+/** S6.d6: the send failed; the text stays so it can be retried. */
+@Composable
+fun FailedBubble(text: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().testTag("S6.d6"), horizontalAlignment = Alignment.End) {
+        UserBubble(text)
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.conv_send_failed), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
+        }
+    }
+}

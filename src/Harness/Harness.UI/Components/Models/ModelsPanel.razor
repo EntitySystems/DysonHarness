@@ -446,7 +446,8 @@
         _downloadProgress = null;
         try
         {
-            // Local: the engine opens the system browser (DysonOsLauncher). Cloud: the server's browser is the wrong
+            // Local: the engine opens the system browser (DysonOsLauncher) for Codex and CLIProxy; native xAI never does
+            // (the card shows its code and link). Cloud: the server's browser is the wrong
             // machine, so only the card link opens it. A failed launch is shown and the card link keeps working.
             var begin = await managed.BeginConnectionAsync(
                 openBrowser: Hosting.Value.Mode != DysonHostingMode.Cloud,

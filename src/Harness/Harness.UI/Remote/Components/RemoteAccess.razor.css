@@ -1,0 +1,30 @@
+.remote-access__warning {
+    color: var(--warning, #e0a030);
+}
+
+.remote-access__status {
+    margin: 8px 0;
+}
+
+.remote-access__fingerprint {
+    word-break: break-all;
+    user-select: all;
+}
+
+.remote-access__table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8px;
+    font-size: 12px;
+}
+
+.remote-access__table th,
+.remote-access__table td {
+    text-align: left;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border, #333);
+}
+
+.remote-access__row--revoked td {
+    opacity: 0.55;
+}

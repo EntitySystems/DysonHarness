@@ -3898,41 +3898,16 @@ public sealed class DysonUiHost : IAsyncDisposable
         if (session is null)
             return VoidResult<string>.AsError("No active session.");
 
-        var recorded = session.TryRecordUserQuestionAnswer(questionId, selected, customText);
-        if (recorded.IsError)
-            return VoidResult<string>.AsError(recorded.Error);
-
-        var answer = recorded.Value;
-        DysonUserQuestion? question = null;
-        foreach (var candidate in session.Turns)
-        {
-            if (candidate.Kind == DysonAgentTurnKind.DisplayInfo
-                && candidate.UserQuestion is { } posted
-                && posted.Id == questionId)
-            {
-                question = posted;
-                break;
-            }
-        }
-
-        if (question?.Answer is null)
-        {
-            session.TryClearUserQuestionAnswer(questionId, answer.AnsweredUtc);
-            return VoidResult<string>.AsError("PostUserQuestion: not found.");
-        }
-
-        var pendingId = await DysonPendingUserQuestionHooks.FindPendingIdAsync(session, questionId, cancellationToken)
+        var built = await DysonUserQuestionAnswerFlow
+            .BuildAnswerTurnAsync(session, questionId, selected, customText, cancellationToken)
             .ConfigureAwait(true);
-        var turn = DysonAgentSession.CreateNormalTurn(DysonUserQuestion.FormatAnswerPrompt(question, pendingId));
-        turn.HiddenInstruction = DysonUserQuestion.FormatHiddenInstruction(question);
-        AppendAwaitingUserAnswerReminders(turn, session);
+        if (built.IsError)
+            return VoidResult<string>.AsError(built.Error);
 
+        var answer = built.Value.Answer;
+        var turn = built.Value.Turn;
+        AppendAwaitingUserAnswerReminders(turn, session);
         var sessionId = session.PersistenceId;
-        if (sessionId == Guid.Empty)
-        {
-            session.TryClearUserQuestionAnswer(questionId, answer.AnsweredUtc);
-            return VoidResult<string>.AsError("Session is not persisted.");
-        }
 
         VoidResult<string> started;
         if (IsSessionBusy(sessionId) || session.HasAnySummarizingTurn)

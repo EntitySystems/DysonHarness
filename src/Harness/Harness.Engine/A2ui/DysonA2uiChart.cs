@@ -14,6 +14,12 @@ public sealed record DysonA2uiChartData(
     int Dropped,
     bool Truncated)
 {
+    /// <summary>Truncation by the category/row limit (500 points per series, 24 pie slices).</summary>
+    public bool RowsCut { get; init; }
+
+    /// <summary>Truncation by the series limit (8) or the total point limit (2000).</summary>
+    public bool SeriesCut { get; init; }
+
     public bool IsEmpty => Categories.Count == 0 || Series.Count == 0 || Series.All(s => s.Values.All(v => v is null));
 }
 
@@ -26,25 +32,70 @@ public static class DysonA2uiChart
     public const string DefaultSeries = "value";
 
     /// <summary>
-    /// Index of the first element of a literal data array that breaks a cap (points per series, total points), or null.
+    /// Index of the first element of a literal data array that breaks a cap (points per series, total points, rows), or null.
+    /// Counts the points <see cref="Normalize"/> would plot: finite values of the selected series only (the numeric
+    /// <paramref name="xKey"/> and unselected columns are not points), at most <see cref="DysonA2uiProtocol.MaxChartSeries"/> series.
+    /// <paramref name="series"/> must be the literal selection (null = every numeric field); callers skip bound selectors
+    /// (their points are only capped at render time). Pie data is capped by its slice limit, not here.
     /// </summary>
-    public static int? CapViolation(JsonArray data)
+    public static int? CapViolation(JsonArray data, string? xKey = null, IReadOnlyList<(string Key, string Label)>? series = null)
     {
+        var rows = data.OfType<JsonObject>().ToList();
+        if (rows.Count == 0)
+            return null;
+        if (string.IsNullOrWhiteSpace(xKey))
+            xKey = null; // the render treats a blank xKey as absent
+        var playground = series is null && xKey is null && IsPlayground(rows[0]);
+        List<string> keys = playground ? [] : SelectedKeys(rows, XKeyOf(rows, xKey), series).Take(DysonA2uiProtocol.MaxChartSeries).ToList();
         var perSeries = new Dictionary<string, int>(StringComparer.Ordinal);
         var total = 0;
+
+        bool Over(string key)
+        {
+            if (!perSeries.ContainsKey(key) && perSeries.Count >= DysonA2uiProtocol.MaxChartSeries)
+                return false;
+            total++;
+            var n = perSeries.GetValueOrDefault(key) + 1;
+            perSeries[key] = n;
+            return n > DysonA2uiProtocol.MaxChartPointsPerSeries || total > DysonA2uiProtocol.MaxChartPoints;
+        }
+
         for (var i = 0; i < data.Count; i++)
         {
             if (data[i] is not JsonObject row)
                 continue;
-            var points = IsPlayground(row) ? 1 : Math.Max(1, NumericFieldCount(row));
-            var key = IsPlayground(row) ? DysonA2uiValidator.AsString(row["series"]) ?? DefaultSeries : "";
-            perSeries[key] = perSeries.GetValueOrDefault(key) + 1;
-            total += points;
-            if (perSeries[key] > DysonA2uiProtocol.MaxChartPointsPerSeries || total > DysonA2uiProtocol.MaxChartPoints)
-                return i;
+            if (playground)
+            {
+                if (Number(row["y"]) is not null && Over(Text(row["series"]) ?? DefaultSeries))
+                    return i;
+                continue;
+            }
+
+            foreach (var key in keys)
+            {
+                if (row.ContainsKey(key) && Number(row[key]) is not null && Over(key))
+                    return i;
+            }
         }
 
         return null;
+    }
+
+    /// <summary>Series list from a literal <c>series</c> array (names or <c>{key, label?}</c>); null when absent, bound or empty.</summary>
+    internal static IReadOnlyList<(string Key, string Label)>? ParseSeries(JsonNode? node)
+    {
+        if (node is not JsonArray array)
+            return null;
+        var list = new List<(string, string)>();
+        foreach (var item in array)
+        {
+            if (DysonA2uiValidator.AsString(item) is { } key)
+                list.Add((key, key));
+            else if (item is JsonObject o && DysonA2uiValidator.AsString(o["key"]) is { } k)
+                list.Add((k, DysonA2uiValidator.AsString(o["label"]) ?? k));
+        }
+
+        return list.Count == 0 ? null : list;
     }
 
     /// <summary>
@@ -58,7 +109,7 @@ public static class DysonA2uiChart
         bool pie = false)
     {
         var rows = data is JsonArray array ? array.OfType<JsonObject>().ToList() : [];
-        var truncated = false;
+        bool rowsCut = false, seriesCut = false;
         var dropped = 0;
         if (rows.Count == 0)
             return new DysonA2uiChartData([], [], 0, false);
@@ -82,7 +133,7 @@ public static class DysonA2uiChart
                 var limit = pie ? DysonA2uiProtocol.MaxPieSlices : DysonA2uiProtocol.MaxChartPointsPerSeries;
                 if (categories.Count >= limit)
                 {
-                    truncated = true;
+                    rowsCut = true;
                     return;
                 }
 
@@ -97,7 +148,7 @@ public static class DysonA2uiChart
             {
                 if (byKey.Count >= DysonA2uiProtocol.MaxChartSeries)
                 {
-                    truncated = true;
+                    seriesCut = true;
                     return;
                 }
 
@@ -124,8 +175,8 @@ public static class DysonA2uiChart
         }
         else
         {
-            var x = xKey ?? FirstTextKey(rows[0]) ?? "x";
-            var keys = series?.Select(s => s.Key).ToList() ?? NumericKeys(rows, x);
+            var x = XKeyOf(rows, xKey);
+            var keys = SelectedKeys(rows, x, series);
             if (series is not null)
             {
                 foreach (var (key, label) in series)
@@ -153,7 +204,7 @@ public static class DysonA2uiChart
             var count = values.Count(v => v is not null);
             if (total + count > DysonA2uiProtocol.MaxChartPoints)
             {
-                truncated = true;
+                seriesCut = true;
                 break;
             }
 
@@ -161,13 +212,16 @@ public static class DysonA2uiChart
             result.Add(new DysonA2uiChartSeries(key, labels.GetValueOrDefault(key, key), values));
         }
 
-        return new DysonA2uiChartData(categories, result, dropped, truncated);
+        return new DysonA2uiChartData(categories, result, dropped, rowsCut || seriesCut) { RowsCut = rowsCut, SeriesCut = seriesCut };
     }
 
     private static bool IsPlayground(JsonObject row) => row.ContainsKey("x") && row.ContainsKey("y");
 
-    private static int NumericFieldCount(JsonObject row) =>
-        row.Count(p => p.Value is JsonValue v && v.GetValueKind() == JsonValueKind.Number);
+    private static string XKeyOf(List<JsonObject> rows, string? xKey) => xKey ?? FirstTextKey(rows[0]) ?? "x";
+
+    /// <summary>The plotted fields: the explicit series keys, else every numeric field except the category key.</summary>
+    private static List<string> SelectedKeys(List<JsonObject> rows, string x, IReadOnlyList<(string Key, string Label)>? series) =>
+        series is null ? NumericKeys(rows, x) : series.Select(s => s.Key).Distinct(StringComparer.Ordinal).ToList();
 
     private static string? FirstTextKey(JsonObject row)
     {

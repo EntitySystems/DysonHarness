@@ -19,6 +19,7 @@ Research date: **2026-09-30**. The wire protocol is undocumented and ported from
 | ---- | ----- |
 | Discovery | `GET https://auth.x.ai/.well-known/openid-configuration`; endpoints must be `https` on `x.ai` / `*.x.ai` |
 | Flow | RFC 8628 device code. `client_id=b1a00492-073a-47ea-816f-4c329264a828`, scope `openid profile email offline_access grok-cli:access api:access` |
+| Sign-in page | Dyson never opens a browser for xAI. The Models card shows the device code and an **Open the xAI verification page** link (`ManagedConnectionBegin.AuthUrl`); the user clicks it. Tests therefore cannot launch a real browser |
 | Polling | interval ≥ 5 s (server value floored), `slow_down` adds 5 s, bounded by `expires_in` / 30 min; UI polls with `Task.Delay`, never blocking the circuit |
 | Refresh | within 5 min of expiry, single-flight per credential; the rotated tokens are **persisted before** the new access token is used; a stored `token_endpoint` is host-checked again |
 | Inference base | `https://cli-chat-proxy.grok.com/v1` (code-owned; the stored `BaseUrl` is ignored), API mode Responses |
