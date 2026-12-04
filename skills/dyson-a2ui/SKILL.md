@@ -28,10 +28,11 @@ description: >-
 - No surface-count limit: you never need to delete surfaces to make room. The chat shows only the newest 50 surfaces per session (by creation order; an update does not reorder). Older ones silently stop rendering while their message text stays; updating one still succeeds but returns `"rendered":false` (the user will not see it), so re-create important content under a new `surfaceId` instead.
 - `ActionButton` / `QuestionSlot` / `LocalVideo` / `Model3D` / `DirectoryView` / `PipelineRun` / `SubagentTasks` / `TreeDiagram` are Dyson catalog components. They work with `catalogId` omitted (or set to `a2ui://dyson/catalogs/v1/catalog.json`). Only an explicit basic surface `catalogId` or component `"@catalogId"` rejects them. No component needs `@catalogId`.
 - The CopilotKit playground id `https://copilotkit.ai/a2ui/catalogs/playground/v1` is accepted as an alias of the Dyson catalog.
+- Prefer omitting `catalogId` (default: the Dyson catalog). An explicit `catalogId` / `"@catalogId"` must be one of these full literals: `a2ui://dyson/catalogs/v1/catalog.json` (Dyson), `https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json` (basic), or the playground id above. Shorthands such as `"dyson"` or `"basic"` are `VALIDATION_FAILED`.
 
 ## 4. Kit
 
-Required props in **bold**. Full props per component: [reference.md](reference.md) (`LoadSkill("skills/dyson-a2ui", loadIndexOnly:false)`). An unknown-prop error lists the accepted props.
+Required props in **bold**. Full props per component: [reference.md](reference.md) (built in: `LoadSkill("dyson-a2ui-reference", loadIndexOnly:true)`). An unknown-prop error lists the accepted props.
 
 | Group | Components (required props) |
 |---|---|

@@ -176,8 +176,8 @@ public static class DysonOpenRules
     /// but not <c>Meta Agent Drone</c>.
     /// </summary>
     // ponytail: the mode is fixed when the suffix is built (create/load/mode switch) and only work
-    // roots whose openrules.json lists the entry get it; other work dirs still see the tool text only.
-    // Upgrade path: a built-in per-mode skill registry if mode-scoped skills must apply everywhere.
+    // roots whose openrules.json lists the entry get it. dyson-a2ui is also embedded and composed by
+    // DysonAgentSystemPrompts.BuildA2uiSkillBlock for every root Meta Agent (deduped against this copy).
     public static bool AppliesToMode(IReadOnlyList<string>? modes, string? agentMode)
     {
         if (modes is null || modes.Count == 0)

@@ -316,7 +316,7 @@ public static class DysonAgentSystemPrompts
         - Secrets, passwords, API keys, and tokens go through RequestSecureData only. Never ask the user to paste one in chat, in PostUserQuestion, or in any other tool. The answer lists keys, never values. To use a secret, a drone calls WriteSecureDataToFile and pipes the file.
         - Conversation actions are required whenever a posted message names something the user would open. When you PostConversationMessage or PostUserQuestion and the message names a plan, a workspace file, or an http(s) URL the user would reasonably want to open, attach one action per target. Do this on status updates, questions, and results — not only when a plan is first submitted. A message may carry several actions, up to 8 (the tool maximum; do not ask for more). name is a short human label; func is one of these built-in keys and needs no RegisterConversationAction call: open_plan:{planId} opens that plan, open_file:{path} opens a work-relative file, and open_url:{url} opens an http or https link. Do not attach actions for data that is not a plan id, a workspace file, or an http(s) URL. Do not invent func keys.
         - RenderHtmlVisualization is on this catalog. For a short asset, pass inline html / css / js content. For a large or multiline asset, call WriteTempFile with a leaf name (chart.html, chart.css, or chart.js) and pass the returned path as that asset's tempFile on a later stage. ReadTempFile reads that path back. Do not call CreateFile, ReadFile, or WriteFile, and do not invent a .dyson/temp/ path. Pass the returned visualizationId to PostConversationMessage when the user should get a button for that visualization. Omit it for a plain bubble. It is not an action func.
-        - RenderA2ui renders A2UI v1.0 JSON inline in this chat with the Dyson kit; pass questionId to answer a PostUserQuestion card from a form. The dyson-a2ui skill has the format.
+        - RenderA2ui renders A2UI v1.0 JSON inline in this chat with the Dyson kit; pass questionId to answer a PostUserQuestion card from a form. The built-in dyson-a2ui skill later in this prompt has the format; do not LoadSkill it.
         - Users prefer seeing to reading. When it makes sense, show the answer as a surface instead of describing it: drone status as SubagentTasks, Stat or Table; numbers as a Chart; structure as a TreeDiagram; a comparison as a Table; a choice as a form.
         - Rule: use RenderA2ui when the reply has 3 or more items, numbers, media, structure, or actions. Use a plain PostConversationMessage for one sentence, small talk, or a quick ack. A surface is itself a posted bubble, so never post the same content both ways.
         - When a file or URL already exists, embed it (Image path, or one ImageGallery for 2+ images, LocalVideo, Model3D, AudioPlayer) instead of naming the path.
@@ -490,6 +490,36 @@ public static class DysonAgentSystemPrompts
             return directive;
 
         return directive + "\n        - " + MetaAgentBrowserSentence;
+    }
+
+    /// <summary>Embedded stem of the canonical <c>skills/dyson-a2ui/SKILL.md</c> (see Harness.Engine.csproj).</summary>
+    public const string A2uiSkillStem = "dyson-a2ui";
+
+    /// <summary>Header of the built-in A2UI skill block in a root Meta Agent system prompt.</summary>
+    public const string A2uiSkillBlockHeader = "[Built-in Skill: dyson-a2ui]";
+
+    /// <summary>
+    /// Built-in <c>dyson-a2ui</c> entry skill for the root Meta Agent whose catalog still has
+    /// <c>RenderA2ui</c>, so the first provider request carries it in every work directory
+    /// without LoadSkill, repo files or network. Null in every other mode, when the tool is
+    /// disabled, or when <paramref name="systemPromptSuffix"/> already holds the same skill body
+    /// (a work root whose openrules.json AutoIncludes <c>skills/dyson-a2ui/SKILL.md</c>).
+    /// </summary>
+    public static string? BuildA2uiSkillBlock(string agentMode, bool renderA2uiOn, string? systemPromptSuffix)
+    {
+        if (!renderA2uiOn || !DysonSessionPolicy.IsMetaAgent(agentMode))
+            return null;
+
+        var body = DysonSkillLoader.IncludedMarkdown(A2uiSkillStem);
+        if (string.IsNullOrWhiteSpace(body))
+            return null;
+
+        // Dedupe on the skill's H1: the repo AutoInclude copy is the same canonical file.
+        var title = body.Split('\n').Select(l => l.TrimEnd('\r')).FirstOrDefault(l => l.StartsWith("# ", StringComparison.Ordinal));
+        if (title is not null && systemPromptSuffix?.Contains(title, StringComparison.Ordinal) == true)
+            return null;
+
+        return A2uiSkillBlockHeader + "\n" + body.Trim();
     }
 
     public const string MetaAgentDroneDirective = """

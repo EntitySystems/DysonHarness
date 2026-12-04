@@ -12,6 +12,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\Skills\**\*.md" />
+    <!-- Canonical skills/dyson-a2ui (rules_skills): built-in so every Meta Agent work dir has it (DysonAgentSystemPrompts.BuildA2uiSkillBlock, LoadSkill). -->
+    <EmbeddedResource Include="..\..\..\skills\dyson-a2ui\SKILL.md" LogicalName="Harness.Engine.Resources.Skills.dyson-a2ui.md" />
+    <EmbeddedResource Include="..\..\..\skills\dyson-a2ui\reference.md" LogicalName="Harness.Engine.Resources.Skills.dyson-a2ui-reference.md" />
     <EmbeddedResource Include="..\..\..\packaging\speech\manifest.json" LogicalName="DysonHarness.Speech.manifest.json" />
     <EmbeddedResource Include="Speech\DysonPocketBridge.py" LogicalName="DysonHarness.Speech.bridge.py" />
     <EmbeddedResource Include="Speech\DysonQwenBridge.py" LogicalName="DysonHarness.Speech.qwen_bridge.py" />
