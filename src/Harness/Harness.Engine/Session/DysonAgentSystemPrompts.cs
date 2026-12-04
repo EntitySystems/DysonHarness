@@ -514,12 +514,13 @@ public static class DysonAgentSystemPrompts
         if (string.IsNullOrWhiteSpace(body))
             return null;
 
-        // Dedupe on the skill's H1: the repo AutoInclude copy is the same canonical file.
-        var title = body.Split('\n').Select(l => l.TrimEnd('\r')).FirstOrDefault(l => l.StartsWith("# ", StringComparison.Ordinal));
-        if (title is not null && systemPromptSuffix?.Contains(title, StringComparison.Ordinal) == true)
+        // Dedupe only on the whole embedded body (EOL-insensitive): an older, edited or truncated
+        // repo AutoInclude copy does not count, so the current guidance is never suppressed.
+        var normalized = body.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        if (systemPromptSuffix?.Replace("\r\n", "\n", StringComparison.Ordinal).Contains(normalized, StringComparison.Ordinal) == true)
             return null;
 
-        return A2uiSkillBlockHeader + "\n" + body.Trim();
+        return A2uiSkillBlockHeader + "\n" + normalized;
     }
 
     public const string MetaAgentDroneDirective = """

@@ -54,6 +54,20 @@ public class DysonA2uiBuiltInSkillTests
     }
 
     [Fact]
+    public void Stale_or_truncated_repo_copy_does_not_suppress_the_built_in_skill()
+    {
+        var body = DysonSkillLoader.IncludedMarkdown(DysonAgentSystemPrompts.A2uiSkillStem)!;
+        var truncated = body[..(body.Length / 2)];
+        var stale = SkillTitle + "\n\nOld guidance without catalogId advice.";
+        foreach (var suffix in new[] { truncated, stale })
+            Assert.NotNull(DysonAgentSystemPrompts.BuildA2uiSkillBlock(DysonAgentModes.MetaAgent, renderA2uiOn: true, suffix));
+
+        // Same canonical body with other line endings still dedupes.
+        var crlf = body.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+        Assert.Null(DysonAgentSystemPrompts.BuildA2uiSkillBlock(DysonAgentModes.MetaAgent, renderA2uiOn: true, "prefix\r\n" + crlf));
+    }
+
+    [Fact]
     public void Only_root_meta_mode_and_only_when_RenderA2ui_is_enabled()
     {
         foreach (var mode in new[] { DysonAgentModes.Work, DysonAgentModes.MetaAgentDrone, DysonAgentModes.Explore, DysonAgentModes.VoiceSidecar })
