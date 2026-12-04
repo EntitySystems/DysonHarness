@@ -1,7 +1,7 @@
 using System.Linq;
 
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 
 namespace Harness.Tests;
 

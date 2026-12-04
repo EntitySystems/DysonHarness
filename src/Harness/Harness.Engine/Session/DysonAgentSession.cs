@@ -563,6 +563,8 @@ public abstract class DysonAgentSession
                     Mode,
                     CatalogHasBrowserTool()),
                 _systemPromptSuffix,
+                DysonAgentSystemPrompts.BuildA2uiSkillBlock(
+                    Mode, McpPipeline.Tools.ContainsKey("RenderA2ui"), _systemPromptSuffix),
                 DysonAgentSystemPrompts.BuildPluginInstructionBlock(Config))!,
             Mode,
             _voiceSidecarMemory);

@@ -1,6 +1,6 @@
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>
 /// Host-bus request to open the file viewer with caller-supplied content (no disk read).

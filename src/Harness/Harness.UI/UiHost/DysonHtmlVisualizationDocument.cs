@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Builds the isolated document used by HTML visualization iframes.</summary>
 public static class DysonHtmlVisualizationDocument

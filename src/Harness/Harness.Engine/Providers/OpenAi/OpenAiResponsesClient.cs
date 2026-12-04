@@ -276,6 +276,7 @@ public sealed class OpenAiResponsesClient(HttpClient http)
                 ReasoningContent = reasoningContent,
                 ToolCalls = toolCalls,
                 IncompleteReason = incompleteReason,
+                FinishReason = OpenAiCompatibleHttp.NormalizeFinishReason(finishReason),
                 ResponseId = responseId,
                 UsageCacheHint = usageHint,
                 PromptTokens = promptTokens,
@@ -403,6 +404,10 @@ public sealed class OpenAiResponsesClient(HttpClient http)
             ReasoningContent = reasoningContent,
             ToolCalls = toolCalls,
             IncompleteReason = incompleteReason,
+            FinishReason = OpenAiCompatibleHttp.NormalizeFinishReason(
+                string.Equals(TryGetString(response["status"]), "incomplete", StringComparison.Ordinal)
+                    ? IncompleteResponseReason(response)
+                    : TryGetString(response["status"])),
             ResponseId = response["id"]?.GetValue<string>(),
             UsageCacheHint = OpenAiCompatibleHttp.FormatUsageCacheHint(response),
             PromptTokens = OpenAiCompatibleHttp.TryParsePromptTokens(response),

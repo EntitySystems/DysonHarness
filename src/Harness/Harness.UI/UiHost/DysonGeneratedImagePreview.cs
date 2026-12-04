@@ -1,4 +1,4 @@
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>
 /// Ephemeral generated-image preview information. The id is only valid while the

@@ -1,5 +1,5 @@
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Services;
 
 namespace Harness.UI.Components.Models;

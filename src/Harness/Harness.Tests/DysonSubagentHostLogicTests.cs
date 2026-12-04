@@ -1,6 +1,6 @@
 using DysonHarness;
 using Harness.UI.Components.Pages;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 
 namespace Harness.Tests;
 

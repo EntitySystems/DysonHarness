@@ -1,5 +1,5 @@
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Web;

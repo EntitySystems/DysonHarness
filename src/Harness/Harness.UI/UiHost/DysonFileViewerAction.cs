@@ -1,4 +1,4 @@
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Footer CTA for the file viewer overlay (host-supplied).</summary>
 public sealed class DysonFileViewerAction

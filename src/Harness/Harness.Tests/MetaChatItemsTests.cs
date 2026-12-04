@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using DysonHarness;
 using Harness.UI.Components.Meta;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 
 namespace Harness.Tests;
 

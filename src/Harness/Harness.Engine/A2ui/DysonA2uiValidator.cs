@@ -221,7 +221,7 @@ public static partial class DysonA2uiValidator
             {
                 var catalogId = AsString(body["catalogId"]);
                 if (!DysonA2uiCatalog.IsSupportedCatalogId(catalogId))
-                    return Err(path + "/catalogId", "catalogId must be omitted, the basic catalog id, the Dyson catalog id or the CopilotKit playground catalog id.");
+                    return Err(path + "/catalogId", "catalogId is not a supported literal; omit it (default: the Dyson catalog) or use " + DysonA2uiCatalog.SupportedCatalogIdList + ".");
                 _basicSurface = catalogId == DysonA2uiProtocol.BasicCatalogId;
             }
 
@@ -290,7 +290,7 @@ public static partial class DysonA2uiValidator
             {
                 componentCatalog = AsString(c["@catalogId"]);
                 if (!DysonA2uiCatalog.IsSupportedCatalogId(componentCatalog))
-                    return Err(path + "/@catalogId", "@catalogId must be the basic catalog id, the Dyson catalog id or the CopilotKit playground catalog id.");
+                    return Err(path + "/@catalogId", "@catalogId is not a supported literal; omit it (default: the surface catalog) or use " + DysonA2uiCatalog.SupportedCatalogIdList + ".");
             }
 
             var dyson = DysonA2uiCatalog.IsDysonCatalogId(componentCatalog) || (componentCatalog is null && !_basicSurface);
