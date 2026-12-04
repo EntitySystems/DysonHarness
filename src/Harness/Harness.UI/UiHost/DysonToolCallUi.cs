@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Pure parse/summary helpers for tool-call row UI variants.</summary>
 public static class DysonToolCallUi

@@ -1,5 +1,5 @@
 using System.Reflection;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Remote;
 using Harness.UI.Remote.Controllers.UiHost;
 using Microsoft.AspNetCore.Mvc;

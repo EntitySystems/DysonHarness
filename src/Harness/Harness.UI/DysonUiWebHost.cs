@@ -2,6 +2,7 @@ using ApexCharts;
 using DysonHarness;
 using Harness.UI.Components;
 using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Files;
 using Harness.UI.Logging;
 using Harness.UI.Services;

@@ -1,4 +1,4 @@
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Harness.UI.Remote.Controllers.UiHost;

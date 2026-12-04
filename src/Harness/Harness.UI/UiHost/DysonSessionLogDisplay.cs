@@ -1,4 +1,4 @@
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>UI presentation level for a session log line (inferred from message text).</summary>
 public enum DysonSessionLogLevel

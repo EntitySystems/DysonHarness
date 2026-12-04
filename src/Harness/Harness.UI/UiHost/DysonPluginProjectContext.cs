@@ -1,6 +1,6 @@
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Trusted active-workspace context used to form a project plugin install target.</summary>
 public sealed record DysonPluginProjectContext

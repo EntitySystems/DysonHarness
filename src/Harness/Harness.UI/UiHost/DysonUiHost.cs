@@ -6,12 +6,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DysonHarness;
 using Harness.UI.Components.Meta;
+using Harness.UI.Demo;
 using Harness.UI.Theme;
 using Harness.UI.Markdown;
 using Harness.UI.Services;
 using Microsoft.JSInterop;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>
 /// Scoped UI host: new/resume sessions, prompt forwarding, live session registry,

@@ -1,5 +1,5 @@
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Theme;
 using Microsoft.Data.Sqlite;
 using Microsoft.JSInterop;

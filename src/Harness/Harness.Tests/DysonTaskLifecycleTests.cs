@@ -254,7 +254,7 @@ public class DysonTaskLifecycleTests
     private static void AssertHasActiveDescendantIsHostAuthority()
     {
         var root = new StubSession();
-        if (Harness.UI.Demo.DysonSubagentHostLogic.HasActiveDescendant(root))
+        if (Harness.UI.UiHost.DysonSubagentHostLogic.HasActiveDescendant(root))
             throw new InvalidOperationException("Empty root must not report an active descendant.");
     }
 
@@ -592,7 +592,7 @@ public class DysonTaskLifecycleTests
             StartedUtc = DateTime.UtcNow,
         }))
         {
-            if (!Harness.UI.Demo.DysonSubagentHostLogic
+            if (!Harness.UI.UiHost.DysonSubagentHostLogic
                     .ShouldSuppressAutomaticReviewCompletion(parent, completed))
             {
                 throw new InvalidOperationException(
@@ -600,7 +600,7 @@ public class DysonTaskLifecycleTests
             }
         }
 
-        if (Harness.UI.Demo.DysonSubagentHostLogic
+        if (Harness.UI.UiHost.DysonSubagentHostLogic
             .ShouldSuppressAutomaticReviewCompletion(parent, completed))
         {
             throw new InvalidOperationException(
