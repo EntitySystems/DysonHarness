@@ -112,7 +112,7 @@ No `Providers` on the seeded skill.
 
 ## This repository
 
-Repo-root [`openrules.json`](../../openrules.json) sets `Root: "AGENTS.md"`, lists `rules/*.md` + `skills/*/SKILL.md` as AgentOptional, and includes the EntitySystems openrules skill URL (no `Providers`) so `/skill-` and `LoadSkill` can reach them. `skills/dyson-a2ui/SKILL.md` is AutoInclude with `Modes: ["MetaAgent"]` and `Providers: ["dyson"]`, so only Meta Agent sessions get it in their system prompt.
+Repo-root [`openrules.json`](../../openrules.json) sets `Root: "AGENTS.md"`, lists `rules/*.md` + `skills/*/SKILL.md` as AgentOptional, and includes the EntitySystems openrules skill URL (no `Providers`) so `/skill-` and `LoadSkill` can reach them. `skills/dyson-a2ui/SKILL.md` is AutoInclude with `Modes: ["MetaAgent"]` and `Providers: ["dyson"]`, so only Meta Agent sessions get it in their system prompt. The same canonical file (and `reference.md`) is also embedded in `Harness.Engine` (`Resources.Skills.dyson-a2ui` / `dyson-a2ui-reference`), and `DysonAgentSystemPrompts.BuildA2uiSkillBlock` composes it as `[Built-in Skill: dyson-a2ui]` into every root Meta Agent prompt whose catalog has `RenderA2ui`, in any work directory (no openrules, LoadSkill, repo file or network). When the suffix already contains the whole embedded body (EOL-insensitive, i.e. this repo's current AutoInclude copy) the built-in block is skipped, so the skill appears once. An older, edited or truncated copy in another repo does not suppress it.
 
 ## Related
 

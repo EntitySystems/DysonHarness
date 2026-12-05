@@ -543,6 +543,10 @@ public static class DysonA2uiCatalog
     /// <summary>The single URL allowlist hook. Empty: no v1 kit property is a URL render target.</summary>
     public static IReadOnlyList<string> AllowedUrlPrefixes { get; } = [];
 
+    /// <summary>Accepted full catalog literals for validator errors (never the rejected input).</summary>
+    public static string SupportedCatalogIdList { get; } =
+        $"\"{DysonA2uiProtocol.DysonCatalogId}\" (Dyson), \"{DysonA2uiProtocol.BasicCatalogId}\" (basic) or \"{DysonA2uiProtocol.PlaygroundCatalogId}\" (Dyson alias)";
+
     public static bool IsSupportedCatalogId(string? catalogId) =>
         catalogId is DysonA2uiProtocol.BasicCatalogId or DysonA2uiProtocol.DysonCatalogId
         || (catalogId is not null && CatalogAliases.Contains(catalogId));

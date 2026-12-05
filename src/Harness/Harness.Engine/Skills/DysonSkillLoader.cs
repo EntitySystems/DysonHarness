@@ -324,6 +324,10 @@ public static class DysonSkillLoader
         return Result<DysonLoadedSkill?, string>.AsValue(loaded.Value);
     }
 
+    /// <summary>Markdown of an embedded <c>Resources/Skills</c> skill by stem; null when not embedded.</summary>
+    public static string? IncludedMarkdown(string stem) =>
+        IncludedSkills.Value.FirstOrDefault(s => string.Equals(s.Stem, stem, StringComparison.OrdinalIgnoreCase))?.Markdown;
+
     private static DysonLoadedSkill? TryLoadIncluded(string name, bool loadIndexOnly)
     {
         foreach (var skill in IncludedSkills.Value)

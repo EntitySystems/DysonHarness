@@ -432,6 +432,14 @@ public static class OpenAiCompatibleHttp
         _ => null,
     };
 
+    /// <summary>Known finish signals pass through; anything else (or none) is <c>unknown</c>, so logs never carry raw provider strings.</summary>
+    internal static string NormalizeFinishReason(string? finishReason) => finishReason switch
+    {
+        "stop" or "length" or "max_tokens" or "max_output_tokens" or "tool_calls" or "function_call"
+            or "content_filter" or "completed" or "incomplete" or "done" => finishReason,
+        _ => "unknown",
+    };
+
     /// <summary>
     /// Error for a stream that ended with no terminal signal and nothing the harness can act on (no tool call).
     /// Starts with the transient prefix so <see cref="IsTransientServerError"/> retries it. Null otherwise: a round that

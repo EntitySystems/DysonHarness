@@ -1,5 +1,6 @@
 #if DYSON_PREVIEW
 using DysonHarness;
+using Harness.UI.UiHost;
 using Microsoft.JSInterop;
 
 namespace Harness.UI.Demo;

@@ -1,4 +1,4 @@
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Host state for the skill markdown viewer overlay.</summary>
 public sealed class DysonSkillViewerState

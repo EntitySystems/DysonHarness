@@ -1,6 +1,7 @@
 using DysonHarness;
+using Harness.UI.Demo;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Card + auto-turn helpers for <see cref="DysonUiHost"/> (pure logic; covered by Harness.Tests).</summary>
 public static class DysonSubagentHostLogic

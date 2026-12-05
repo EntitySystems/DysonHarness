@@ -1,6 +1,6 @@
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>
 /// Holds one iframe <c>srcdoc</c> per visualization revision. <see cref="DysonHtmlVisualizationDocument.Create"/>

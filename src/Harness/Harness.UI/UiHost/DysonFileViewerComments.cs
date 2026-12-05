@@ -2,7 +2,7 @@ using System.Text;
 
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>Formats in-viewer plan comments into one Normal-turn prompt (UI-only until submit).</summary>
 public static class DysonFileViewerComments

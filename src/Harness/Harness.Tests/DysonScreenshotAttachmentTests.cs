@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using ImageMagick;
 
 namespace Harness.Tests;

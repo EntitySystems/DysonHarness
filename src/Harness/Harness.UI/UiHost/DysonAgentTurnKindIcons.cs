@@ -1,6 +1,6 @@
 using DysonHarness;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>wwwroot icon paths for <see cref="DysonAgentTurnKind"/> turn-header glyphs.</summary>
 public static class DysonAgentTurnKindIcons

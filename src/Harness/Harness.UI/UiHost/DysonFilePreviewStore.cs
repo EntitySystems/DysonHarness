@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 
-namespace Harness.UI.Demo;
+namespace Harness.UI.UiHost;
 
 /// <summary>
 /// Ephemeral byte blobs for in-modal binary previews (PDF iframe / image src), or a validated
