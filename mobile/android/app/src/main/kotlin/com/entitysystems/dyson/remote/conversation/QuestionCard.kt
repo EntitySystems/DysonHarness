@@ -50,6 +50,8 @@ fun QuestionCard(
     primary: Boolean,
     onSubmit: (selected: List<String>, customText: String?) -> Unit,
     modifier: Modifier = Modifier,
+    /** False in an agent's read-only log (S10): an open card is shown disabled, with no Submit. */
+    interactive: Boolean = true,
 ) {
     Card(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("S7")) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -64,7 +66,7 @@ fun QuestionCard(
             if (answer != null) {
                 AnsweredBody(question, answer.selected, answer.customText)
             } else {
-                OpenBody(question, submitting, hasError, primary, onSubmit)
+                OpenBody(question, submitting, hasError, primary, onSubmit, interactive)
             }
         }
     }
@@ -104,10 +106,11 @@ private fun OpenBody(
     hasError: Boolean,
     primary: Boolean,
     onSubmit: (List<String>, String?) -> Unit,
+    interactive: Boolean,
 ) {
     var selected by remember(question.id, question.choices, question.multiSelect, question.allowCustomAnswer) { mutableStateOf(emptyList<String>()) }
     var custom by remember(question.id, question.choices, question.multiSelect, question.allowCustomAnswer) { mutableStateOf("") }
-    val enabled = !submitting
+    val enabled = interactive && !submitting
     Column(Modifier.selectableGroup().testTag("S7.c")) {
         question.choices.forEach { choice ->
             val checked = choice in selected
@@ -147,6 +150,7 @@ private fun OpenBody(
     if (submitting) {
         Text(stringResource(R.string.question_submitting), Modifier.testTag("S7.f"), style = MaterialTheme.typography.bodyMedium)
     }
+    if (!interactive) return
     val canSubmit = enabled && (selected.isNotEmpty() || custom.isNotBlank())
     val submit = { onSubmit(selected, custom.takeIf { it.isNotBlank() }) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

@@ -163,7 +163,9 @@ private fun WorkDirsRoute(container: AppContainer, backStack: NavBackStack<NavKe
     val conn = rememberHostConn(container, backStack, hostId)
     val scope = rememberCoroutineScope()
     val opener = remember(container, hostId) {
-        MetaOpener(scope, container.hub::openMetaSession) { dir, meta -> backStack.resetToMetaRoot(hostId, dir.id, meta.id) }
+        MetaOpener(scope, container.hub::openMetaSession, onUnsupported = { dir -> backStack.add(Route.Sessions(hostId, dir.id)) }) { dir, meta ->
+            backStack.resetToMetaRoot(hostId, dir.id, meta.id)
+        }
     }
     val vm: WorkDirsViewModel = viewModel(
         key = "wd-$hostId",
@@ -244,7 +246,10 @@ private fun ConversationRoute(
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val opener = remember(container, hostId) {
-        MetaOpener(scope, container.hub::openMetaSession) { dir, meta -> menuOpen = false; backStack.resetToMetaRoot(hostId, dir.id, meta.id) }
+        MetaOpener(scope, container.hub::openMetaSession, onUnsupported = { dir -> menuOpen = false; backStack.open(Route.Sessions(hostId, dir.id)) }) { dir, meta ->
+            menuOpen = false
+            backStack.resetToMetaRoot(hostId, dir.id, meta.id)
+        }
     }
     val vm: ConversationViewModel = viewModel(
         key = "c-$sessionId",

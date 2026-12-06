@@ -76,6 +76,21 @@ class MetaOpenerTest {
     }
 
     @Test
+    fun anOlderDesktopWithoutOpenMetaSessionFallsBackToTheSessionList() {
+        val scope = TestScope(StandardTestDispatcher())
+        var fallback: String? = null
+        val o = MetaOpener(
+            scope,
+            { HubResult.Failed("Failed to invoke 'OpenMetaSession' due to an error on the server. HubException: Method does not exist.") },
+            onUnsupported = { fallback = it.id },
+        ) { _, _ -> }
+        o.open(dir)
+        scope.runCurrent()
+        assertEquals("w1", fallback)
+        assertNull(o.failed)
+    }
+
+    @Test
     fun aSecondTapWhileOpeningIsIgnored() {
         val scope = TestScope(StandardTestDispatcher())
         var calls = 0

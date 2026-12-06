@@ -356,6 +356,13 @@ class ConversationViewModelTest {
     }
 
     @Test
+    fun imagesStopAtTheMessageSizeBudget() {
+        fun img(id: String, chars: Int) = PreparedImage(id, "$id.jpg", "A".repeat(chars), null)
+        val fitted = fitImages(listOf(img("a", 40)), listOf(img("b", 40), img("c", 40)), budget = 100)
+        assertEquals(listOf("a", "b"), fitted.map { it.id })
+    }
+
+    @Test
     fun plainTextStillUsesSendPrompt() = runTest {
         val v = vm()
         v.onDraftChange("hi")

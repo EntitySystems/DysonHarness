@@ -215,7 +215,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly) }
                     }
                 }
             }
@@ -261,6 +261,7 @@ private fun Feed(
     onLoadOlder: () -> Unit,
     onRetrySend: (String) -> Unit,
     onAnswer: (String, List<String>, String?) -> Unit,
+    readOnly: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
@@ -356,7 +357,8 @@ private fun Feed(
                                     submitting = q.id in state.submitting,
                                     hasError = q.id in state.questionErrors,
                                     primary = q.id == openCardId,
-                                    onSubmit = { selected, custom -> onAnswer(q.id, selected, custom) },
+                                    onSubmit = { selected, custom -> if (!readOnly) onAnswer(q.id, selected, custom) },
+                                    interactive = !readOnly,
                                 )
                             }
                         }

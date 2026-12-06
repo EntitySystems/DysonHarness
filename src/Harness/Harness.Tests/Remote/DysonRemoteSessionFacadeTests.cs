@@ -197,6 +197,22 @@ public class DysonRemoteSessionFacadeTests
         Assert.Equal("Dispatched a drone.", post.AssistantText);
     }
 
+    [Fact]
+    public void ToTurnDto_for_a_meta_root_drops_normal_assistant_text_and_pipeline_instructions()
+    {
+        var normal = DysonAgentSession.CreateNormalTurn("plan it");
+        normal.AssistantText = "raw model output";
+        var pipeline = DysonAgentSession.CreateNormalTurn(DysonInjectedUserComments.PipelineMarker + " batch");
+
+        var meta = DysonRemoteSessionFacade.ToTurnDto(normal, metaRoot: true);
+        Assert.Equal("plan it", meta.Instruction);
+        Assert.Null(meta.AssistantText);
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(pipeline, metaRoot: true).Instruction);
+        Assert.Equal("Dispatched a drone.", DysonRemoteSessionFacade.ToTurnDto(Display("Dispatched a drone."), metaRoot: true).AssistantText);
+        // Other sessions keep the full turn.
+        Assert.Equal("raw model output", DysonRemoteSessionFacade.ToTurnDto(normal).AssistantText);
+    }
+
     // ---- C23 images -------------------------------------------------------------------------
 
     private static string TinyPngBase64()

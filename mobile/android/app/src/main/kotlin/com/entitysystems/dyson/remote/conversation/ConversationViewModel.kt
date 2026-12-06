@@ -268,11 +268,11 @@ class ConversationViewModel(
         send(text, images)
     }
 
-    /** Adds the prepared pick to the strip, up to [MAX_IMAGES] in all. */
+    /** Adds the prepared pick to the strip, up to [MAX_IMAGES] in all and within the message size budget. */
     fun onImages(batch: PreparedBatch) {
         _state.update { s ->
-            val room = (MAX_IMAGES - s.attachments.size).coerceAtLeast(0)
-            s.copy(attachments = s.attachments + batch.images.take(room), attachError = batch.failed > 0 || batch.images.size > room)
+            val next = fitImages(s.attachments, batch.images)
+            s.copy(attachments = next, attachError = batch.failed > 0 || next.size - s.attachments.size < batch.images.size)
         }
     }
 

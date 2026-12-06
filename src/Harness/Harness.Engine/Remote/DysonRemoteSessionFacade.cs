@@ -139,7 +139,8 @@ public sealed class DysonRemoteSessionFacade
         if (window.IsError)
             return Result<ConversationDto, string>.AsError(window.Error);
 
-        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor)).ToList();
+        var metaRoot = IsMetaRoot(session);
+        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot)).ToList();
         return Result<ConversationDto, string>.AsValue(new ConversationDto(dtos, window.Value.HasMore));
     }
 
@@ -393,8 +394,14 @@ public sealed class DysonRemoteSessionFacade
             return Result<SessionModelDto, string>.AsError(UnknownModelError);
 
         var normalized = OpenAiCompatibleAgentProvider.NormalizeReasoningEffort(effort);
+        // The slug default and the session's current effort are what the client preselects, so they pass even when
+        // the slug's mode list omits them.
+        var current = listed.Value.Current;
         if (normalized is not null
-            && !option.Efforts.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+            && !option.Efforts.Contains(normalized, StringComparer.OrdinalIgnoreCase)
+            && !string.Equals(normalized, option.DefaultEffort, StringComparison.OrdinalIgnoreCase)
+            && !(string.Equals(option.Slug, current.Slug, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(normalized, current.Effort, StringComparison.OrdinalIgnoreCase)))
         {
             return Result<SessionModelDto, string>.AsError(UnknownEffortError);
         }
@@ -666,8 +673,12 @@ public sealed class DysonRemoteSessionFacade
         return Result<DysonConversationWindow, string>.AsValue(new DysonConversationWindow(slice, hasMore));
     }
 
-    /// <summary>Pure turn mapping. <paramref name="clientMessageId"/> resolves the echoed id for a turn id.</summary>
-    public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null)
+    /// <summary>
+    /// Pure turn mapping. <paramref name="clientMessageId"/> resolves the echoed id for a turn id. With
+    /// <paramref name="metaRoot"/> (C26) the turn is projected like the desktop Meta chat: only a DisplayInfo turn carries
+    /// assistant text, and a CI/CD pipeline instruction is never a user bubble.
+    /// </summary>
+    public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null, bool metaRoot = false)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
@@ -685,8 +696,10 @@ public sealed class DysonRemoteSessionFacade
         return new TurnDto(
             turn.Id,
             turn.Kind.ToString(),
-            voice ? turn.AssistantText![DysonVoiceMode.InputPrefix.Length..] : turn.Instruction,
-            voice ? null : turn.AssistantText ?? turn.StreamingPreview,
+            voice ? turn.AssistantText![DysonVoiceMode.InputPrefix.Length..]
+                : metaRoot && DysonInjectedUserComments.IsPipelineText(turn.Instruction) ? null
+                : turn.Instruction,
+            voice || (metaRoot && turn.Kind != DysonAgentTurnKind.DisplayInfo) ? null : turn.AssistantText ?? turn.StreamingPreview,
             turn.AgentTitle,
             AsUtc(turn.StartedUtc),
             turn.CompletedUtc is { } done ? AsUtc(done) : null,
@@ -1340,7 +1353,7 @@ public sealed class DysonRemoteSessionFacade
             if (_metaRoot && !IsRemoteVisible(turn))
                 return;
 
-            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor);
+            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor, _metaRoot);
             Subscriber[] subscribers;
             lock (_gate)
                 subscribers = [.. _subscribers];

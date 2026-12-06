@@ -15,6 +15,21 @@ internal const val IMAGE_MAX_EDGE = 1600
 internal const val IMAGE_JPEG_QUALITY = 85
 private const val THUMB_EDGE = 192
 
+/** The hub drops a message over 8 MB (C23), so the base64 of one prompt's images stays under this, with room for the envelope. */
+internal const val MAX_TOTAL_BASE64_CHARS = 7 * 1024 * 1024
+
+/** [current] plus the longest prefix of [picked] that keeps the total base64 within [budget] and [MAX_IMAGES]. */
+internal fun fitImages(current: List<PreparedImage>, picked: List<PreparedImage>, budget: Int = MAX_TOTAL_BASE64_CHARS): List<PreparedImage> {
+    val out = current.toMutableList()
+    var total = current.sumOf { it.dataBase64.length }
+    for (img in picked) {
+        if (out.size >= MAX_IMAGES || total + img.dataBase64.length > budget) break
+        out += img
+        total += img.dataBase64.length
+    }
+    return out
+}
+
 /** An attached image, already downscaled and JPEG-encoded; [thumb] is for the composer strip only. */
 data class PreparedImage(val id: String, val fileName: String, val dataBase64: String, val thumb: Bitmap?)
 

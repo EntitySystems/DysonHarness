@@ -183,7 +183,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - `images` is `[{ fileName?, dataBase64 }]`, 1 to 4 entries. `dataBase64` is the raw image bytes in base64 (no `data:` prefix), at most 5 MB decoded. The server re-encodes each image to JPEG (`DysonUserImageFactory.CreateFromBytes`) and attaches it to the turn like a desktop composer image.
 - `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
 - Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
-- The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) so a request stays well below that.
+- The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, because SignalR closes the connection on an oversized message instead of returning an error. So the real per-prompt total is that message cap, not 4 × 5 MB.
 - `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show an attachment chip.
 
 **C24: model and effort**
@@ -200,6 +200,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 **C26: Meta transcript projection**
 - For a **root Meta session** only (`agentMode` Meta Agent, no parent), `GetConversation` and `TurnUpserted` show the same transcript as the desktop Meta chat. Every other session is unchanged.
 - A turn is **visible** when it makes at least one desktop chat bubble: a `Normal` turn with instruction text, images or a hidden attachment block that is not a pipeline status batch; a non-blank injected user comment; a `DisplayInfo` turn with text. Everything else (`SubagentReportProcessing`, other harness kinds, pipeline text) is hidden. Mobile also hides `DisplayInfo` text starting with `[spoken] ` (the desktop keeps it).
+- Like the desktop, only a `DisplayInfo` turn carries `assistantText` in a root Meta session: a visible `Normal` turn sends its user `instruction` only (no `assistantText`, no streaming preview), and a pipeline batch instruction is omitted.
 - `[voice input] ` `DisplayInfo` turns keep `kind` `DisplayInfo`, but `instruction` is the text without the prefix and `assistantText` is omitted, so a client draws a user bubble.
 - Paging counts visible turns: `limit` is a number of visible turns and `hasMore` is true when more visible turns exist in that direction.
 - **Cursors** (`beforeTurnId`, `sinceTurnId`) resolve against the full turn list, so an id the client never received (a hidden turn) is still a valid cursor. Only an id absent from the session is `unknown_turn`.

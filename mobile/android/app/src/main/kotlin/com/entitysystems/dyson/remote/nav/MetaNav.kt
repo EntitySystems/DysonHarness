@@ -29,13 +29,19 @@ internal fun NavBackStack<NavKey>.open(route: Route) {
 internal fun NavBackStack<NavKey>.resetToMetaRoot(hostId: String, workDirId: String, metaSessionId: String) =
     resetTo(*metaRootStack(hostId, workDirId, metaSessionId).toTypedArray())
 
+/** SignalR's answer from a desktop that predates the method (contract api stays 1, so this is the version signal). */
+internal fun isMissingHubMethod(r: HubResult<*>): Boolean =
+    r is HubResult.Failed && r.message.contains("Method does not exist", ignoreCase = true)
+
 /**
  * Picking a work directory (S4 row or S11 item): OpenMetaSession (C25, find-or-create), then [onOpened]. One open at a time;
- * [openingId] drives the row's progress, [failed] the S0.b row (Retry opens the same directory again).
+ * [openingId] drives the row's progress, [failed] the S0.b row (Retry opens the same directory again). An older desktop without
+ * OpenMetaSession calls [onUnsupported] instead (the S5 session list).
  */
 internal class MetaOpener(
     private val scope: CoroutineScope,
     private val openMeta: suspend (workDirId: String) -> HubResult<SessionDto>,
+    private val onUnsupported: ((WorkDirectoryDto) -> Unit)? = null,
     private val onOpened: (WorkDirectoryDto, SessionDto) -> Unit,
 ) {
     var openingId by mutableStateOf<String?>(null)
@@ -50,7 +56,11 @@ internal class MetaOpener(
         scope.launch {
             val r = openMeta(dir.id)
             openingId = null
-            if (r is HubResult.Ok) onOpened(dir, r.value) else failed = dir
+            when {
+                r is HubResult.Ok -> onOpened(dir, r.value)
+                onUnsupported != null && isMissingHubMethod(r) -> onUnsupported.invoke(dir)
+                else -> failed = dir
+            }
         }
     }
 }
