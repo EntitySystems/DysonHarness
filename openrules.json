@@ -88,6 +88,11 @@
       "Description": "EF Core + SQLite conventions for DysonHarness"
     },
     {
+      "Path": "skills/modern-fluid-ui-ux-styling/SKILL.md",
+      "Mode": "AgentOptional",
+      "Description": "Modern and fluid UI/UX styling skill: responsive, accessible native/web UI workflow (hierarchy, typography, adaptive layout, contrast, focus, motion, verification)"
+    },
+    {
       "Path": "skills/dyson-a2ui/SKILL.md",
       "Mode": "AutoInclude",
       "Modes": ["MetaAgent"],
