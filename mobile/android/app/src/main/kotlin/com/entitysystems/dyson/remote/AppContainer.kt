@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStoreFactory
 import com.entitysystems.dyson.remote.discovery.DiscoveryRepository
 import com.entitysystems.dyson.remote.discovery.NsdDiscovery
+import com.entitysystems.dyson.remote.events.AppEventBus
 import com.entitysystems.dyson.remote.hub.HubConnectionManager
 import com.entitysystems.dyson.remote.hub.RemoteHub
 import com.entitysystems.dyson.remote.hub.androidConnectivity
@@ -23,7 +24,7 @@ import kotlinx.coroutines.SupervisorJob
  * Manual DI graph (plan 398, Q5). App-scoped singletons; later slices (HubConnectionManager, ...) add theirs here.
  * ViewModels get them via viewModelFactory initializers.
  */
-class AppContainer(val appContext: Context) {
+class AppContainer(val appContext: Context, val bus: AppEventBus = AppEventBus()) {
     /** Outlives every ViewModel: best-effort calls that must finish after the screen is gone (ticket DELETE). */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -47,6 +48,7 @@ class AppContainer(val appContext: Context) {
         userAgent = "DysonRemote-Android/${BuildConfig.VERSION_NAME}",
         apiMajor = BuildConfig.API_MAJOR,
         connectivity = androidConnectivity(appContext),
+        bus = bus,
     )
     val hub = RemoteHub(hubManager)
 }

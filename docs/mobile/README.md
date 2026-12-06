@@ -55,6 +55,25 @@ Run from `mobile/android` (`gradlew.bat` on Windows):
 2. NSD does not cross the emulator NAT, so discovery finds nothing. Use **Enter address** and type `10.0.2.2` with port `47100` (the desktop on the host machine; turn on Settings > Remote access in Dyson first), then confirm the fingerprint against the one on the desktop.
 3. Instrumented tests: `./gradlew :app:connectedDebugAndroidTest` with the emulator running.
 
+## App event bus (Android)
+
+`events/AppEventBus.kt` (owned by `AppContainer`) carries cross-component *changes*; current values stay in owners' `StateFlow`s. Rule: [rules/rules_android_event_bus.md](../../rules/rules_android_event_bus.md).
+
+- API: `publish(topic, event)`, `subscribe(topic): Flow<T>`, `on<R>(topic)` (narrows to a subtype). Topics are typed `Topic<T>(name, buffer)` values built only by `object Topics`.
+- Policy: one `MutableSharedFlow` per live topic, created on its first collector and removed after the last. Replay 0, bounded buffer, drop oldest. `publish` never blocks and is a no-op without a collector. Subscribe before the action whose events you need.
+- Plain class, never an `object`: tests build their own `AppEventBus()` and inject it by constructor.
+
+| Topic (builder) | Payload | Buffer | Published by | Subscribed by |
+|---|---|---|---|---|
+| `hub/{hostId}` (`Topics.hub(id)`) | `HubEvent`, every push of that host's connection | 256 | `HubConnectionManager.push` | none yet (app-wide observers, e.g. a notifier) |
+| `session/{sessionId}` (`Topics.session(id)`) | `HubEvent` (`TurnUpserted`, `SessionStatus` of that session) | 64 | `HubConnectionManager.push` | `ConversationViewModel` (via `ConversationRoute`) |
+| `connection` (`Topics.Connection`) | `ConnectionEvent.HubConnection(hostId, state, epoch)`, only on change | 64 | `HubConnectionManager.setState` | none yet |
+| `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | none yet |
+
+Every new topic updates this table.
+
+iOS (future app): `struct Topic<T>: Hashable { name, buffer }` plus an `enum Topics` with the same names; `AppEventBus` keeps `[String: [UUID: continuation]]` under one lock, `subscribe` returns one `AsyncStream` per subscriber with `.bufferingNewest(topic.buffer)` and removes it (and the topic key when last) in `onTermination`; `publish` yields to each continuation and drops the event when there are none. Current values live in `@Observable` models.
+
 ## FakeDysonServer (dev server)
 
 Test-only fakes in `app/src/test`: `testing/FakeDysonServer.kt` (HTTPS with a pinned self-signed certificate, `/info`, pairing and `/me` endpoints) and `hub/FakeHubServer.kt` (SignalR JSON hub over WebSocket). There is no runnable `main()` dev server yet (open question Q10).

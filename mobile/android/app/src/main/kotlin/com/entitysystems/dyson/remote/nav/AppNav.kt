@@ -37,6 +37,7 @@ import com.entitysystems.dyson.remote.discovery.HostsScreen
 import com.entitysystems.dyson.remote.discovery.HostsViewModel
 import com.entitysystems.dyson.remote.discovery.ManualHostSheet
 import com.entitysystems.dyson.remote.discovery.ManualHostViewModel
+import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.hub.blockReason
@@ -208,7 +209,7 @@ private fun ConversationRoute(container: AppContainer, backStack: NavBackStack<N
                 ConversationViewModel(
                     sessionId = key.sessionId,
                     hub = container.hub.asConversationHub(),
-                    events = container.hubManager.events,
+                    events = container.bus.subscribe(Topics.session(key.sessionId)),
                     connState = container.hubManager.state,
                     connectedEpoch = container.hubManager.connectedEpoch,
                     appScope = container.appScope,

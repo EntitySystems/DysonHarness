@@ -10,6 +10,6 @@ class DysonApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        HubLifecycle(container.hubManager).install()
+        HubLifecycle(container.hubManager, container.bus).install()
     }
 }

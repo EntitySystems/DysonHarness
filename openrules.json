@@ -42,6 +42,11 @@
       "Description": "Android and iOS clients keep feature parity in native code; contract first, then server, then both apps"
     },
     {
+      "Path": "rules/rules_android_event_bus.md",
+      "Mode": "AgentOptional",
+      "Description": "Android app: cross-component reactivity goes through AppEventBus topics (hub pushes, connection changes, notifications); UI-only state and current values stay in Compose/ViewModel StateFlow"
+    },
+    {
       "Path": "rules/rules_ponytail.md",
       "Mode": "AutoInclude",
       "Description": "Ponytail lazy-senior efficiency ladder (mandatory)"
