@@ -115,8 +115,7 @@ public class DysonMetaPlanViewerTests
             var slug = await ctx.Models.AddSlugAsync(create.Value, "demo-a", "Demo A");
             Assert.True(slug.IsSuccess, slug.IsError ? slug.Error : null);
 
-            var started = await ctx.Host.StartNewSessionAsync(
-                DysonAgentModes.MetaAgent, slug.Value, wd.Value);
+            var started = await ctx.Host.OpenMetaAgentRootAsync(wd.Value, slug.Value);
             Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
 
             var created = await ctx.Plans.CreateAsync(
@@ -182,8 +181,7 @@ public class DysonMetaPlanViewerTests
             var slug = await ctx.Models.AddSlugAsync(create.Value, "demo-a", "Demo A");
             Assert.True(slug.IsSuccess, slug.IsError ? slug.Error : null);
 
-            var started = await ctx.Host.StartNewSessionAsync(
-                DysonAgentModes.MetaAgent, slug.Value, wd.Value);
+            var started = await ctx.Host.OpenMetaAgentRootAsync(wd.Value, slug.Value);
             Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
 
             var created = await ctx.Plans.CreateAsync(

@@ -29,6 +29,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 - The API version is only ever read from TXT `api` and from `GET /api/remote/info` `api`. It is an integer major version (v1 = `1`).
 - A client refuses a server whose `api` differs from the major version it implements, and shows "Update Dyson Harness or this app".
 - There is no `X-Dyson-Api` header and no `426 Upgrade Required` (YAGNI). Additive changes (new optional fields, new hub methods or events) do not bump `api`. Clients ignore unknown JSON fields and unknown hub events.
+- Narrowing the `ListSessions` result set (at most one Meta Agent root) did **not** bump `api`: no field or method changed, the DTO shape is the same, and clients already accept any number of rows, so v1 apps work unchanged. Only a change that breaks a v1 client's parsing or call shape bumps `api`.
 
 ### Transport
 
@@ -86,8 +87,10 @@ Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
 Client to server (invocations; results are DTOs or a `HubException` message):
 - `GetServerInfo()` returns `{ id, name, ver, api }`.
 - `ListWorkDirectories()` returns `[{ id, name, path, lastOpenedUtc }]`.
-- `ListSessions(workDirectoryId)` returns root sessions, Meta Agent included:
+- `ListSessions(workDirectoryId)` returns root sessions, with **at most one** Meta Agent root:
   - `[{ id, title, agentMode, status, isMetaAgent, isBusy, queuedCount, lastActivityUtc }]`.
+  - Every non-Meta root session is returned unchanged. The single Meta Agent root (`isMetaAgent` true) is the one the desktop Meta page uses: newest `lastActivityUtc`, then newest created, then id, regardless of status (an idle root is listed). Older Meta roots (legacy duplicates) are not listed but stay reachable by id through `GetConversation`, `SendPrompt` and `Subscribe`.
+  - Order: `lastActivityUtc` descending, then created descending, then id. The server does not pin Meta first; a client may pin it locally. Clients must not assume a Meta row exists or that more than one can appear.
 - `GetConversation(sessionId, beforeTurnId?, sinceTurnId?, limit = 50)` returns `{ turns: [TurnDto], hasMore }`, oldest first, in session order. Pass at most one cursor.
   - Neither cursor: the newest `limit` turns.
   - `beforeTurnId`: older history, exclusive.

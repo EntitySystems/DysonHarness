@@ -105,35 +105,6 @@ public sealed class MetaChatA2uiState
 }
 
 /// <summary>
-/// Newest root Meta Agent session for a work-directory list (roots-only <see cref="DysonSessionSummary"/>).
-/// </summary>
-public static class MetaAgentSessionLocator
-{
-    public static DysonSessionSummary? SelectExisting(IReadOnlyList<DysonSessionSummary> sessions)
-    {
-        ArgumentNullException.ThrowIfNull(sessions);
-
-        DysonSessionSummary? best = null;
-        foreach (var session in sessions)
-        {
-            if (!string.Equals(session.AgentMode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (session.ParentSessionId is not null)
-                continue;
-
-            if (best is null
-                || session.LastActivityUtc > best.LastActivityUtc
-                || (session.LastActivityUtc == best.LastActivityUtc && session.CreatedUtc > best.CreatedUtc))
-            {
-                best = session;
-            }
-        }
-
-        return best;
-    }
-}
-
-/// <summary>
 /// Plain-text Meta Agent transcript: user instructions, injected comments, and DisplayInfo posts.
 /// Tool calls, reasoning, and harness turns stay out. Root Meta history shows the newest
 /// <see cref="DysonMetaChatWindow.MaxInteractions"/> bubbles; queued prompts follow outside the cap.

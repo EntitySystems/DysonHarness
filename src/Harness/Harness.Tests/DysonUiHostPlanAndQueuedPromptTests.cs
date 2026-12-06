@@ -36,8 +36,7 @@ public class DysonUiHostPlanAndQueuedPromptTests
             var slug = await ctx.Models.AddSlugAsync(create.Value, "gpt-test", "GPT Test");
             Assert.True(slug.IsSuccess, slug.IsError ? slug.Error : null);
 
-            var started = await ctx.Host.StartNewSessionAsync(
-                DysonAgentModes.MetaAgent, slug.Value, wd.Value);
+            var started = await ctx.Host.OpenMetaAgentRootAsync(wd.Value, slug.Value);
             Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
 
             var session = Assert.IsType<OpenAiCompatibleAgentSession>(ctx.Host.Session);
@@ -100,8 +99,7 @@ public class DysonUiHostPlanAndQueuedPromptTests
             var slug = await ctx.Models.AddSlugAsync(create.Value, "gpt-test", "GPT Test");
             Assert.True(slug.IsSuccess, slug.IsError ? slug.Error : null);
 
-            var started = await ctx.Host.StartNewSessionAsync(
-                DysonAgentModes.MetaAgent, slug.Value, wd.Value);
+            var started = await ctx.Host.OpenMetaAgentRootAsync(wd.Value, slug.Value);
             Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
 
             var session = ctx.Host.Session
