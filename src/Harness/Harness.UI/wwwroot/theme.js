@@ -373,15 +373,13 @@ window.dysonChat = {
     });
   },
   /**
-   * Re-read stick from the current scroll position, then scroll only if near the bottom.
-   * A render that grew the log without a scroll event (first live item, a question answer,
-   * the reveal folding spans) otherwise keeps the attach-time stick and yanks the user down.
+   * Remember whether the user is near the bottom, before a render grows the log.
+   * Checking after the DOM update counts the new item's height as a scroll-away.
    */
-  scrollToBottomIfNear: function (el, thresholdPx) {
+  noteNearBottom: function (el, thresholdPx) {
     if (!el) return;
     var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
     el._dysonStick = this.isNearBottom(el, threshold);
-    this.scrollToBottom(el);
   }
 };
 
@@ -400,12 +398,16 @@ window.dysonChat = {
   var top = el.scrollTop;
   window.dysonChat.scrollToBottom(el);
   console.assert(el.scrollTop === top, "dysonChat: no auto-scroll while unstuck");
-  // 80px near-bottom: a small lift still follows; further up does not, even if stick was stale.
-  el.scrollTop = 400 - 40 - 40;
-  window.dysonChat.scrollToBottomIfNear(el, 80);
-  console.assert(el.scrollTop === el.scrollHeight, "dysonChat: follow when within 80px");
+  // noteNearBottom is the pre-render decision: within 80px follows, further up holds.
+  var maxTop = el.scrollHeight - el.clientHeight;
+  el.scrollTop = maxTop - 40;
+  window.dysonChat.noteNearBottom(el, 80);
   el.scrollTop = 0;
-  window.dysonChat.scrollToBottomIfNear(el, 80);
-  console.assert(el.scrollTop === 0, "dysonChat: hold when scrolled up");
+  window.dysonChat.scrollToBottom(el);
+  console.assert(el.scrollTop === maxTop, "dysonChat: follow a decision taken near the bottom");
+  el.scrollTop = 0;
+  window.dysonChat.noteNearBottom(el, 80);
+  window.dysonChat.scrollToBottom(el);
+  console.assert(el.scrollTop === 0, "dysonChat: hold a decision taken while scrolled up");
   el.remove();
 })();

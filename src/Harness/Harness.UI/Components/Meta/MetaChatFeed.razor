@@ -294,6 +294,9 @@
         if (anchor.Length > 0)
             _entryAnchor = anchor;
         _renderVersion++;
+        // Before the render grows the log. After it, the new item's height looks like a scroll-away.
+        if (_attached && !_entryScroll)
+            _ = DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.noteNearBottom", _feedEl, NearBottomPx);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -325,14 +328,9 @@
             // (markdown, images) may still grow. Live updates stay the stick-gated jump.
             var entry = _entryScroll;
             _entryScroll = false;
-            // Entry / session change jumps regardless of stick (commit 4094b2f). A live update
-            // re-reads near-bottom first: stick starts true at attach and no scroll event has
-            // cleared it, so the first new item would otherwise yank a user who is scrolled up.
-            await DysonCircuitJs.InvokeVoidAsync(
-                Js,
-                entry ? "dysonChat.scrollToBottom" : "dysonChat.scrollToBottomIfNear",
-                _feedEl,
-                entry ? true : NearBottomPx);
+            // Stick was captured in OnParametersSet, before this render grew the log.
+            // Entry / session change passes instant and jumps regardless (commit 4094b2f).
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
         }
     }
 
