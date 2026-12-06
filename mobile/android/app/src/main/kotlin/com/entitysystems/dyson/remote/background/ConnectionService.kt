@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.entitysystems.dyson.remote.DysonApp
 import com.entitysystems.dyson.remote.R
@@ -42,7 +43,14 @@ class ConnectionService : Service() {
             return START_NOT_STICKY
         }
         // Must come first: startForegroundService() requires it within a few seconds.
-        ServiceCompat.startForeground(this, Notifications.CONNECTION_ID, Notifications.connection(this, text(keeper.model.value)), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        try {
+            ServiceCompat.startForeground(this, Notifications.CONNECTION_ID, Notifications.connection(this, text(keeper.model.value)), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } catch (e: RuntimeException) {
+            // Not allowed any more (the exemption window passed, API 31+): give up; the keeper's next tick retries.
+            Log.w("ConnectionService", "startForeground refused", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         watch?.cancel()
         watch = scope.launch {
             keeper.model.map { it.state to text(it) }.distinctUntilChanged().collect { (state, text) ->

@@ -54,8 +54,6 @@ class DesktopConnectionSource(
     private val hostStore: HostStore,
     scope: CoroutineScope,
     private val discovery: DiscoveryRepository,
-    /** True while the app is visible: a failed probe then leaves the endpoint to the screen that is using it. */
-    private val isVisible: () -> Boolean = { false },
 ) : ConnectionSource {
     override val id = "desktop"
     private val _state = MutableStateFlow<SourceState>(SourceState.Idle)
@@ -111,10 +109,9 @@ class DesktopConnectionSource(
         }
         if (last == ConnState.Connected) return true
         // ponytail: a connect that lands between the timeout and this check is dropped; the next tick finds it Connected.
-        if (!isVisible() && hubManager.state.value != ConnState.Connected) {
-            hubManager.setHeld(false)
-            hubManager.setEndpoint(null)
-        }
+        // Only drop the hold: the endpoint stays, so a still-composed S4-S6 reconnects when the app is visible again
+        // (its rememberHostConn does not re-set an unchanged endpoint).
+        if (hubManager.state.value != ConnState.Connected) hubManager.setHeld(false)
         return false
     }
 

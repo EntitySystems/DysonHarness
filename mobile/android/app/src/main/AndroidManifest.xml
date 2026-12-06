@@ -36,7 +36,12 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Exported for the system broadcasts below; onReceive ignores every other action. The alarm is an explicit private-action PendingIntent. -->
+        <!-- The reconnect alarm tick: reached only through the app's own PendingIntent. -->
+        <receiver
+            android:name=".background.ReconnectTickReceiver"
+            android:exported="false" />
+
+        <!-- Exported for the protected system broadcasts below; onReceive ignores every other action. -->
         <receiver
             android:name=".background.ReconnectReceiver"
             android:exported="true">

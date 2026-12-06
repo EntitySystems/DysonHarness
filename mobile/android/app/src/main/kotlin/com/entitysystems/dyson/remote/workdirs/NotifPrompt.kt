@@ -38,11 +38,14 @@ fun rememberNotifPrompt(settingsStore: SettingsStore, connected: Boolean): Notif
     val scope = rememberCoroutineScope()
     val settings by settingsStore.data.collectAsStateWithLifecycle(initialValue = null)
     var card by rememberSaveable { mutableStateOf(false) }
+    // A reconnect while the system dialog is open must not launch it a second time.
+    var asked by rememberSaveable { mutableStateOf(false) }
     val markShown: () -> Unit = { card = false; scope.launch { settingsStore.update { it.copy(notifPromptShown = true) } } }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { markShown() }
     LaunchedEffect(connected, settings?.notifPromptShown) {
         val s = settings ?: return@LaunchedEffect
-        if (!connected || s.notifPromptShown || Build.VERSION.SDK_INT < 33) return@LaunchedEffect
+        if (!connected || asked || s.notifPromptShown || Build.VERSION.SDK_INT < 33) return@LaunchedEffect
+        asked = true
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             markShown()
             return@LaunchedEffect

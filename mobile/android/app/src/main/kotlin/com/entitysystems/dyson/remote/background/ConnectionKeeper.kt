@@ -9,6 +9,7 @@ import com.entitysystems.dyson.remote.events.ConnectionEvent
 import com.entitysystems.dyson.remote.events.KeeperChanged
 import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.storage.AppSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -49,6 +50,9 @@ class AndroidServiceStarter(private val context: Context) : ServiceStarter {
         ContextCompat.startForegroundService(context, Intent(context, ConnectionService::class.java))
         true
     } catch (e: IllegalStateException) {
+        Log.w("ConnectionKeeper", "foreground service start refused", e)
+        false
+    } catch (e: SecurityException) {
         Log.w("ConnectionKeeper", "foreground service start refused", e)
         false
     }
@@ -119,7 +123,10 @@ class ConnectionKeeper(
                 .collect { (keep, auto, interval) -> events.trySend(KeepEvent.SettingsChanged(keep, auto, interval)) }
         }
         scope.launch {
-            for (e in events) handle(e)
+            for (e in events) {
+                // One failing action (a DataStore write) must not end the only consumer.
+                try { handle(e) } catch (c: CancellationException) { throw c } catch (t: Exception) { Log.w("ConnectionKeeper", "keeper event $e failed", t) }
+            }
         }
     }
 
@@ -201,7 +208,10 @@ class ConnectionKeeper(
                     KeepAction.CancelGrace -> { graceJob?.cancel(); graceJob = null }
                     is KeepAction.Probe -> {
                         probeJob?.cancel()
-                        probeJob = scope.launch { if (!source.tryConnect(a.hostId)) events.trySend(KeepEvent.ProbeFailed) }
+                        probeJob = scope.launch {
+                            val ok = try { source.tryConnect(a.hostId) } catch (c: CancellationException) { throw c } catch (t: Exception) { Log.w("ConnectionKeeper", "probe failed", t); false }
+                            if (!ok) events.trySend(KeepEvent.ProbeFailed)
+                        }
                     }
                     KeepAction.CancelProbe -> { probeJob?.cancel(); probeJob = null }
                 }

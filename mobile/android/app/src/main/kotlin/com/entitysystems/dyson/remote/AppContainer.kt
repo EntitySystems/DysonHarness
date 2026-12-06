@@ -66,10 +66,7 @@ class AppContainer(val appContext: Context, val bus: AppEventBus = AppEventBus()
     val hub = RemoteHub(hubManager)
 
     /** Maps the hub state to a coarse SourceChanged event (subscribes now, before any connection exists). */
-    val desktopSource = DesktopConnectionSource(
-        bus, hubManager, hostStore, appScope, discovery,
-        isVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
-    )
+    val desktopSource = DesktopConnectionSource(bus, hubManager, hostStore, appScope, discovery)
 
     /** The reconnect alarm (exact when allowed, else inexact); the receiver re-arms it after boot and package replace. */
     val scheduler = AlarmReconnectScheduler(appContext)

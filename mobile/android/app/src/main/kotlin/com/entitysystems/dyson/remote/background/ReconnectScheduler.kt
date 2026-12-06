@@ -75,7 +75,7 @@ class AlarmReconnectScheduler(
     private fun pending(exact: Boolean): PendingIntent = PendingIntent.getBroadcast(
         context,
         REQUEST_CODE,
-        Intent(context, ReconnectReceiver::class.java).setAction(ReconnectReceiver.ACTION_TICK).putExtra(EXTRA_EXACT, exact),
+        Intent(context, ReconnectTickReceiver::class.java).setAction(ReconnectReceiver.ACTION_TICK).putExtra(EXTRA_EXACT, exact),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 

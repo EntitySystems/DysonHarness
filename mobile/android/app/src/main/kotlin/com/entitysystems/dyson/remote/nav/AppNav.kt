@@ -130,6 +130,12 @@ fun AppNav(container: AppContainer, modifier: Modifier = Modifier) {
             }
         }
     }
+    // The connection notification's Disconnect (D5): a still-composed S4-S6 would sit on an idle hub; S1 is the disconnected state.
+    LaunchedEffect(container) {
+        container.bus.subscribe(Topics.Connection).collect { e ->
+            if (e is ConnectionEvent.UserDisconnect && e.reason == DisconnectReason.Notification) backStack.resetTo(Route.Hosts)
+        }
+    }
     NavDisplay(
         backStack = backStack,
         modifier = modifier,
