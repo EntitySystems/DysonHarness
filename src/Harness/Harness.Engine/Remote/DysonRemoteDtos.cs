@@ -45,3 +45,42 @@ public sealed record QuestionDto(
     QuestionAnswerDto? Answer);
 
 public sealed record QuestionAnswerDto(IReadOnlyList<string> Selected, string? CustomText, DateTime AnsweredUtc);
+
+/// <summary>
+/// One agent of a Meta root's tree. <see cref="Status"/> is the <see cref="DysonSessionStatus"/> name;
+/// <see cref="ModelLabel"/>, <see cref="Activity"/> and the todo counts exist only for live nodes.
+/// </summary>
+public sealed record AgentNodeDto(
+    Guid Id,
+    int SubagentId,
+    string AgentMode,
+    string? Title,
+    string Status,
+    bool IsRunning,
+    string? ModelLabel,
+    string? Activity,
+    int? TodoDone,
+    int? TodoTotal,
+    IReadOnlyList<AgentNodeDto> Children);
+
+/// <summary>Meta panel agents snapshot: top level newest first, children ascending.</summary>
+public sealed record MetaAgentsDto(IReadOnlyList<AgentNodeDto> Agents);
+
+/// <summary><see cref="Status"/> is the <see cref="DysonPlanStatus"/> name.</summary>
+public sealed record PlanDto(
+    long Id,
+    string Title,
+    string Status,
+    DateTime UpdatedUtc,
+    DateTime? ArchivedUtc,
+    Guid? BuildAgentId);
+
+/// <summary><see cref="PlanDto"/> fields plus the plan body.</summary>
+public sealed record PlanDetailDto(
+    long Id,
+    string Title,
+    string Status,
+    DateTime UpdatedUtc,
+    DateTime? ArchivedUtc,
+    Guid? BuildAgentId,
+    string Markdown);
