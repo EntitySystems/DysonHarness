@@ -49,6 +49,8 @@ Run from `mobile/android` (`gradlew.bat` on Windows):
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 - CI: `.github/workflows/mobile-android.yml` (lint, unit tests, debug and release builds; a manual emulator job runs `:app:connectedDebugAndroidTest`).
 
+After a merge into `dev-bleeding-edge`, install and relaunch the app on the user's devices as described in [rules/rules_android_restart.md](../../rules/rules_android_restart.md).
+
 ## Run on an emulator
 
 1. Start an AVD (API 34 or newer) and run `./gradlew :app:installDebug`, then launch "Dyson Remote".

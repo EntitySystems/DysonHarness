@@ -27,6 +27,11 @@
       "Description": "Local debug UI restart on port 5181 after UI/engine changes; never stop the installed DysonHarness.exe"
     },
     {
+      "Path": "rules/rules_android_restart.md",
+      "Mode": "AgentOptional",
+      "Description": "Install the debug build and relaunch the Android app on the user's devices after mobile/android changes are merged; keep app data, never touch agent test emulators"
+    },
+    {
       "Path": "rules/rules_ui_css.md",
       "Mode": "AgentOptional",
       "Description": "New UI CSS lives in <Component>.razor.css; what must stay global in app.css"

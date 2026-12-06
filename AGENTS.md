@@ -30,6 +30,7 @@ AI model harness.
 - Skills: [rules/rules_skills.md](rules/rules_skills.md)
 - Docs: [rules/rules_docs.md](rules/rules_docs.md)
 - UI restart: [rules/rules_ui_restart.md](rules/rules_ui_restart.md)
+- Android restart: [rules/rules_android_restart.md](rules/rules_android_restart.md) (after `mobile/android` changes merge, install the debug build and relaunch the app on the user's devices; keep app data, skip agent test emulators)
 - UI CSS isolation: [rules/rules_ui_css.md](rules/rules_ui_css.md) (new CSS in `<Component>.razor.css`; tokens/keyframes stay in `app.css`)
 - Blazor circuit: [rules/rules_blazor_circuit.md](rules/rules_blazor_circuit.md) (no sync or blocking work on the circuit without a thread-pool hop)
 - Mobile parity: [rules/rules_mobile_parity.md](rules/rules_mobile_parity.md) (Android + iOS apps in mobile/ keep functional parity, each in native code; every change lands in both)
