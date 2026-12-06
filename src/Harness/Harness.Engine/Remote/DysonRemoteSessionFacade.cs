@@ -16,12 +16,16 @@ public sealed class DysonRemoteSessionFacade
     public const int DefaultConversationLimit = 50;
     public const int MaxConversationLimit = 200;
     public const int PushIntervalMs = 250;
+    public const int MetaPanelPushIntervalMs = 500;
     public const int MaxRememberedClientMessageIds = 1000;
     public const string UnknownTurnError = "unknown_turn";
     public const string OpenOnDesktopError = "Open this session on the desktop first.";
+    public const string NotMetaSessionError = "not_meta_session";
+    public const string UnknownPlanError = "unknown_plan";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DysonSessionRuntimeRegistry _registry;
+    private readonly DysonMessageBus? _bus;
 
     // ponytail: in-memory echo map, lost on restart; clients also match by turnId from the SendPrompt result.
     private readonly ConcurrentDictionary<Guid, string> _clientMessageIds = new();
@@ -29,11 +33,17 @@ public sealed class DysonRemoteSessionFacade
 
     private readonly object _feedGate = new();
     private readonly Dictionary<Guid, SessionFeed> _feeds = [];
+    private readonly Dictionary<Guid, MetaPanelFeed> _metaFeeds = [];
 
-    public DysonRemoteSessionFacade(IServiceScopeFactory scopeFactory, DysonSessionRuntimeRegistry registry)
+    /// <param name="bus">Optional. Without it the Meta panel lists work and no live pushes are sent.</param>
+    public DysonRemoteSessionFacade(
+        IServiceScopeFactory scopeFactory,
+        DysonSessionRuntimeRegistry registry,
+        DysonMessageBus? bus = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        _bus = bus;
     }
 
     // ---- Reads -----------------------------------------------------------------------------
@@ -119,6 +129,70 @@ public sealed class DysonRemoteSessionFacade
 
         var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor)).ToList();
         return Result<ConversationDto, string>.AsValue(new ConversationDto(dtos, window.Value.HasMore));
+    }
+
+    /// <summary>
+    /// The Meta root's agent tree: top level newest first, children ascending. Persisted-only nodes carry no
+    /// model, activity or todos. Error <see cref="NotMetaSessionError"/> for any other session.
+    /// </summary>
+    public async Task<Result<MetaAgentsDto, string>> ListMetaAgentsAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<MetaAgentsDto, string>.AsError(loaded.Error);
+        if (!DysonSessionPolicy.IsMetaAgent(loaded.Value.Session.Mode))
+            return Result<MetaAgentsDto, string>.AsError(NotMetaSessionError);
+
+        return Result<MetaAgentsDto, string>.AsValue(
+            await ProjectAgentsAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>Plans of the work directory incl. archived, repository order (newest first). Unknown directory: empty.</summary>
+    public async Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(
+        Guid workDirectoryId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonPlanRepository>();
+        var listed = await repo.ListAsync(workDirectoryId, includeArchived: true, cancellationToken)
+            .ConfigureAwait(false);
+        if (listed.IsError)
+        {
+            // ponytail: the repository has no typed not-found; matching its message keeps unknown directories an empty list.
+            return IsNotFound(listed.Error)
+                ? Result<IReadOnlyList<PlanDto>, string>.AsValue([])
+                : Result<IReadOnlyList<PlanDto>, string>.AsError(listed.Error);
+        }
+
+        IReadOnlyList<PlanDto> dtos = listed.Value.Select(ToPlanDto).ToList();
+        return Result<IReadOnlyList<PlanDto>, string>.AsValue(dtos);
+    }
+
+    /// <summary>One plan with its body. Error <see cref="UnknownPlanError"/> when missing or in another work directory.</summary>
+    public async Task<Result<PlanDetailDto, string>> GetPlanAsync(
+        Guid workDirectoryId,
+        long planId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonPlanRepository>();
+        var loaded = await repo.GetAsync(planId, workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+        {
+            return Result<PlanDetailDto, string>.AsError(IsNotFound(loaded.Error) ? UnknownPlanError : loaded.Error);
+        }
+
+        var p = loaded.Value;
+        return Result<PlanDetailDto, string>.AsValue(new PlanDetailDto(
+            p.Id,
+            p.Title,
+            p.Status.ToString(),
+            AsUtc(p.UpdatedUtc),
+            p.ArchivedUtc is { } archived ? AsUtc(archived) : null,
+            p.BuildAgentId,
+            p.Markdown ?? string.Empty));
     }
 
     // ---- Actions ---------------------------------------------------------------------------
@@ -264,6 +338,65 @@ public sealed class DysonRemoteSessionFacade
         }
     }
 
+    /// <summary>
+    /// Meta root only (any other session gets a no-op lease): full <see cref="MetaAgentsDto"/> snapshots when the
+    /// tree changes and full plan lists when the root's work directory plans change, each coalesced to one push per
+    /// <see cref="MetaPanelPushIntervalMs"/>. Callbacks run on thread-pool threads and must not block. Ref-counted per
+    /// Meta root; disposing the last lease unsubscribes from the bus.
+    /// </summary>
+    public async Task<Result<IDisposable, string>> SubscribeMetaPanelAsync(
+        Guid sessionId,
+        Action<Guid, MetaAgentsDto> onAgents,
+        Action<Guid, IReadOnlyList<PlanDto>> onPlans,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(onAgents);
+        ArgumentNullException.ThrowIfNull(onPlans);
+
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<IDisposable, string>.AsError(loaded.Error);
+        if (_bus is null || !DysonSessionPolicy.IsMetaAgent(loaded.Value.Session.Mode))
+            return Result<IDisposable, string>.AsValue(NoopLease.Instance);
+
+        var workDirectoryId = Guid.Empty;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+            var full = await repo.GetFullSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (full.IsError)
+                return Result<IDisposable, string>.AsError(full.Error);
+            workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
+        }
+
+        var subscriber = new MetaSubscriber(onAgents, onPlans);
+        MetaPanelFeed? created = null;
+        lock (_feedGate)
+        {
+            if (!_metaFeeds.TryGetValue(sessionId, out var feed))
+            {
+                feed = new MetaPanelFeed(this, loaded.Value.Session, workDirectoryId);
+                var started = feed.Start(_bus);
+                if (started.IsError)
+                {
+                    feed.Close();
+                    return Result<IDisposable, string>.AsError(started.Error);
+                }
+
+                _metaFeeds[sessionId] = feed;
+                created = feed;
+            }
+
+            feed.Add(subscriber);
+        }
+
+        // After Start, so an agent spawned meanwhile is either in this projection or reported by its event (see MetaPanelFeed).
+        if (created is not null)
+            await created.InitialRefreshAsync().ConfigureAwait(false);
+
+        return Result<IDisposable, string>.AsValue(new MetaLease(this, sessionId, subscriber));
+    }
+
     // ---- Pure helpers ----------------------------------------------------------------------
 
     public static VoidResult<string> ValidatePrompt(string? text, string? clientMessageId)
@@ -351,6 +484,56 @@ public sealed class DysonRemoteSessionFacade
     // ---- Internals -------------------------------------------------------------------------
 
     private sealed record Loaded(DysonSessionRuntime Runtime, DysonAgentSession Session);
+
+    private static bool IsNotFound(string error) => error.Contains("not found", StringComparison.OrdinalIgnoreCase);
+
+    private static PlanDto ToPlanDto(DysonPlan p) => new(
+        p.Id,
+        p.Title,
+        p.Status.ToString(),
+        AsUtc(p.UpdatedUtc),
+        p.ArchivedUtc is { } archived ? AsUtc(archived) : null,
+        p.BuildAgentId);
+
+    private static async Task<MetaAgentsDto> ProjectAgentsAsync(DysonAgentSession root, CancellationToken cancellationToken)
+    {
+        var roster = await root.GetChildRosterAsync(includeReports: true, loadPersistedReports: false, cancellationToken)
+            .ConfigureAwait(false);
+        return new MetaAgentsDto(roster.OrderByDescending(n => n.SubagentId).Select(ToAgentDto).ToList());
+    }
+
+    private static AgentNodeDto ToAgentDto(DysonRosterNode n)
+    {
+        var running = n.Status == DysonSessionStatus.Active;
+        var activity = running ? n.LatestStep : DysonAgentSession.RosterReportPreview(n.LastReport);
+        return new AgentNodeDto(
+            n.PersistenceId,
+            n.SubagentId,
+            n.AgentMode,
+            n.Title,
+            n.Status.ToString(),
+            running,
+            n.ModelLabel,
+            string.IsNullOrWhiteSpace(activity) ? null : activity,
+            n.TodoTotal > 0 ? n.TodoDone : null,
+            n.TodoTotal > 0 ? n.TodoTotal : null,
+            n.Children.Select(ToAgentDto).ToList());
+    }
+
+    private static HashSet<Guid> CollectIds(MetaAgentsDto tree, Guid rootId)
+    {
+        var ids = new HashSet<Guid> { rootId };
+        var stack = new Stack<AgentNodeDto>(tree.Agents);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            ids.Add(node.Id);
+            foreach (var child in node.Children)
+                stack.Push(child);
+        }
+
+        return ids;
+    }
 
     private async Task<Result<DysonSessionRuntime, string>> GetRuntimeAsync(CancellationToken cancellationToken) =>
         await _registry.GetOrCreateAsync(DysonSubjects.Local, cancellationToken).ConfigureAwait(false);
@@ -484,7 +667,46 @@ public sealed class DysonRemoteSessionFacade
         }
     }
 
+    private void ReleaseMeta(Guid sessionId, MetaSubscriber subscriber)
+    {
+        lock (_feedGate)
+        {
+            if (!_metaFeeds.TryGetValue(sessionId, out var feed))
+                return;
+
+            if (feed.Remove(subscriber) == 0)
+            {
+                _metaFeeds.Remove(sessionId);
+                feed.Close();
+            }
+        }
+    }
+
     private sealed record Subscriber(Action<Guid, TurnDto> OnTurn, Action<Guid, SessionStatusDto> OnStatus);
+
+    private sealed record MetaSubscriber(
+        Action<Guid, MetaAgentsDto> OnAgents,
+        Action<Guid, IReadOnlyList<PlanDto>> OnPlans);
+
+    private sealed class NoopLease : IDisposable
+    {
+        public static readonly NoopLease Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class MetaLease(DysonRemoteSessionFacade owner, Guid sessionId, MetaSubscriber subscriber) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                owner.ReleaseMeta(sessionId, subscriber);
+        }
+    }
 
     private sealed class FeedLease(DysonRemoteSessionFacade owner, Guid sessionId, Subscriber subscriber) : IDisposable
     {
@@ -497,9 +719,9 @@ public sealed class DysonRemoteSessionFacade
         }
     }
 
-    /// <summary>Leading + trailing throttle: at most one fire per <see cref="PushIntervalMs"/>.</summary>
-    // ponytail: DysonNotifyCoalescer has a fixed 75 ms window; this 250 ms one is separate on purpose.
-    private sealed class Throttle(Action fire)
+    /// <summary>Leading + trailing throttle: at most one fire per interval (default <see cref="PushIntervalMs"/>).</summary>
+    // ponytail: DysonNotifyCoalescer has a fixed 75 ms window; this configurable one is separate on purpose.
+    private sealed class Throttle(Action fire, int intervalMs = PushIntervalMs)
     {
         private readonly object _gate = new();
         private long _last = long.MinValue / 2;
@@ -516,7 +738,7 @@ public sealed class DysonRemoteSessionFacade
 
                 var now = Environment.TickCount64;
                 var elapsed = now - _last;
-                if (elapsed >= PushIntervalMs)
+                if (elapsed >= intervalMs)
                 {
                     _last = now;
                     delay = -1;
@@ -528,7 +750,7 @@ public sealed class DysonRemoteSessionFacade
                 else
                 {
                     _pending = true;
-                    delay = (int)(PushIntervalMs - elapsed);
+                    delay = (int)(intervalMs - elapsed);
                 }
             }
 
@@ -560,6 +782,225 @@ public sealed class DysonRemoteSessionFacade
         {
             lock (_gate)
                 _disposed = true;
+        }
+    }
+
+    /// <summary>One Meta root's panel push wiring, shared by every subscriber of that root.</summary>
+    private sealed class MetaPanelFeed
+    {
+        private readonly DysonRemoteSessionFacade _owner;
+        private readonly DysonAgentSession _root;
+        private readonly Guid _rootId;
+        private readonly Guid _workDirectoryId;
+        private readonly object _gate = new();
+        private readonly List<MetaSubscriber> _subscribers = [];
+        private readonly List<IDisposable> _subscriptions = [];
+        // Serializes projection + push so a slow older snapshot cannot overtake a newer one.
+        private readonly SemaphoreSlim _projecting = new(1, 1);
+        // Same for plans lists.
+        private readonly SemaphoreSlim _plansProjecting = new(1, 1);
+        private readonly Throttle _agentsThrottle;
+        private readonly Throttle _plansThrottle;
+        // Root + every node of the last projection: O(1) filter for the wildcard handlers. Starts as just the root; the
+        // initial projection (run after Start) fills it in.
+        private volatile HashSet<Guid> _treeIds;
+        // True while a projection runs (initially: until the first one finishes). An event the old ids reject in that
+        // window may belong to a node the projection missed, so it is remembered and re-notified after the ids swap.
+        private volatile bool _projectionRunning = true;
+        private volatile bool _missedWhileProjecting;
+        private volatile bool _closed;
+
+        public MetaPanelFeed(
+            DysonRemoteSessionFacade owner,
+            DysonAgentSession root,
+            Guid workDirectoryId)
+        {
+            _owner = owner;
+            _root = root;
+            _rootId = root.PersistenceId;
+            _workDirectoryId = workDirectoryId;
+            _treeIds = [_rootId];
+            _agentsThrottle = new Throttle(() => _ = Task.Run(PushAgentsAsync), MetaPanelPushIntervalMs);
+            _plansThrottle = new Throttle(() => _ = Task.Run(PushPlansAsync), MetaPanelPushIntervalMs);
+        }
+
+        /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>
+        public VoidResult<string> Start(DysonMessageBus bus)
+        {
+            var wildcard = DysonBusScopes.Wildcard;
+            var results = new List<Result<IDisposable, string>>
+            {
+                bus.Subscribe<DysonSubagentSpawnedEvent>(wildcard, e => OnAgentEvent(Guid.Empty, e.ParentPersistenceId)),
+                bus.Subscribe<DysonSubagentStatusChangedEvent>(wildcard, e => OnAgentEvent(e.PersistenceId, e.ParentPersistenceId)),
+                bus.Subscribe<DysonSubagentActivityChangedEvent>(wildcard, e => OnAgentEvent(e.PersistenceId, null)),
+                bus.Subscribe<DysonSubagentModelChangedEvent>(wildcard, e => OnAgentEvent(e.PersistenceId, null)),
+                bus.Subscribe<DysonSessionTodosChangedEvent>(wildcard, e => OnAgentEvent(e.PersistenceId, null)),
+            };
+            if (_workDirectoryId != Guid.Empty)
+            {
+                results.Add(bus.Subscribe<DysonPlansChangedEvent>(
+                    DysonBusScopes.WorkDirectory(_workDirectoryId),
+                    _ => _plansThrottle.Notify()));
+            }
+
+            foreach (var result in results)
+            {
+                if (result.IsError)
+                {
+                    foreach (var ok in results.Where(r => r.IsSuccess))
+                        _subscriptions.Add(ok.Value);
+                    return VoidResult<string>.AsError(result.Error);
+                }
+            }
+
+            _subscriptions.AddRange(results.Select(r => r.Value));
+            return VoidResult<string>.Success;
+        }
+
+        public void Add(MetaSubscriber subscriber)
+        {
+            lock (_gate)
+                _subscribers.Add(subscriber);
+        }
+
+        public int Remove(MetaSubscriber subscriber)
+        {
+            lock (_gate)
+            {
+                _subscribers.Remove(subscriber);
+                return _subscribers.Count;
+            }
+        }
+
+        public void Close()
+        {
+            _closed = true;
+            foreach (var subscription in _subscriptions)
+                subscription.Dispose();
+            _subscriptions.Clear();
+            _agentsThrottle.Dispose();
+            _plansThrottle.Dispose();
+        }
+
+        // The root's own events (its streaming activity, todos) are not panel content; its children's are.
+        private void OnAgentEvent(Guid persistenceId, Guid? parentPersistenceId)
+        {
+            var running = _projectionRunning; // read first: if false, the ids below are already the post-projection ones
+            var ids = _treeIds;
+            if ((persistenceId != _rootId && ids.Contains(persistenceId))
+                || (parentPersistenceId is { } parent && ids.Contains(parent)))
+            {
+                _agentsThrottle.Notify();
+            }
+            else if (running)
+            {
+                _missedWhileProjecting = true;
+                if (!_projectionRunning) // the projection ended between the check and the flag: nobody will read it
+                    _agentsThrottle.Notify();
+            }
+        }
+
+        /// <summary>Fills the id filter from the current tree without pushing (subscribers list the tree themselves).</summary>
+        public Task InitialRefreshAsync() => RefreshAsync(push: false);
+
+        private Task PushAgentsAsync() => RefreshAsync(push: true);
+
+        private async Task RefreshAsync(bool push)
+        {
+            try
+            {
+                await _projecting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_closed)
+                        return;
+
+                    _projectionRunning = true;
+                    MetaAgentsDto dto;
+                    try
+                    {
+                        dto = await ProjectAgentsAsync(_root, CancellationToken.None).ConfigureAwait(false);
+                        _treeIds = CollectIds(dto, _rootId);
+                    }
+                    finally
+                    {
+                        _projectionRunning = false;
+                    }
+
+                    if (_missedWhileProjecting)
+                    {
+                        _missedWhileProjecting = false;
+                        _agentsThrottle.Notify();
+                    }
+
+                    if (!push)
+                        return;
+
+                    foreach (var subscriber in Snapshot())
+                    {
+                        try
+                        {
+                            subscriber.OnAgents(_rootId, dto);
+                        }
+                        catch (Exception)
+                        {
+                            // A broken subscriber must not stop the others.
+                        }
+                    }
+                }
+                finally
+                {
+                    _projecting.Release();
+                }
+            }
+            catch (Exception)
+            {
+                // Projection failed (store gone, disposed): the next event retries.
+            }
+        }
+
+        private async Task PushPlansAsync()
+        {
+            try
+            {
+                // Serialized like agents: an older list must not overtake a newer one.
+                await _plansProjecting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_closed)
+                        return;
+
+                    var plans = await _owner.ListPlansAsync(_workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                    if (plans.IsError)
+                        return;
+
+                    foreach (var subscriber in Snapshot())
+                    {
+                        try
+                        {
+                            subscriber.OnPlans(_workDirectoryId, plans.Value);
+                        }
+                        catch (Exception)
+                        {
+                            // See RefreshAsync.
+                        }
+                    }
+                }
+                finally
+                {
+                    _plansProjecting.Release();
+                }
+            }
+            catch (Exception)
+            {
+                // The next plan event retries.
+            }
+        }
+
+        private MetaSubscriber[] Snapshot()
+        {
+            lock (_gate)
+                return [.. _subscribers];
         }
     }
 

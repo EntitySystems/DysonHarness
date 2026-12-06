@@ -69,6 +69,8 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 |---|---|---|---|---|
 | `hub/{hostId}` (`Topics.hub(id)`) | `HubEvent`, every push of that host's connection | 256 | `HubConnectionManager.push` | none yet (app-wide observers, e.g. a notifier) |
 | `session/{sessionId}` (`Topics.session(id)`) | `HubEvent` (`TurnUpserted`, `SessionStatus` of that session) | 64 | `HubConnectionManager.push` | `ConversationViewModel` (via `ConversationRoute`) |
+| `meta/{sessionId}/agents` (`Topics.metaAgents(id)`) | `MetaAgentsEvent.Snapshot` (full agents tree of that Meta root) | 16 | `HubConnectionManager.push` (`MetaAgentsChanged`) | `MetaPanelViewModel` (via `ConversationRoute`) |
+| `plans/{workDirectoryId}` (`Topics.plans(id)`) | `PlansEvent.Snapshot` (full plan list of that work directory) | 16 | `HubConnectionManager.push` (`PlansChanged`) | `MetaPanelViewModel` (via `ConversationRoute`) |
 | `connection` (`Topics.Connection`) | `ConnectionEvent.HubConnection(hostId, state, epoch)`, only on change | 64 | `HubConnectionManager.setState` | none yet |
 | `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | none yet |
 

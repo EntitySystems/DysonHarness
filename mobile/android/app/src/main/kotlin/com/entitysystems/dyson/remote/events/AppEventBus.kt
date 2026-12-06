@@ -25,6 +25,12 @@ object Topics {
     /** TurnUpserted and SessionStatus of that session. */
     fun session(sessionId: String) = Topic<HubEvent>("session/$sessionId", 64)
 
+    /** MetaAgentsChanged snapshots of that Meta root (delivered while its session is subscribed). */
+    fun metaAgents(sessionId: String) = Topic<MetaAgentsEvent>("meta/$sessionId/agents", 16)
+
+    /** PlansChanged snapshots of that work directory (delivered while a Meta root of it is subscribed). */
+    fun plans(workDirectoryId: String) = Topic<PlansEvent>("plans/$workDirectoryId", 16)
+
     val Connection = Topic<ConnectionEvent>("connection", 64)
     val App = Topic<AppVisibility>("app", 8)
 }

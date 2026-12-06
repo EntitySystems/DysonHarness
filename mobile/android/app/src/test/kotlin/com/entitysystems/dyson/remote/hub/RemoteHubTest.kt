@@ -91,6 +91,24 @@ class RemoteHubTest {
     }
 
     @Test
+    fun metaPanelCallsSendPositionalArgsAndDecode(): Unit = runBlocking {
+        val server = FakeHubServer().apply {
+            replies["ListMetaAgents"] = { Reply.Result(fixture("hub-meta-agents")) }
+            replies["ListPlans"] = { Reply.Result(fixture("hub-plans")) }
+            replies["GetPlan"] = { Reply.Result(fixture("hub-plan")) }
+        }
+        HubRig(server).use { r ->
+            r.start(); r.connect()
+            assertEquals(2, (r.hub.listMetaAgents("s1") as HubResult.Ok).value.agents.size)
+            assertEquals("""["s1"]""", args(r, "ListMetaAgents"))
+            assertEquals(5, (r.hub.listPlans("wd1") as HubResult.Ok).value.size)
+            assertEquals("""["wd1"]""", args(r, "ListPlans"))
+            assertEquals(14L, (r.hub.getPlan("wd1", 12L) as HubResult.Ok).value.id)
+            assertEquals("""["wd1",12]""", args(r, "GetPlan"))
+        }
+    }
+
+    @Test
     fun hubExceptionIsFailedWithItsMessage(): Unit = runBlocking {
         val server = FakeHubServer().apply { replies["GetConversation"] = { Reply.Error("unknown_turn") } }
         HubRig(server).use { r ->

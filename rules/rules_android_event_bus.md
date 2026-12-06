@@ -9,7 +9,7 @@ The Android app has one event bus, `AppEventBus` (`events/AppEventBus.kt`), owne
 - Notifications. The notifier only subscribes; notification taps publish on `Topics.Notifications`.
 - Any event that one component (ViewModel, service, receiver, notifier, activity) produces and another consumes.
 
-Topics that are not in `Topics` yet (`metaAgents`, `plans`, `Keeper`, `Notifications`) are added by the slice that ships their publisher and subscriber.
+Topics that are not in `Topics` yet (`Keeper`, `Notifications`) are added by the slice that ships their publisher and subscriber.
 
 ## Keep off the bus
 

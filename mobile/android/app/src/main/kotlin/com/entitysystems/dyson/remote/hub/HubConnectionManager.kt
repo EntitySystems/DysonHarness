@@ -2,10 +2,14 @@ package com.entitysystems.dyson.remote.hub
 
 import com.entitysystems.dyson.remote.events.AppEventBus
 import com.entitysystems.dyson.remote.events.ConnectionEvent
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
+import com.entitysystems.dyson.remote.events.PlansEvent
 import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.net.HostEndpoint
 import com.entitysystems.dyson.remote.net.applyPinning
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
@@ -300,6 +304,8 @@ class HubConnectionManager(
         when (e) {
             is HubEvent.TurnUpserted -> bus.publish(Topics.session(e.sessionId), e)
             is HubEvent.SessionStatus -> bus.publish(Topics.session(e.sessionId), e)
+            is HubEvent.MetaAgentsChanged -> bus.publish(Topics.metaAgents(e.sessionId), MetaAgentsEvent.Snapshot(e.sessionId, e.agents))
+            is HubEvent.PlansChanged -> bus.publish(Topics.plans(e.workDirectoryId), PlansEvent.Snapshot(e.workDirectoryId, e.plans))
             HubEvent.Revoked -> Unit
         }
     }
@@ -332,6 +338,26 @@ class HubConnectionManager(
                 val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
                 val dto = decode<SessionStatusDto>(status) ?: return@Action2
                 push(ep.id, HubEvent.SessionStatus(id, dto))
+            },
+            JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "MetaAgentsChanged",
+            Action2<JsonElement, JsonElement> { sid, agents ->
+                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
+                val dto = decode<MetaAgentsDto>(agents) ?: return@Action2
+                push(ep.id, HubEvent.MetaAgentsChanged(id, dto))
+            },
+            JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "PlansChanged",
+            Action2<JsonElement, JsonElement> { wd, plans ->
+                val id = (wd as? JsonPrimitive)?.asString ?: return@Action2
+                val dto = decode<List<PlanDto>>(plans) ?: return@Action2
+                push(ep.id, HubEvent.PlansChanged(id, dto))
             },
             JsonElement::class.java,
             JsonElement::class.java,

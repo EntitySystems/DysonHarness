@@ -118,7 +118,7 @@ class ConversationViewModel(
                     is HubEvent.TurnUpserted -> if (e.sessionId == sessionId) applyTurns(listOf(e.turn))
                     is HubEvent.SessionStatus ->
                         if (e.sessionId == sessionId) _state.update { it.copy(busy = e.status.isBusy, queuedCount = e.status.queuedCount) }
-                    HubEvent.Revoked -> Unit
+                    HubEvent.Revoked, is HubEvent.MetaAgentsChanged, is HubEvent.PlansChanged -> Unit // the Meta panel reads its own topics
                 }
             }
         }

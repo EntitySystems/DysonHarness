@@ -1,5 +1,7 @@
 package com.entitysystems.dyson.remote.hub
 
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 
@@ -8,6 +10,12 @@ sealed interface HubEvent {
     data class TurnUpserted(val sessionId: String, val turn: TurnDto) : HubEvent
     data class SessionStatus(val sessionId: String, val status: SessionStatusDto) : HubEvent
     data object Revoked : HubEvent
+
+    /** C21: full agent tree of a Meta root. */
+    data class MetaAgentsChanged(val sessionId: String, val agents: MetaAgentsDto) : HubEvent
+
+    /** C22: full plan list of a work directory. */
+    data class PlansChanged(val workDirectoryId: String, val plans: List<PlanDto>) : HubEvent
 }
 
 /** Result of a hub call: expected failures are values, never exceptions. */

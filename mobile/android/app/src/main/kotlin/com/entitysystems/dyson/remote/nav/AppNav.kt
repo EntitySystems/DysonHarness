@@ -30,6 +30,11 @@ import com.entitysystems.dyson.remote.AppContainer
 import com.entitysystems.dyson.remote.BuildConfig
 import com.entitysystems.dyson.remote.conversation.ConversationScreen
 import com.entitysystems.dyson.remote.conversation.ConversationViewModel
+import com.entitysystems.dyson.remote.conversation.MetaPanelUi
+import com.entitysystems.dyson.remote.conversation.MetaPanelViewModel
+import com.entitysystems.dyson.remote.conversation.actions
+import com.entitysystems.dyson.remote.conversation.asMetaPanelHub
+import com.entitysystems.dyson.remote.conversation.conversationTitleText
 import com.entitysystems.dyson.remote.conversation.asConversationHub
 import com.entitysystems.dyson.remote.discovery.AboutSheet
 import com.entitysystems.dyson.remote.discovery.BlockedScreen
@@ -46,6 +51,7 @@ import com.entitysystems.dyson.remote.pairing.PairingScreen
 import com.entitysystems.dyson.remote.pairing.PairingUiState
 import com.entitysystems.dyson.remote.pairing.PairingViewModel
 import com.entitysystems.dyson.remote.pairing.defaultDeviceName
+import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.sessions.SessionsScreen
 import com.entitysystems.dyson.remote.sessions.SessionsViewModel
 import com.entitysystems.dyson.remote.storage.PairedHost
@@ -197,11 +203,17 @@ private fun SessionsRoute(container: AppContainer, backStack: NavBackStack<NavKe
 private fun ConversationRoute(container: AppContainer, backStack: NavBackStack<NavKey>, key: Route.Conversation) {
     val conn = rememberHostConn(container, backStack, key.hostId)
     val connected = conn.state is ConnState.Connected
-    val title by produceState("", connected) {
-        if (connected) (container.hub.listSessions(key.workDirId) as? HubResult.Ok)?.value?.firstOrNull { it.id == key.sessionId }?.let { s ->
-            value = s.title?.takeIf { it.isNotBlank() } ?: s.agentMode
+    val epoch by container.hubManager.connectedEpoch.collectAsStateWithLifecycle()
+    val session by produceState<SessionDto?>(null, connected, epoch) {
+        if (connected) (container.hub.listSessions(key.workDirId) as? HubResult.Ok)?.value?.firstOrNull { it.id == key.sessionId }?.let { value = it }
+    }
+    // The Meta title carries the work directory name; only Meta roots pay for the lookup.
+    val dirName by produceState("", connected, epoch, session?.isMetaAgent) {
+        if (connected && session?.isMetaAgent == true) {
+            (container.hub.listWorkDirectories() as? HubResult.Ok)?.value?.firstOrNull { it.id == key.workDirId }?.let { value = it.name }
         }
     }
+    val title = conversationTitleText(session, dirName)
     val vm: ConversationViewModel = viewModel(
         key = "c-${key.sessionId}",
         factory = viewModelFactory {
@@ -218,8 +230,31 @@ private fun ConversationRoute(container: AppContainer, backStack: NavBackStack<N
         },
     )
     val state by vm.state.collectAsStateWithLifecycle()
+    // The panel exists only for Meta roots; the key is stable per session, and the flag turns on once the row is known.
+    val meta = if (session?.isMetaAgent == true) {
+        val metaVm: MetaPanelViewModel = viewModel(
+            key = "meta-${key.sessionId}",
+            factory = viewModelFactory {
+                initializer {
+                    MetaPanelViewModel(
+                        sessionId = key.sessionId,
+                        workDirId = key.workDirId,
+                        hub = container.hub.asMetaPanelHub(),
+                        agentEvents = container.bus.subscribe(Topics.metaAgents(key.sessionId)),
+                        planEvents = container.bus.subscribe(Topics.plans(key.workDirId)),
+                        connState = container.hubManager.state,
+                        connectedEpoch = container.hubManager.connectedEpoch,
+                        appScope = container.appScope,
+                    )
+                }
+            },
+        )
+        val metaState by metaVm.state.collectAsStateWithLifecycle()
+        MetaPanelUi(metaState, metaVm.actions())
+    } else null
     ConversationScreen(
         title = title,
+        meta = meta,
         state = state,
         banner = conn.state.toBanner(conn.hostName),
         connected = connected,

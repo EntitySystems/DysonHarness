@@ -1,6 +1,6 @@
 # Shared screen layout (Android + iOS)
 
-Canonical screen layout spec for both apps. Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
+Canonical screen layout spec for both apps (screens S0–S10). Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
 
 ## Shared screen layout spec (canonical; published as `mobile/LAYOUT.md`)
 
@@ -25,6 +25,7 @@ S4/S5/S6 --revoked | identity changed | api mismatch--> S8.a | S8.b | S8.c (repl
 S8.a --blocked_pair_again--> S3     S8.b --blocked_forget_and_pair--> S3 (after wipe)
 S8.* --blocked_back_hosts--> S1     S1 --overflow hosts_about--> S9 (sheet)
 S4 --workdirs_switch_host--> S1
+S6 --S6.g--> S10 (Meta root only; panel over S6; back closes the panel)
 back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 ```
 
@@ -98,7 +99,11 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - Primary: tap a row to go to S6. Pull to refresh.
 
 **S6 Conversation** (F14, F17, F18, F19)
-- **S6.a Top bar.** Title is the session title. Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0. Back.
+- **S6.a Top bar.** Title:
+  - A Meta Agent root (`isMetaAgent`) shows `conv_meta_title` ("Meta - {1}", {1} = the work directory name, `WorkDirectoryDto.name`). While the name is not known yet it shows `conv_meta_title_short` ("Meta").
+  - Every other session shows its session title (fallback `agentMode`), unchanged.
+  - Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0 (unchanged for every session). Back.
+  - Trailing: S6.g, for a Meta root only.
 - **S6.b** S0.a.
 - **S6.c Busy strip.** A thin indeterminate progress bar while `isBusy`.
 - **S6.d Feed**, oldest at the top, newest at the bottom:
@@ -116,7 +121,8 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - **Primary-action rule.** Send is the screen's primary action, except while an unanswered S7 card (no `question.answer`, not submitting) is visible in the viewport. Then Send renders as a secondary (tonal / bordered) action and stays enabled, and S7.e Submit is the primary. Stop keeps its own style in both cases.
   - `conv_char_count` appears near the 20,000 limit. Errors show inline under the field.
 - Empty: `conv_empty`, with the composer active. Loading: centered progress, composer disabled. Error: S0.b.
-- Exit: back to S5, which unsubscribes.
+- **S6.g Panel expander** (Meta root only; absent for other sessions). A trailing top bar button, content description `meta_panel_open`. It opens the S10 panel, or closes it while open. `stateDescription` is `meta_panel_state_open` or `meta_panel_state_closed`. At least 48 dp / 44 pt.
+- Exit: back to S5, which unsubscribes. While the S10 panel is open as an overlay, back closes the panel first.
 
 **S7 Question card** (F20), inside S6.d. Regions in order:
 - **S7.a** Label `question_label`.
@@ -129,6 +135,35 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - Error: `question_error` inline, controls unlocked again.
   - Answered: `question_answered`, the selected choices and custom text read-only, controls removed.
 
+**S10 Meta panel** (F25), a side panel over S6, for a Meta Agent root. Read-only: nothing here changes an agent or a plan. Contract: C21 (agents) and C22 (plans) in [docs/remote/README.md](../docs/remote/README.md#meta-panel-additive). UI follows [skills/modern-fluid-ui-ux-styling/SKILL.md](../skills/modern-fluid-ui-ux-styling/SKILL.md). Regions in order:
+- **S10.a Header.** `meta_panel_title` ("Meta") and a close button (`meta_panel_close`).
+- **S10.b Tabs.** `meta_panel_tab_agents` and `meta_panel_tab_plans`, in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
+- **S10.c Agents list.** Keyed by agent `id`. Top level is newest first; the order is the server's.
+  - **S10.c1 Agent card.** In order:
+    - A leading mode icon (drone, explore, review, other) with a small status dot: `Active` success, `Blocked` warning, `Failed` error, `Completed` / `Stopped` / `Interrupted` neutral.
+    - A bold one-line title (ellipsized; fallback `agentMode`) and a monospace `#subagentId` chip.
+    - A one-line `activity`. Tapping the card expands it to 3 lines.
+    - A footer with the monospace `modelLabel` and, when the counts exist, the chip `meta_agents_todos` ("{1}/{2} todos").
+    - While `isRunning`: a 16 dp spinner at the end and a 3 dp accent edge on the leading side.
+  - **S10.c2 Nested rows.** One indented level under each card:
+    - Mode icon, title, `#id` and a mode label.
+    - The model label only when it differs from the parent's.
+    - A spinner while running.
+    - Status text: the latest step while running, otherwise the status name.
+    - At most 3 rows, then `meta_agents_show_all` ("Show all ({1})") and `meta_agents_show_less`. Deeper levels are in the payload but are not drawn.
+- **S10.d Plans list.** Keyed by plan `id`. An active section first, then a collapsed section `meta_plans_archived` ("Archived ({1})").
+  - Each row: a status glyph (spinner for Building, check for Completed, warning for Stale, dot for Draft), the title (fallback `meta_plans_untitled`), and a supporting line "#id · status · relative time". Status text: `meta_plan_status_draft`, `meta_plan_status_building`, `meta_plan_status_completed`, `meta_plan_status_stale`.
+  - Tapping a row opens S10.f.
+- **S10.e States** (per tab):
+  - Loading: a centered progress indicator.
+  - Error: S0.b with `common_retry`.
+  - Empty agents: S0.c with `meta_agents_empty_title` and `meta_agents_empty_body`.
+  - Empty plans: S0.c with `meta_plans_empty_title` and `meta_plans_empty_body`.
+  - Offline: the S0.a banner of S6 stays. The panel keeps its last snapshot while disconnected.
+- **S10.f Plan body sheet.** A sheet over the panel that calls `GetPlan` and shows the plan markdown, read-only. Loading: a centered progress indicator. Error: S0.b with `meta_plan_load_error` and `common_retry`.
+- Accessibility: each card and row reads as one item. The status is spoken as text and set as the state description on the dot. Spinners are hidden from screen readers. Tabs expose the selected state. List refreshes are not announced, so pushes do not spam the screen reader. Targets are at least 48 dp / 44 pt.
+- Layout: on compact widths the panel is a modal side panel from the end edge (scrim, back closes). On wide widths (840 dp and up) it is a permanent pane on the end side, toggled by S6.g. Reduced motion skips the slide animation.
+
 **S8 Host blocked** (full screen; layout: icon, title, body, primary, secondary). S8 is only for revoked, identity changed and version mismatch. An unreachable host, a `429` or a `500` never opens S8; they stay on the current screen with S0.a or S0.b.
 - **S8.a Access revoked** (F13). Opened by a `401` (`revoked` or `invalid_token`) or a `Revoked()` event. `blocked_revoked_title` and `blocked_revoked_body`. Primary `blocked_pair_again`, secondary `blocked_back_hosts`.
 - **S8.b Server identity changed** (F6). `blocked_identity_title` and `blocked_identity_body` ("The desktop's certificate changed. If you regenerated it, pair again."). Primary `blocked_forget_and_pair` (confirm first), secondary `blocked_back_hosts`.
@@ -139,7 +174,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 
 **S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. There is **no Settings screen in v1**: the theme is fixed, and the device name is asked at pairing.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S2 F3, F5 · S3 F7–F10 · S4 F15 · S5 F16, F18 · S6 F14, F17–F19 · S7 F20 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S2 F3, F5 · S3 F7–F10 · S4 F15 · S5 F16, F18 · S6 F14, F17–F19, F24, F25 · S7 F20 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -156,6 +191,10 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Pull to refresh | `PullToRefreshBox` | `.refreshable` |
 | Status dot, queued pill, chips | `Box` dot + `Badge` / `AssistChip` | `Circle` + capsule `Text` / `.badge` |
 | Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
+| Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |
+| Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
+| Agent card (S10.c1) | `Card` + `CircularProgressIndicator` | `GroupBox`-style row + `ProgressView` |
+| Plan body (S10.f) | `ModalBottomSheet` | `.sheet` |
 | Text fields | `OutlinedTextField` | `TextField` inside a `Form` |
 | Primary / secondary buttons | `Button` (filled) / `TextButton` or `OutlinedButton` | `.borderedProminent` + `.controlSize(.large)` / `.bordered` or plain |
 | Progress | `CircularProgressIndicator` / `LinearProgressIndicator` | `ProgressView()` / linear `ProgressView` |

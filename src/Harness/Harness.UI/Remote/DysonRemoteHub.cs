@@ -8,7 +8,8 @@ namespace Harness.UI.Remote;
 /// <c>/hubs/remote</c> (contract v1). Hubs are transient: all per-connection state lives in the singleton
 /// <see cref="DysonRemoteHubConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
 /// message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
-/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>.
+/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
+/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c> and <c>PlansChanged(workDirectoryId, PlanDto[])</c>.
 /// </summary>
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
@@ -48,6 +49,15 @@ public sealed class DysonRemoteHub(
         Guid? sinceTurnId,
         int limit = DysonRemoteSessionFacade.DefaultConversationLimit) =>
         Unwrap(await facade.GetConversationAsync(sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted));
+
+    public async Task<MetaAgentsDto> ListMetaAgents(Guid sessionId) =>
+        Unwrap(await facade.ListMetaAgentsAsync(sessionId, Context.ConnectionAborted));
+
+    public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
+        Unwrap(await facade.ListPlansAsync(workDirectoryId, Context.ConnectionAborted));
+
+    public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
+        Unwrap(await facade.GetPlanAsync(workDirectoryId, planId, Context.ConnectionAborted));
 
     public async Task Subscribe(Guid sessionId) =>
         Unwrap(await connections.SubscribeAsync(Context.ConnectionId, sessionId, facade, Context.ConnectionAborted));
@@ -175,16 +185,24 @@ public sealed class DysonRemoteHubConnections : IDisposable
         if (leased.IsError)
             return VoidResult<string>.AsError(leased.Error);
 
+        // Meta roots also get the agents/plans panel feed (no-op lease otherwise); one combined lease per session.
+        var panel = await facade.SubscribeMetaPanelAsync(
+            sessionId,
+            (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
+            (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
+            cancellationToken).ConfigureAwait(false);
+        // A panel failure only means no panel feed: the conversation subscription still stands.
+        var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;
         lock (_gate)
         {
             closed = !_entries.ContainsKey(connectionId);
-            if (!closed && entry.Subscriptions.TryAdd(sessionId, leased.Value))
+            if (!closed && entry.Subscriptions.TryAdd(sessionId, combined))
                 return VoidResult<string>.Success;
         }
 
         // Connection went away while subscribing, or a duplicate won the race: release the extra lease.
-        leased.Value.Dispose();
+        combined.Dispose();
         return closed ? VoidResult<string>.AsError(ClosedError) : VoidResult<string>.Success;
     }
 
@@ -271,6 +289,30 @@ public sealed class DysonRemoteHubConnections : IDisposable
     {
         foreach (var lease in leases)
             lease.Dispose();
+    }
+
+    private sealed class CombinedLease(IDisposable session, IDisposable panel) : IDisposable
+    {
+        public void Dispose()
+        {
+            try
+            {
+                session.Dispose();
+            }
+            finally
+            {
+                panel.Dispose();
+            }
+        }
+    }
+
+    private sealed class NoPanelLease : IDisposable
+    {
+        public static readonly NoPanelLease Instance = new();
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class Entry(string connectionId, Guid deviceId, HubCallerContext context)
