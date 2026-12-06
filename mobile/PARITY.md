@@ -1,6 +1,6 @@
 # Mobile parity matrix
 
-One shared matrix for the Android (`mobile/android`) and iOS (`mobile/ios`) apps. The ids are canonical (from the Android plan, 398); the iOS plan maps its features onto them and does not invent its own. Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Contract refs point at the Android plan's digest tags of the wire contract in [docs/remote/README.md](../docs/remote/README.md). Screens ids (S0–S9) are defined in [LAYOUT.md](LAYOUT.md); the map is the S-id → F-id paragraph there.
+One shared matrix for the Android (`mobile/android`) and iOS (`mobile/ios`) apps. The ids are canonical (from the Android plan, 398); the iOS plan maps its features onto them and does not invent its own. Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Contract refs point at the Android plan's digest tags of the wire contract in [docs/remote/README.md](../docs/remote/README.md). Screens ids (S0–S10) are defined in [LAYOUT.md](LAYOUT.md); the map is the S-id → F-id paragraph there.
 
 Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason`. Empty means not started. Each app's slices fill in only their own column. A new feature gets a new F-id row in the same change on both apps.
 
@@ -29,3 +29,5 @@ Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason
 | F21 | Dark theme, accent #e25b5b, tokens from desktop `app.css` | — | all | done |  |  |
 | F22 | Accessibility: screen-reader labels, polite live updates, dynamic type, 48 dp / 44 pt targets, reduced motion | — | all | done |  | Android: font-scale 200% not yet covered by a UI test |
 | F23 | Shared contract fixtures (`mobile/contract-fixtures/v1/*.json`) parsed in unit tests, plus pinning and pairing state-machine tests | all | — | done |  |  |
+| F24 | Meta session title: a Meta Agent root shows "Meta - {workspace name}" (fallback "Meta"); other sessions keep their title | existing `isMetaAgent` + `WorkDirectoryDto.name` (C11) | [S6](LAYOUT.md) | planned | not started — plan 397 on hold; spec binds the future app | Client-side only: no contract change |
+| F25 | Meta side panel: Agents tree and Plans, live, read-only plan body | C21, C22 | [S6](LAYOUT.md), [S10](LAYOUT.md) | planned | not started — plan 397 on hold; spec binds the future app | Additive hub methods and events; `api` stays 1. Plan 444 |

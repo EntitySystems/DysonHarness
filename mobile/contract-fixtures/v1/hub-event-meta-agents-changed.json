@@ -1,0 +1,29 @@
+[
+  "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  {
+    "agents": [
+      {
+        "id": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+        "subagentId": 3,
+        "agentMode": "Drone",
+        "title": "Add the Meta panel hub methods",
+        "status": "Active",
+        "isRunning": true,
+        "modelLabel": "Sonnet 5.5 · Anthropic / claude-sonnet-5-5",
+        "activity": "Running the hub tests",
+        "todoDone": 3,
+        "todoTotal": 5,
+        "children": []
+      },
+      {
+        "id": "a7b8c9d0-e1f2-4a3b-8c4d-5e6f708192a3",
+        "subagentId": 1,
+        "agentMode": "Drone",
+        "title": "Typed roster for child sessions",
+        "status": "Completed",
+        "isRunning": false,
+        "children": []
+      }
+    ]
+  }
+]

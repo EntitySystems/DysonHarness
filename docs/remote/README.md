@@ -111,6 +111,8 @@ Server to client:
   2. calls `GetConversation(sessionId, sinceTurnId: X)`, where X is the id of the oldest turn it holds with no `completedUtc` (an in-flight turn may have changed), otherwise its newest turn id;
   3. applies the results and any `TurnUpserted` by id-replace.
 - `SessionStatus(sessionId, { status, isBusy, queuedCount })`.
+- `MetaAgentsChanged(sessionId, { agents })` (C21): the full agent tree of a Meta root. Sent only to a client subscribed to that Meta root. See [Meta panel](#meta-panel-additive).
+- `PlansChanged(workDirectoryId, [PlanDto])` (C22): the full plan list of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
@@ -118,6 +120,56 @@ Server to client:
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
 - v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+
+### Meta panel (additive)
+
+The Meta panel shows a Meta root's agents and its work directory's plans. It is **additive**: `api` stays 1, old clients ignore the new events, and the panel is read-only. Every argument is positional. Null fields are omitted.
+
+**Agents (C21)**
+- `ListMetaAgents(sessionId)` returns `{ agents: [AgentNodeDto] }`. It fails with a `HubException` `not_meta_session` when `sessionId` is not a Meta root.
+- `AgentNodeDto` is `{ id, subagentId, agentMode, title?, status, isRunning, modelLabel?, activity?, todoDone?, todoTotal?, children[] }`:
+  - `id`: the persistence GUID (lowercase).
+  - `subagentId`: an integer. Clients show it as `#id`.
+  - `agentMode`: a string. Clients map it to an icon: drone, explore, review (a name ending in `Review`) or other.
+  - `status`: the `DysonSessionStatus` name (`Active`, `Completed`, `Stopped`, `Failed`, `Interrupted`, `Blocked`). Clients render an unknown value as raw text.
+  - `isRunning`: true when `status` is `Active`.
+  - `modelLabel?`: `Alias · Provider / slug`. Live agents only.
+  - `activity?`: one line. While running, it is the latest step title. Otherwise it is a preview (200 chars) of the last report. Live agents only.
+  - `todoDone?`, `todoTotal?`: live agents only, and only when `todoTotal` is above 0.
+  - `children`: the same shape, always present (may be empty).
+- Order:
+  - The top level is newest first (`subagentId` descending), like the desktop rail.
+  - `children` are in ascending `subagentId` order.
+  - The tree goes down to depth 8. Voice sidecars and deleted rows are excluded.
+- Agents that are not loaded (finished in an earlier app run) have no `modelLabel`, `activity` or todo fields.
+
+**Plans (C22)**
+- `ListPlans(workDirectoryId)` returns `[PlanDto]`.
+  - Archived plans are included. They have `archivedUtc`.
+  - Order: `updatedUtc` descending, then `id` descending.
+  - An unknown work directory returns `[]`.
+- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is no write call: mobile never edits a plan.
+- `PlanDto` is `{ id, title, status, updatedUtc, archivedUtc?, buildAgentId? }`:
+  - `id`: a JSON number (a 64-bit integer).
+  - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
+  - `buildAgentId?`: the GUID of the agent building the plan, while one is.
+
+**Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
+- `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
+- `PlansChanged(workDirectoryId, [PlanDto])` (C22) is sent when a plan is created, edited, changes status, starts a build, is archived or restored, or is deleted.
+- Both are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
+
+**Subscription (no new method)**
+- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` for the root's work directory.
+- It uses the same lease and counts once toward the 10-subscription cap. `Unsubscribe(sessionId)` stops both.
+- A non-Meta session gets nothing new.
+
+**Reconnect resync** (extends checklist item 8):
+1. `Subscribe(sessionId)` first.
+2. Then `ListMetaAgents(sessionId)` and `ListPlans(workDirectoryId)`.
+3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
+
+**Auth.** Unchanged: the same bearer and `[Authorize]`, no new claims. A paired device already sees every work directory and session, so this adds no new trust boundary.
 
 ### Client checklist (both apps)
 
@@ -128,13 +180,13 @@ Server to client:
 5. **Cancel when leaving.** If the user leaves the pairing screen while `pending`, send `DELETE /api/remote/auth/requests/{ticketId}`.
 6. **Poll pacing.** Poll at `pollAfterMs` / `retryAfterMs` (2 s) and honor `Retry-After` on `429`.
 7. **401 handling.** A `401` with `revoked` (HTTP, negotiate or upgrade) or a `Revoked()` event means: wipe the token and show re-pair. `invalid_token` means the same unless the pin also changed, which shows "server identity changed".
-8. **Reconnect.** Follow the catch-up order: `Subscribe`, then `GetConversation(sinceTurnId)`, then id-replace.
+8. **Reconnect.** Follow the catch-up order: `Subscribe`, then `GetConversation(sinceTurnId)`, then id-replace. For a Meta root, also resync the Meta panel (C21, C22): after `Subscribe`, call `ListMetaAgents` and `ListPlans`, then replace both lists wholesale.
 
 **Follow-ups (not v1):**
 - Blocking `AskQuestion` / `PromptUserDialog` answers.
 - `RequestSecureData`.
 - Tool-call detail.
-- Subagent tree, todos, plans and scratch.
+- Todo lists and scratch.
 - Image or file attachments.
 - Model and mode switching.
 - Creating sessions and work directories.
@@ -146,9 +198,9 @@ Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../..
 
 | Where | What |
 | ----- | ---- |
-| `Harness.Engine/Remote/` | Pure domain logic: `DysonRemoteAccessService`, `DysonRemoteToken`, `DysonRemoteCertificate`, `DysonRemoteTxtRecord`, `DysonRemoteSessionFacade`, `DysonRemoteDtos`. Namespace `DysonHarness`. API list: [api-surface.md](../engine/api-surface.md#remote-access) |
+| `Harness.Engine/Remote/` | Pure domain logic: `DysonRemoteAccessService`, `DysonRemoteToken`, `DysonRemoteCertificate`, `DysonRemoteTxtRecord`, `DysonRemoteSessionFacade`, `DysonRemoteDtos`. Namespace `DysonHarness`. The facade also feeds the Meta panel (`SubscribeMetaPanelAsync`). API list: [api-surface.md](../engine/api-surface.md#remote-access) |
 | `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`. See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
-| `Harness.UI/Remote/` | Hosting and hooks only: `DysonRemoteAccessHost`, `DysonControllerNamespaceFilter`, `DysonDeviceAuthHandler`, `DysonRemoteHub`, `Controllers/` (remote controllers), `Controllers/UiHost/` (loopback file preview), `Mdns/` (native advertiser), `Components/` (settings page + pairing modal) |
+| `Harness.UI/Remote/` | Hosting and hooks only: `DysonRemoteAccessHost`, `DysonControllerNamespaceFilter`, `DysonDeviceAuthHandler`, `DysonRemoteHub` (a Meta root's `Subscribe` also hooks the Meta panel feed), `Controllers/` (remote controllers), `Controllers/UiHost/` (loopback file preview), `Mdns/` (native advertiser), `Components/` (settings page + pairing modal) |
 
 Runtime shape:
 
@@ -161,6 +213,7 @@ Runtime shape:
 - **Auth.** One `AuthenticationHandler<AuthenticationSchemeOptions>` (`DysonDeviceAuthHandler`) reads `Authorization: Bearer` first, with an `access_token` query fallback only under `/hubs/remote`. It calls `DysonRemoteAccessService.ValidateTokenAsync` (distinct error for revoked vs invalid). `HandleChallengeAsync` writes the `401` problem+json (`invalid_token` / `revoked`). Controllers and the hub use `[Authorize]`, except info and the auth request endpoints. The claims are `deviceId` and `name`.
 - **Prompt without a circuit.** The facade queues prompts through `DysonSessionRuntime.EnqueueAndDrainAsync`, which reuses the runtime's existing drain path: with an open circuit the prompt routes through `MetaPromptDrainHook` to the host's drain (full follow-up logic); with no circuit it goes through the runtime voice drain, which skips host follow-ups (build-plan and expand-thought continuations) until a circuit reattaches. Accepted for v1. A Work-mode worktree root with no worktree yet is rejected with "Open this session on the desktop first."
 - **Answering a question card.** `DysonUserQuestionAnswerFlow` (Engine) holds the functional core lifted from `DysonUiHost.SubmitMetaUserQuestionAnswerAsync`; both the UI host and the facade call it.
+- **Meta panel feed.** `DysonRemoteSessionFacade.SubscribeMetaPanelAsync` gives a ref-counted feed per Meta root. It takes a wildcard subscription on the message bus for the subagent and todo events (grandchild events never reach the root's scope), and a work-directory subscription for plan changes. An id filter drops events from other sessions. Each change re-projects the tree and plan list off the publisher thread, throttled to one push per 500 ms. Non-Meta sessions get a no-op lease.
 - **Revocation.** `RevokeAsync(deviceId)` publishes `DysonRemoteAccessChangedEvent`. `DysonRemoteHub` tracks connections per device in a static map (`ponytail:` single process); on revoke it sends `Revoked()` and aborts. Every HTTP request and hub connect re-validates. `LastSeenUtc` is written at most once a minute per device.
 - **Start/stop.** `DysonRemoteAccessHost.StartAsync` reads `remote_access_enabled` and, when true, starts in `Task.Run`. `ApplyAsync()` (called by the settings page after a save) stops the running app and advertiser, then starts with the current settings. A port in use is a Result error shown on the page; there is no silent fallback port, because mobile clients remember it. Stop runs on `ApplicationStopping`.
 - **Cloud mode.** `DysonRemoteAccessHost` is registered only when `hostingMode == DysonHostingMode.Local`. The settings NavLink and page are hidden or redirect in Cloud. Subject is always `DysonSubjects.Local`.

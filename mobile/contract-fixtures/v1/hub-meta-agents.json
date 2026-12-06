@@ -1,0 +1,59 @@
+{
+  "agents": [
+    {
+      "id": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+      "subagentId": 3,
+      "agentMode": "Drone",
+      "title": "Add the Meta panel hub methods",
+      "status": "Active",
+      "isRunning": true,
+      "modelLabel": "Sonnet 5.5 · Anthropic / claude-sonnet-5-5",
+      "activity": "Editing DysonRemoteHub.cs",
+      "todoDone": 2,
+      "todoTotal": 5,
+      "children": [
+        {
+          "id": "e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7081",
+          "subagentId": 4,
+          "agentMode": "Explore",
+          "title": "Find the plan writers",
+          "status": "Completed",
+          "isRunning": false,
+          "activity": "Found 4 callers; two skip PublishPlansChanged.",
+          "children": []
+        },
+        {
+          "id": "f6a7b8c9-d0e1-4f2a-9b3c-4d5e6f708192",
+          "subagentId": 5,
+          "agentMode": "Drone",
+          "status": "Active",
+          "isRunning": true,
+          "modelLabel": "Sonnet 5.5 · Anthropic / claude-sonnet-5-5",
+          "activity": "Running the facade tests",
+          "todoDone": 0,
+          "todoTotal": 2,
+          "children": []
+        }
+      ]
+    },
+    {
+      "id": "a7b8c9d0-e1f2-4a3b-8c4d-5e6f708192a3",
+      "subagentId": 1,
+      "agentMode": "Drone",
+      "title": "Typed roster for child sessions",
+      "status": "Completed",
+      "isRunning": false,
+      "children": [
+        {
+          "id": "b8c9d0e1-f2a3-4b4c-9d5e-6f708192a3b4",
+          "subagentId": 2,
+          "agentMode": "Dyson Bug Review",
+          "title": "Review the roster diff",
+          "status": "Failed",
+          "isRunning": false,
+          "children": []
+        }
+      ]
+    }
+  ]
+}
