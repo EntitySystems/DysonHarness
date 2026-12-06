@@ -11,7 +11,7 @@ description: >-
   Blazor/CSS/web), or when asked for modern, fluid, polished or accessible UI.
 ---
 
-# Modern and fluid UI/UX styling skill.
+# Modern and fluid UI/UX styling skill
 
 Use this when building or reviewing UI. It is a workflow plus checklist, not a design system: **reuse the project's existing tokens and components first** (in this repo, see [docs/ui/README.md](../../docs/ui/README.md) and [rules/rules_ui_css.md](../../rules/rules_ui_css.md); new CSS goes in `<Component>.razor.css`, tokens/keyframes stay in `app.css`).
 
