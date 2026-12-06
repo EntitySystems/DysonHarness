@@ -168,6 +168,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 1. `Subscribe(sessionId)` first.
 2. Then `ListMetaAgents(sessionId)` and `ListPlans(workDirectoryId)`.
 3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
+   Invocation results are not ordered with server pushes, so a list result can arrive after a newer push. A client must therefore drop a list result when a push snapshot for the same list arrived while the list call was in flight.
 
 **Auth.** Unchanged: the same bearer and `[Authorize]`, no new claims. A paired device already sees every work directory and session, so this adds no new trust boundary.
 

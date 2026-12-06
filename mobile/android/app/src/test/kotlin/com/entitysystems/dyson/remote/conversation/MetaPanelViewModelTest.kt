@@ -8,6 +8,7 @@ import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,7 +35,10 @@ private class FakeMetaHub : MetaPanelHub {
     var plans: HubResult<List<PlanDto>> = HubResult.Ok(listOf(plan(1), plan(2)))
     var detail: HubResult<PlanDetailDto> = HubResult.Ok(PlanDetailDto(1, "p1", "Draft", "2026-12-06T08:15:00Z", markdown = "# body"))
 
-    override suspend fun listMetaAgents(sessionId: String): HubResult<MetaAgentsDto> { calls += "agents($sessionId)"; return agents }
+    /** When set, listMetaAgents suspends until completed: lets a test land a push mid-call. */
+    var agentsGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun listMetaAgents(sessionId: String): HubResult<MetaAgentsDto> { calls += "agents($sessionId)"; agentsGate?.await(); return agents }
     override suspend fun listPlans(workDirectoryId: String): HubResult<List<PlanDto>> { calls += "plans($workDirectoryId)"; return plans }
     override suspend fun getPlan(workDirectoryId: String, planId: Long): HubResult<PlanDetailDto> { calls += "plan($planId)"; return detail }
     override suspend fun subscribe(sessionId: String, owner: Any): HubResult<Unit> { calls += "subscribe"; return HubResult.Ok(Unit) }
@@ -155,6 +159,31 @@ class MetaPanelViewModelTest {
         v.onToggleActivity("a1"); assertEquals(setOf("a1"), v.state.value.expandedCards)
         v.onToggleActivity("a1"); assertTrue(v.state.value.expandedCards.isEmpty())
         v.onToggleNested("a1"); assertEquals(setOf("a1"), v.state.value.expandedNested)
+    }
+
+    @Test
+    fun aListResultThatLandsAfterANewerPushDoesNotOverwriteIt() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        hub.agentsGate = gate
+        val v = vm() // the agents list call is now suspended
+        agentEvents.tryEmit(MetaAgentsEvent.Snapshot("s1", MetaAgentsDto(listOf(node("pushed")))))
+        runCurrent()
+        gate.complete(Unit) // the older list result (a1) arrives after the push
+        runCurrent()
+        assertEquals(listOf("pushed"), v.agentIds())
+    }
+
+    @Test
+    fun closingThePanelAlsoDropsThePlanSheet() = runTest {
+        val v = vm()
+        v.onTogglePanel()
+        v.onOpenPlan(plan(1))
+        assertTrue(v.state.value.planSheet != null)
+        v.onClosePanel()
+        assertTrue(!v.state.value.panelOpen)
+        assertNull(v.state.value.planSheet)
+        runCurrent() // the cancelled body load must not bring the sheet back
+        assertNull(v.state.value.planSheet)
     }
 
     @Test

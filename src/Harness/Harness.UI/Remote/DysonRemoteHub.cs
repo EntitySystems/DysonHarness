@@ -191,13 +191,8 @@ public sealed class DysonRemoteHubConnections : IDisposable
             (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
             (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
             cancellationToken).ConfigureAwait(false);
-        if (panel.IsError)
-        {
-            leased.Value.Dispose();
-            return VoidResult<string>.AsError(panel.Error);
-        }
-
-        var combined = new CombinedLease(leased.Value, panel.Value);
+        // A panel failure only means no panel feed: the conversation subscription still stands.
+        var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;
         lock (_gate)
         {
@@ -300,8 +295,23 @@ public sealed class DysonRemoteHubConnections : IDisposable
     {
         public void Dispose()
         {
-            session.Dispose();
-            panel.Dispose();
+            try
+            {
+                session.Dispose();
+            }
+            finally
+            {
+                panel.Dispose();
+            }
+        }
+    }
+
+    private sealed class NoPanelLease : IDisposable
+    {
+        public static readonly NoPanelLease Instance = new();
+
+        public void Dispose()
+        {
         }
     }
 

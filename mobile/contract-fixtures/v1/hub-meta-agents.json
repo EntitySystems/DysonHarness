@@ -3,7 +3,7 @@
     {
       "id": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
       "subagentId": 3,
-      "agentMode": "Drone",
+      "agentMode": "Meta Agent Drone",
       "title": "Add the Meta panel hub methods",
       "status": "Active",
       "isRunning": true,

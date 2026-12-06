@@ -369,13 +369,13 @@ public sealed class DysonRemoteSessionFacade
             workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
         }
 
-        var tree = await ProjectAgentsAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false);
         var subscriber = new MetaSubscriber(onAgents, onPlans);
+        MetaPanelFeed? created = null;
         lock (_feedGate)
         {
             if (!_metaFeeds.TryGetValue(sessionId, out var feed))
             {
-                feed = new MetaPanelFeed(this, loaded.Value.Session, workDirectoryId, CollectIds(tree, sessionId));
+                feed = new MetaPanelFeed(this, loaded.Value.Session, workDirectoryId);
                 var started = feed.Start(_bus);
                 if (started.IsError)
                 {
@@ -384,11 +384,17 @@ public sealed class DysonRemoteSessionFacade
                 }
 
                 _metaFeeds[sessionId] = feed;
+                created = feed;
             }
 
             feed.Add(subscriber);
-            return Result<IDisposable, string>.AsValue(new MetaLease(this, sessionId, subscriber));
         }
+
+        // After Start, so an agent spawned meanwhile is either in this projection or reported by its event (see MetaPanelFeed).
+        if (created is not null)
+            await created.InitialRefreshAsync().ConfigureAwait(false);
+
+        return Result<IDisposable, string>.AsValue(new MetaLease(this, sessionId, subscriber));
     }
 
     // ---- Pure helpers ----------------------------------------------------------------------
@@ -791,23 +797,29 @@ public sealed class DysonRemoteSessionFacade
         private readonly List<IDisposable> _subscriptions = [];
         // Serializes projection + push so a slow older snapshot cannot overtake a newer one.
         private readonly SemaphoreSlim _projecting = new(1, 1);
+        // Same for plans lists.
+        private readonly SemaphoreSlim _plansProjecting = new(1, 1);
         private readonly Throttle _agentsThrottle;
         private readonly Throttle _plansThrottle;
-        // Root + every node of the last projection: O(1) filter for the wildcard handlers.
+        // Root + every node of the last projection: O(1) filter for the wildcard handlers. Starts as just the root; the
+        // initial projection (run after Start) fills it in.
         private volatile HashSet<Guid> _treeIds;
+        // True while a projection runs (initially: until the first one finishes). An event the old ids reject in that
+        // window may belong to a node the projection missed, so it is remembered and re-notified after the ids swap.
+        private volatile bool _projectionRunning = true;
+        private volatile bool _missedWhileProjecting;
         private volatile bool _closed;
 
         public MetaPanelFeed(
             DysonRemoteSessionFacade owner,
             DysonAgentSession root,
-            Guid workDirectoryId,
-            HashSet<Guid> treeIds)
+            Guid workDirectoryId)
         {
             _owner = owner;
             _root = root;
             _rootId = root.PersistenceId;
             _workDirectoryId = workDirectoryId;
-            _treeIds = treeIds;
+            _treeIds = [_rootId];
             _agentsThrottle = new Throttle(() => _ = Task.Run(PushAgentsAsync), MetaPanelPushIntervalMs);
             _plansThrottle = new Throttle(() => _ = Task.Run(PushPlansAsync), MetaPanelPushIntervalMs);
         }
@@ -873,15 +885,27 @@ public sealed class DysonRemoteSessionFacade
         // The root's own events (its streaming activity, todos) are not panel content; its children's are.
         private void OnAgentEvent(Guid persistenceId, Guid? parentPersistenceId)
         {
+            var running = _projectionRunning; // read first: if false, the ids below are already the post-projection ones
             var ids = _treeIds;
             if ((persistenceId != _rootId && ids.Contains(persistenceId))
                 || (parentPersistenceId is { } parent && ids.Contains(parent)))
             {
                 _agentsThrottle.Notify();
             }
+            else if (running)
+            {
+                _missedWhileProjecting = true;
+                if (!_projectionRunning) // the projection ended between the check and the flag: nobody will read it
+                    _agentsThrottle.Notify();
+            }
         }
 
-        private async Task PushAgentsAsync()
+        /// <summary>Fills the id filter from the current tree without pushing (subscribers list the tree themselves).</summary>
+        public Task InitialRefreshAsync() => RefreshAsync(push: false);
+
+        private Task PushAgentsAsync() => RefreshAsync(push: true);
+
+        private async Task RefreshAsync(bool push)
         {
             try
             {
@@ -891,8 +915,27 @@ public sealed class DysonRemoteSessionFacade
                     if (_closed)
                         return;
 
-                    var dto = await ProjectAgentsAsync(_root, CancellationToken.None).ConfigureAwait(false);
-                    _treeIds = CollectIds(dto, _rootId);
+                    _projectionRunning = true;
+                    MetaAgentsDto dto;
+                    try
+                    {
+                        dto = await ProjectAgentsAsync(_root, CancellationToken.None).ConfigureAwait(false);
+                        _treeIds = CollectIds(dto, _rootId);
+                    }
+                    finally
+                    {
+                        _projectionRunning = false;
+                    }
+
+                    if (_missedWhileProjecting)
+                    {
+                        _missedWhileProjecting = false;
+                        _agentsThrottle.Notify();
+                    }
+
+                    if (!push)
+                        return;
+
                     foreach (var subscriber in Snapshot())
                     {
                         try
@@ -920,23 +963,32 @@ public sealed class DysonRemoteSessionFacade
         {
             try
             {
-                if (_closed)
-                    return;
-
-                var plans = await _owner.ListPlansAsync(_workDirectoryId, CancellationToken.None).ConfigureAwait(false);
-                if (plans.IsError)
-                    return;
-
-                foreach (var subscriber in Snapshot())
+                // Serialized like agents: an older list must not overtake a newer one.
+                await _plansProjecting.WaitAsync().ConfigureAwait(false);
+                try
                 {
-                    try
+                    if (_closed)
+                        return;
+
+                    var plans = await _owner.ListPlansAsync(_workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                    if (plans.IsError)
+                        return;
+
+                    foreach (var subscriber in Snapshot())
                     {
-                        subscriber.OnPlans(_workDirectoryId, plans.Value);
+                        try
+                        {
+                            subscriber.OnPlans(_workDirectoryId, plans.Value);
+                        }
+                        catch (Exception)
+                        {
+                            // See RefreshAsync.
+                        }
                     }
-                    catch (Exception)
-                    {
-                        // See PushAgentsAsync.
-                    }
+                }
+                finally
+                {
+                    _plansProjecting.Release();
                 }
             }
             catch (Exception)

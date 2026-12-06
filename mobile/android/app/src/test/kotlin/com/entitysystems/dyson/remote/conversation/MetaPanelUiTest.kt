@@ -59,6 +59,7 @@ class MetaPanelHelpersTest {
     @Test
     fun agentKindFollowsTheDesktopModeNames() {
         assertEquals(AgentKind.Drone, agentKind("Drone"))
+        assertEquals(AgentKind.Drone, agentKind("Meta Agent Drone"))
         assertEquals(AgentKind.Explore, agentKind("Explore"))
         assertEquals(AgentKind.Review, agentKind("Dyson Bug Review"))
         assertEquals(AgentKind.Review, agentKind("Security Review"))

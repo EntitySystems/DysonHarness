@@ -78,7 +78,7 @@ public class DysonRemoteMetaPanelTests
             return session;
         }
 
-        private async Task<Guid> CreateRowAsync(int runtimeId, Guid? parent, string mode, string title)
+        public async Task<Guid> CreateRowAsync(int runtimeId, Guid? parent, string mode, string title)
         {
             var created = await Sessions.CreateSessionAsync(new DysonSessionCreateRequest
             {
@@ -271,6 +271,29 @@ public class DysonRemoteMetaPanelTests
         var drone = rec.LastAgents.Agents.Single(a => a.Id == f.Drone1);
         Assert.Equal("Completed", drone.Children.Single(c => c.Id == f.LiveGrandchild).Status);
         Assert.Equal(0, rec.PlanPushes);
+    }
+
+    [Fact]
+    public async Task Feed_follows_an_agent_spawned_after_subscribing()
+    {
+        await using var f = await Fixture.StartAsync();
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeMetaPanelAsync(f.RootId, rec.OnAgents, rec.OnPlans)).Value;
+
+        var spawnedId = await f.CreateRowAsync(3, f.RootId, DysonAgentModes.MetaAgentDrone, "drone three");
+        var spawned = new StubSession(DysonAgentModes.MetaAgentDrone, f.Sessions, spawnedId);
+        f.Root.RegisterForTest(spawned);
+        f.Bus.Publish(
+            DysonBusScopes.Session(f.RootId),
+            new DysonSubagentSpawnedEvent(f.RootId, spawnedId, 3, "drone three", DysonAgentModes.MetaAgentDrone));
+        await Recorder.WaitUntilAsync(() => rec.AgentPushes >= 1);
+        Assert.Contains(rec.LastAgents.Agents, a => a.Id == spawnedId);
+
+        // The id filter now knows the new node: its own status change is a push too.
+        var before = rec.AgentPushes;
+        Assert.True(spawned.TryMarkTerminal(DysonSessionStatus.Completed, "done"));
+        await Recorder.WaitUntilAsync(() => rec.AgentPushes > before);
+        Assert.Equal("Completed", rec.LastAgents.Agents.Single(a => a.Id == spawnedId).Status);
     }
 
     [Fact]

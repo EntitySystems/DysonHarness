@@ -103,11 +103,11 @@ private const val NESTED_CAP = 3
 
 enum class AgentKind { Drone, Explore, Review, Other }
 
-/** Desktop agent modes: Drone, Explore, "Dyson Bug Review" and the other *Review agents; anything else is Other. */
+/** Desktop agent modes: Drone, "Meta Agent Drone", Explore, "Dyson Bug Review" and the other *Review agents; anything else is Other. */
 internal fun agentKind(agentMode: String): AgentKind = when {
     agentMode.contains("review", ignoreCase = true) -> AgentKind.Review
     agentMode.startsWith("explore", ignoreCase = true) -> AgentKind.Explore
-    agentMode.startsWith("drone", ignoreCase = true) -> AgentKind.Drone
+    agentMode.contains("drone", ignoreCase = true) -> AgentKind.Drone
     else -> AgentKind.Other
 }
 
@@ -135,7 +135,7 @@ private fun rememberReduceMotion(): Boolean {
 /**
  * Hosts [content] (the S6 scaffold) with the S10 panel. Under 840 dp wide: a modal drawer from the end edge; from 840 dp: a permanent
  * 360 dp pane after a divider. Both follow [MetaPanelUiState.panelOpen], which S6.g toggles.
- * ponytail: switching between the two modes (resize, fold) recomposes [content], so the feed scroll position resets; fine for a rare event.
+ * [content] is movable (see ConversationScreen), so switching between the two modes keeps its state.
  */
 @Composable
 fun MetaPanelHost(meta: MetaPanelUi, content: @Composable () -> Unit) {
@@ -341,11 +341,14 @@ private fun MonoChip(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpanded: Boolean, actions: MetaPanelActions) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        val hasActivity = !agent.activity.isNullOrBlank()
+        val expandedState = stringResource(if (activityExpanded) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
         Surface(
             onClick = { actions.onToggleActivity(agent.id) },
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().testTag("S10.c1"),
+            modifier = Modifier.fillMaxWidth().testTag("S10.c1")
+                .semantics { if (hasActivity) stateDescription = expandedState },
         ) {
             Row(Modifier.height(IntrinsicSize.Min)) {
                 if (agent.isRunning) Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
@@ -468,12 +471,14 @@ private fun planStatusText(status: String): String = when (status) {
 private fun PlansList(plans: List<PlanDto>, actions: MetaPanelActions) {
     val (active, archived) = remember(plans) { splitPlans(plans) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
+    val archivedState = stringResource(if (showArchived) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
     LazyColumn(Modifier.fillMaxSize().testTag("S10.d")) {
         items(active, key = { it.id }) { PlanRow(it, actions.onOpenPlan) }
         if (archived.isNotEmpty()) {
             item(key = "archived-header") {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .semantics { stateDescription = archivedState }
                         .clickable(role = Role.Button) { showArchived = !showArchived }
                         .padding(horizontal = 16.dp)
                         .testTag("S10.d.archived"),

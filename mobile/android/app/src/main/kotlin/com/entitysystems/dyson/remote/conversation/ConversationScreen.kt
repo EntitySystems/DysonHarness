@@ -28,6 +28,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,7 +156,10 @@ fun ConversationScreen(
             )
         }
     } }
-    if (meta == null) screen() else MetaPanelHost(meta, screen)
+    // Movable: the S6 subtree keeps its state (composer cursor, scroll) when meta flips null -> non-null or the host switches layout.
+    val currentScreen by rememberUpdatedState(screen)
+    val movableScreen = remember { movableContentOf { currentScreen() } }
+    if (meta == null) movableScreen() else MetaPanelHost(meta, movableScreen)
 }
 
 @Composable

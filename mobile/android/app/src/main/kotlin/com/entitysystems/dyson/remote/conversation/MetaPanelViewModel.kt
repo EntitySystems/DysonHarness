@@ -92,18 +92,22 @@ class MetaPanelViewModel(
     private val owner = Any()
     private var sheetJob: Job? = null
 
+    /** Push snapshots seen per tab: a list result that started before one of them is older than it and must not overwrite it. */
+    private var agentPushes = 0
+    private var planPushes = 0
+
     init {
         viewModelScope.launch {
             agentEvents.collect { e ->
                 when (e) {
-                    is MetaAgentsEvent.Snapshot -> if (e.sessionId == sessionId) _state.update { it.copy(agents = Loadable.Ready(e.agents.agents)) }
+                    is MetaAgentsEvent.Snapshot -> if (e.sessionId == sessionId) { agentPushes++; _state.update { it.copy(agents = Loadable.Ready(e.agents.agents)) } }
                 }
             }
         }
         viewModelScope.launch {
             planEvents.collect { e ->
                 when (e) {
-                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) _state.update { it.copy(plans = Loadable.Ready(e.plans)) }
+                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)) } }
                 }
             }
         }
@@ -127,14 +131,25 @@ class MetaPanelViewModel(
     }
 
     private suspend fun refresh() = coroutineScope {
+        // Invocation results are not ordered with pushes: a push that lands during the call is newer than the list result.
+        val agentPushesAtStart = agentPushes
+        val planPushesAtStart = planPushes
         val agents = async { hub.listMetaAgents(sessionId) }
         val plans = async { hub.listPlans(workDirId) }
         val a = agents.await()
         val p = plans.await()
         _state.update { s ->
             s.copy(
-                agents = when (a) { is HubResult.Ok -> Loadable.Ready(a.value.agents); else -> s.agents.keepOrFail() },
-                plans = when (p) { is HubResult.Ok -> Loadable.Ready(p.value); else -> s.plans.keepOrFail() },
+                agents = when {
+                    agentPushes != agentPushesAtStart -> s.agents
+                    a is HubResult.Ok -> Loadable.Ready(a.value.agents)
+                    else -> s.agents.keepOrFail()
+                },
+                plans = when {
+                    planPushes != planPushesAtStart -> s.plans
+                    p is HubResult.Ok -> Loadable.Ready(p.value)
+                    else -> s.plans.keepOrFail()
+                },
             )
         }
     }
@@ -152,8 +167,13 @@ class MetaPanelViewModel(
         viewModelScope.launch { refresh() }
     }
 
-    fun onTogglePanel() = _state.update { it.copy(panelOpen = !it.panelOpen) }
-    fun onClosePanel() = _state.update { it.copy(panelOpen = false) }
+    fun onTogglePanel() = if (_state.value.panelOpen) onClosePanel() else _state.update { it.copy(panelOpen = true) }
+
+    /** Closing the panel (button, back, scrim, S6.g) also drops the plan sheet and its in-flight load. */
+    fun onClosePanel() {
+        sheetJob?.cancel()
+        _state.update { it.copy(panelOpen = false, planSheet = null) }
+    }
     fun onSelectTab(tab: MetaTab) = _state.update { it.copy(selectedTab = tab) }
     fun onToggleActivity(agentId: String) = _state.update { it.copy(expandedCards = it.expandedCards.toggle(agentId)) }
     fun onToggleNested(agentId: String) = _state.update { it.copy(expandedNested = it.expandedNested.toggle(agentId)) }

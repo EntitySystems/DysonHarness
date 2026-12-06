@@ -1084,10 +1084,23 @@ public abstract class DysonAgentSession
             c.WorktreeBranch,
             c.LastReportSummary,
             c.IsTerminal ? RosterFinishedAt(c) : null,
-            DysonReasoningHistoryUi.TryGetLatestStepTitle(turns.Count > 0 ? turns[^1] : null),
+            DysonReasoningHistoryUi.TryGetLatestStepTitle(LastTurnOrNull(turns)),
             todos.Count(t => t.Status == DysonSessionTodoStatus.Complete),
             todos.Count,
             children);
+    }
+
+    /// <summary>Last turn of a live list another thread may be trimming (RemoveAll): a lost race reads as no turn.</summary>
+    private static DysonAgentTurn? LastTurnOrNull(IReadOnlyList<DysonAgentTurn> turns)
+    {
+        try
+        {
+            return turns.Count > 0 ? turns[^1] : null;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
     }
 
     private async Task<DysonRosterNode> ProjectPersistedRosterNodeAsync(
