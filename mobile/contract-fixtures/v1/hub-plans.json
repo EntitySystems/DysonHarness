@@ -1,0 +1,34 @@
+[
+  {
+    "id": 14,
+    "title": "Plan A: mobile Meta session header and side panel",
+    "status": "Building",
+    "updatedUtc": "2026-12-06T09:40:12.5310000Z",
+    "buildAgentId": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70"
+  },
+  {
+    "id": 13,
+    "title": "Plan B: Meta root reuse",
+    "status": "Draft",
+    "updatedUtc": "2026-12-06T08:15:00Z"
+  },
+  {
+    "id": 12,
+    "title": "Remote device access",
+    "status": "Completed",
+    "updatedUtc": "2026-12-04T17:02:44.118Z"
+  },
+  {
+    "id": 11,
+    "title": "Old settings page rework",
+    "status": "Stale",
+    "updatedUtc": "2026-12-01T11:30:00Z"
+  },
+  {
+    "id": 9,
+    "title": "Retired spike: voice sidecar",
+    "status": "Completed",
+    "updatedUtc": "2026-11-20T10:00:00Z",
+    "archivedUtc": "2026-11-28T12:00:00Z"
+  }
+]

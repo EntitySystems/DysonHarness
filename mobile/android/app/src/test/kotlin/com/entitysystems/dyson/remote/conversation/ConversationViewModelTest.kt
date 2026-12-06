@@ -1,10 +1,17 @@
 package com.entitysystems.dyson.remote.conversation
 
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.ConversationDto
+import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
+import com.entitysystems.dyson.remote.protocol.CurrentModelDto
+import com.entitysystems.dyson.remote.protocol.ImageUploadDto
+import com.entitysystems.dyson.remote.protocol.ModelOptionDto
 import com.entitysystems.dyson.remote.protocol.QuestionDto
+import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
@@ -38,6 +45,14 @@ internal fun turn(n: Int, done: Boolean = true, cmid: String? = null, q: Questio
     question = q,
 )
 
+private fun sessionModel(current: String = "m1", effort: String? = "medium") = SessionModelDto(
+    current = CurrentModelDto(current, "Alias $current · Prov / $current", listOf("low", "medium", "high"), "high", effort),
+    models = listOf(
+        ModelOptionDto("m1", "Alias m1 · Prov / m1", listOf("low", "medium", "high"), "high"),
+        ModelOptionDto("m2", "Alias m2 · Prov / m2", listOf("fast", "deep"), "deep"),
+    ),
+)
+
 private class FakeConversationHub : ConversationHub {
     val calls = mutableListOf<String>()
     var newest = ConversationDto(listOf(turn(1), turn(2)), hasMore = true)
@@ -62,6 +77,20 @@ private class FakeConversationHub : ConversationHub {
         sent += Triple(sessionId, text, clientMessageId)
         return sendResult
     }
+    val sentImages = mutableListOf<List<ImageUploadDto>>()
+    override suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>): HubResult<SendPromptResult> {
+        sentImages += images
+        sent += Triple(sessionId, text.orEmpty(), clientMessageId)
+        calls += "sendImages"
+        return sendResult
+    }
+    var modelResult: HubResult<SessionModelDto> = HubResult.Ok(sessionModel())
+    var setModelResult: HubResult<SessionModelDto>? = null
+    override suspend fun getSessionModel(sessionId: String): HubResult<SessionModelDto> { calls += "getModel"; return modelResult }
+    override suspend fun setSessionModel(sessionId: String, slug: String, effort: String?): HubResult<SessionModelDto> {
+        calls += "setModel($slug,$effort)"
+        return setModelResult ?: HubResult.Ok(sessionModel(slug, effort))
+    }
     override suspend fun cancelPrompt(sessionId: String): HubResult<Unit> { calls += "cancel"; return HubResult.Ok(Unit) }
     override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit> {
         calls += "answer($questionId,$selected,$customText)"
@@ -75,15 +104,50 @@ class ConversationViewModelTest {
     private val events = MutableSharedFlow<HubEvent>(extraBufferCapacity = 16)
     private val conn = MutableStateFlow<ConnState>(ConnState.Connected)
     private val epoch = MutableStateFlow(1)
+    private val starts = MutableSharedFlow<MetaAgentsEvent.Started>(extraBufferCapacity = 64)
     private var ids = 0
 
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
     @After fun resetMain() = Dispatchers.resetMain()
 
     private fun TestScope.vm(): ConversationViewModel {
-        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" })
+        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" }, agentStarts = starts)
         runCurrent()
         return v
+    }
+
+    private fun started(n: Int) = MetaAgentsEvent.Started("s1", AgentNodeDto(id = "d$n", subagentId = n, agentMode = "Drone", title = "job $n", status = "Active"))
+
+    @Test
+    fun aStartedDroneAddsOneChipAnchoredToTheNewestTurnAndADuplicateIsIgnored() = runTest {
+        val v = vm()
+        starts.emit(started(1))
+        starts.emit(started(1))
+        starts.emit(MetaAgentsEvent.Started("other", started(2).node))
+        runCurrent()
+        assertEquals(listOf(AgentChip("d1", 1, "job 1", "t2")), v.state.value.agentChips)
+        events.emit(HubEvent.TurnUpserted("s1", turn(3)))
+        starts.emit(started(2))
+        runCurrent()
+        assertEquals(listOf("t2", "t3"), v.state.value.agentChips.map { it.afterTurnId })
+    }
+
+    @Test
+    fun theTwentyFirstChipDropsTheOldest() = runTest {
+        val v = vm()
+        for (n in 1..21) starts.emit(started(n))
+        runCurrent()
+        val chips = v.state.value.agentChips
+        assertEquals(20, chips.size)
+        assertEquals("d2", chips.first().id)
+        assertEquals("d21", chips.last().id)
+    }
+
+    @Test
+    fun withoutAnAgentStartsFlowThereAreNoChips() = runTest {
+        val v = ConversationViewModel("s1", hub, events, conn, epoch, this)
+        runCurrent()
+        assertTrue(v.state.value.agentChips.isEmpty())
     }
 
     private fun ConversationViewModel.ids() = state.value.turns.map { it.id }
@@ -91,7 +155,7 @@ class ConversationViewModelTest {
     @Test
     fun initialLoadSubscribesThenLoadsNewestPage() = runTest {
         val v = vm()
-        assertEquals(listOf("subscribe", "get(before=null,since=null)"), hub.calls)
+        assertEquals(listOf("subscribe", "get(before=null,since=null)", "getModel"), hub.calls)
         assertEquals(listOf("t1", "t2"), v.ids())
         assertFalse(v.state.value.loading)
         assertTrue(v.state.value.hasMore)
@@ -190,7 +254,7 @@ class ConversationViewModelTest {
         hub.since["t3"] = HubResult.Ok(ConversationDto(listOf(turn(3), turn(4)), hasMore = false))
         epoch.value = 2
         runCurrent()
-        assertEquals(listOf("subscribe", "get(before=null,since=t2)", "get(before=null,since=t3)"), hub.calls)
+        assertEquals(listOf("subscribe", "get(before=null,since=t2)", "get(before=null,since=t3)", "getModel"), hub.calls)
         assertEquals(listOf("t1", "t2", "t3", "t4"), v.ids())
         assertNotNull(v.state.value.turns[1].completedUtc)
     }
@@ -201,7 +265,7 @@ class ConversationViewModelTest {
         hub.calls.clear()
         epoch.value = 2
         runCurrent()
-        assertEquals(listOf("subscribe", "get(before=null,since=t2)"), hub.calls)
+        assertEquals(listOf("subscribe", "get(before=null,since=t2)", "getModel"), hub.calls)
         assertEquals(2, v.state.value.turns.size)
     }
 
@@ -273,6 +337,124 @@ class ConversationViewModelTest {
         assertTrue(v.state.value.submitting.isEmpty())
         assertTrue("q1" in v.state.value.questionErrors)
         assertEquals(null, v.state.value.turns[0].question!!.answer)
+    }
+
+    @Test
+    fun alreadyAnsweredRefetchesTheTurnInsteadOfShowingAnError() = runTest {
+        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
+        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
+        hub.answerResult = HubResult.Failed("An unexpected error: Question already answered")
+        val answered = q.copy(answer = QuestionAnswerDto(listOf("b"), null, "2026-01-01T00:00:00Z"))
+        hub.since["t1"] = HubResult.Ok(ConversationDto(listOf(turn(1, q = answered)), hasMore = false))
+        val v = vm()
+        v.onAnswer("q1", listOf("a"), null)
+        runCurrent()
+        assertTrue("get(before=null,since=t1)" in hub.calls)
+        assertTrue(v.state.value.questionErrors.isEmpty())
+        assertTrue(v.state.value.submitting.isEmpty())
+        assertEquals(listOf("b"), v.state.value.turns[0].question!!.answer!!.selected)
+    }
+
+    @Test
+    fun turnUpsertedWithAnAnswerUpdatesTheCardLive() = runTest {
+        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
+        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
+        val v = vm()
+        events.emit(HubEvent.TurnUpserted("s1", turn(1, q = q.copy(answer = QuestionAnswerDto(listOf("a"), null, "2026-01-01T00:00:00Z")))))
+        runCurrent()
+        assertEquals(listOf("a"), v.state.value.turns[0].question!!.answer!!.selected)
+    }
+
+    private fun batch(n: Int) = PreparedBatch((1..n).map { PreparedImage("i$it", "p$it.jpg", "QUJD", null) }, failed = 0)
+
+    @Test
+    fun imagesGoThroughSendPromptWithImagesAndBlankTextIsAllowed() = runTest {
+        val v = vm()
+        v.onImages(batch(2))
+        assertEquals(2, v.state.value.attachments.size)
+        v.onSend() // no text, two images
+        assertTrue(v.state.value.attachments.isEmpty())
+        assertEquals(2, v.state.value.pending.single().images.size)
+        runCurrent()
+        assertTrue("sendImages" in hub.calls)
+        assertEquals(listOf("p1.jpg", "p2.jpg"), hub.sentImages.single().map { it.fileName })
+    }
+
+    @Test
+    fun atMostFourImagesAndRemoveWorks() = runTest {
+        val v = vm()
+        v.onImages(batch(3))
+        v.onImages(PreparedBatch((4..6).map { PreparedImage("i$it", "p$it.jpg", "QUJD", null) }, failed = 0))
+        assertEquals(4, v.state.value.attachments.size)
+        assertTrue(v.state.value.attachError)
+        v.onRemoveImage("i1")
+        assertEquals(3, v.state.value.attachments.size)
+        assertFalse(v.state.value.attachError)
+    }
+
+    @Test
+    fun imagesStopAtTheMessageSizeBudget() {
+        fun img(id: String, chars: Int) = PreparedImage(id, "$id.jpg", "A".repeat(chars), null)
+        val fitted = fitImages(listOf(img("a", 40)), listOf(img("b", 40), img("c", 40)), budget = 100)
+        assertEquals(listOf("a", "b"), fitted.map { it.id })
+    }
+
+    @Test
+    fun plainTextStillUsesSendPrompt() = runTest {
+        val v = vm()
+        v.onDraftChange("hi")
+        v.onSend()
+        runCurrent()
+        assertFalse("sendImages" in hub.calls)
+        assertEquals("hi", hub.sent.single().second)
+    }
+
+    @Test
+    fun failedImageSendKeepsTheImages() = runTest {
+        hub.sendResult = HubResult.Failed("boom")
+        val v = vm()
+        v.onImages(batch(1))
+        v.onSend()
+        runCurrent()
+        assertEquals(1, v.state.value.attachments.size)
+        assertTrue(v.state.value.pending.single().failed)
+    }
+
+    @Test
+    fun modelIsLoadedOnOpenAndSwitchApplies() = runTest {
+        val v = vm()
+        assertTrue("getModel" in hub.calls)
+        assertTrue(v.state.value.model.supported)
+        assertEquals("m1", v.state.value.model.current!!.slug)
+        v.onModelOpen()
+        v.onModelSelect("m2")
+        assertEquals("deep", v.state.value.model.selectedEffort) // the new model's default
+        v.onModelEffort("fast")
+        v.onModelApply()
+        runCurrent()
+        assertTrue("setModel(m2,fast)" in hub.calls)
+        assertEquals("m2", v.state.value.model.current!!.slug)
+        assertFalse(v.state.value.model.sheetOpen)
+    }
+
+    @Test
+    fun modelApplyErrorStaysInTheSheet() = runTest {
+        val v = vm()
+        hub.setModelResult = HubResult.Failed("unknown_effort")
+        v.onModelOpen()
+        v.onModelSelect("m2")
+        v.onModelApply()
+        runCurrent()
+        assertTrue(v.state.value.model.error)
+        assertTrue(v.state.value.model.sheetOpen)
+        assertEquals("m1", v.state.value.model.current!!.slug)
+    }
+
+    @Test
+    fun modelButtonIsHiddenWhenSwitchingIsUnsupported() = runTest {
+        hub.modelResult = HubResult.Failed("model_switch_unsupported")
+        val v = vm()
+        assertFalse(v.state.value.model.supported)
     }
 
     @Test

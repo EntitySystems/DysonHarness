@@ -2,9 +2,14 @@ package com.entitysystems.dyson.remote.hub
 
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.ImageUploadDto
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDetailDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
+import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,6 +26,14 @@ class RemoteHub(private val manager: HubConnectionManager) {
     suspend fun getServerInfo() = call(ServerInfo.serializer(), "GetServerInfo")
     suspend fun listWorkDirectories() = call(ListSerializer(WorkDirectoryDto.serializer()), "ListWorkDirectories")
     suspend fun listSessions(workDirectoryId: String) = call(ListSerializer(SessionDto.serializer()), "ListSessions", workDirectoryId)
+
+    /** C25: find-or-create the work directory's Meta root; a work directory therefore always has one. */
+    suspend fun openMetaSession(workDirectoryId: String) = call(SessionDto.serializer(), "OpenMetaSession", workDirectoryId)
+
+    // Meta panel (C21, C22): read-only.
+    suspend fun listMetaAgents(sessionId: String) = call(MetaAgentsDto.serializer(), "ListMetaAgents", sessionId)
+    suspend fun listPlans(workDirectoryId: String) = call(ListSerializer(PlanDto.serializer()), "ListPlans", workDirectoryId)
+    suspend fun getPlan(workDirectoryId: String, planId: Long) = call(PlanDetailDto.serializer(), "GetPlan", workDirectoryId, planId)
 
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
         call(ConversationDto.serializer(), "GetConversation", sessionId, beforeTurnId, sinceTurnId, limit)
@@ -51,6 +64,19 @@ class RemoteHub(private val manager: HubConnectionManager) {
 
     suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?) =
         call(SendPromptResult.serializer(), "SendPrompt", sessionId, text, clientMessageId)
+
+    /** C23. Images are JSON objects `{ fileName, dataBase64 }`; sent as maps so the SignalR client serialises them. */
+    suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>) =
+        call(
+            SendPromptResult.serializer(), "SendPromptWithImages", sessionId, text, clientMessageId,
+            ArrayList(images.map { linkedMapOf("fileName" to it.fileName, "dataBase64" to it.dataBase64) }),
+        )
+
+    /** C24. A HubException `model_switch_unsupported` arrives as [HubResult.Failed]. */
+    suspend fun getSessionModel(sessionId: String) = call(SessionModelDto.serializer(), "GetSessionModel", sessionId)
+
+    suspend fun setSessionModel(sessionId: String, slug: String, effort: String?) =
+        call(SessionModelDto.serializer(), "SetSessionModel", sessionId, slug, effort)
 
     suspend fun cancelPrompt(sessionId: String) = callVoid("CancelPrompt", sessionId)
 

@@ -1,0 +1,324 @@
+package com.entitysystems.dyson.remote.conversation
+
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.entitysystems.dyson.remote.protocol.AgentNodeDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
+import com.entitysystems.dyson.remote.ui.common.BannerState
+import com.entitysystems.dyson.remote.ui.theme.DysonTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+private fun agent(
+    id: String,
+    n: Int,
+    mode: String = "Drone",
+    status: String = "Active",
+    running: Boolean = false,
+    model: String? = null,
+    activity: String? = null,
+    todos: Pair<Int, Int>? = null,
+    children: List<AgentNodeDto> = emptyList(),
+    title: String? = "Agent $id",
+) = AgentNodeDto(id, n, mode, title, status, running, model, activity, todos?.first, todos?.second, children)
+
+private fun plan(id: Long, status: String = "Draft", archived: Boolean = false) =
+    PlanDto(id, "Plan $id", status, "2026-12-06T08:15:00Z", if (archived) "2026-11-28T12:00:00Z" else null)
+
+private class Recorder {
+    val calls = mutableListOf<String>()
+    val actions = MetaPanelActions(
+        onToggle = { calls += "toggle" },
+        onClose = { calls += "close" },
+        onSelectTab = { calls += "tab:$it" },
+        onToggleActivity = { calls += "activity:$it" },
+        onToggleNested = { calls += "nested:$it" },
+        onRetry = { calls += "retry" },
+        onOpenPlan = { calls += "open:${it.id}" },
+        onRetryPlan = { calls += "retryPlan" },
+        onDismissPlan = { calls += "dismiss" },
+        onOpenAgent = { calls += "agent:${it.id}" },
+    )
+}
+
+class MetaPanelHelpersTest {
+    @Test
+    fun agentKindFollowsTheDesktopModeNames() {
+        assertEquals(AgentKind.Drone, agentKind("Drone"))
+        assertEquals(AgentKind.Drone, agentKind("Meta Agent Drone"))
+        assertEquals(AgentKind.Explore, agentKind("Explore"))
+        assertEquals(AgentKind.Review, agentKind("Dyson Bug Review"))
+        assertEquals(AgentKind.Review, agentKind("Security Review"))
+        assertEquals(AgentKind.Other, agentKind("Work"))
+    }
+
+    @Test
+    fun nestedStatusShowsTheStepOnlyWhileRunning() {
+        assertEquals("Running tests", nestedStatusText("Running tests", "Active", true))
+        assertEquals("Active", nestedStatusText("  ", "Active", true))
+        assertEquals("Completed", nestedStatusText("old step", "Completed", false))
+    }
+
+    @Test
+    fun nestedModelLabelOnlyWhenItDiffersFromTheParent() {
+        val parent = agent("p", 1, model = "Sonnet")
+        assertFalse(showNestedModelLabel(agent("c", 2, model = "Sonnet"), parent))
+        assertFalse(showNestedModelLabel(agent("c", 2, model = null), parent))
+        assertTrue(showNestedModelLabel(agent("c", 2, model = "Opus"), parent))
+    }
+
+    @Test
+    fun archivedPlansAreSplitOffKeepingServerOrder() {
+        val (active, archived) = splitPlans(listOf(plan(3), plan(2, archived = true), plan(1)))
+        assertEquals(listOf(3L, 1L), active.map { it.id })
+        assertEquals(listOf(2L), archived.map { it.id })
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35])
+class MetaPanelUiTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val rec = Recorder()
+
+    /** The markdown library needs Java 21 and unit tests run on 17: render markdown as plain text here. */
+    private fun setUi(content: @Composable () -> Unit) {
+        compose.setContent {
+            CompositionLocalProvider(LocalMarkdownRenderer provides { text, mod -> Text(text, mod) }) { DysonTheme(content) }
+        }
+    }
+
+    private fun panel(state: MetaPanelUiState) = setUi { MetaPanelContent(state, rec.actions) }
+
+    private fun screen(title: String, meta: MetaPanelUi?) = setUi {
+        ConversationScreen(
+            title = title, state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
+            onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+            onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, meta = meta,
+        )
+    }
+
+    private val sample = listOf(
+        agent("a", 3, running = true, model = "Sonnet 5.5", activity = "Editing DysonRemoteHub.cs", todos = 2 to 5, children = listOf(
+            agent("c1", 4, mode = "Explore", status = "Completed", title = "Find writers"),
+            agent("c2", 5, running = true, activity = "Running tests", model = "Opus"),
+        )),
+    )
+
+    @Test
+    fun noMetaMeansNoToggleAndTheTitleIsShown() {
+        screen("Fix build", meta = null)
+        compose.onAllNodesWithTag("S6.g").assertCountEquals(0)
+        compose.onNodeWithText("Fix build").assertIsDisplayed()
+    }
+
+    @Test
+    fun metaRootShowsTheToggleAndItCallsBack() {
+        screen("Meta - DysonHarness", MetaPanelUi(MetaPanelUiState(), rec.actions))
+        compose.onNodeWithText("Meta - DysonHarness").assertIsDisplayed()
+        compose.onNodeWithTag("S6.g").assertIsDisplayed().performClick()
+        assertEquals(listOf("toggle"), rec.calls)
+    }
+
+    @Test
+    fun compactWidthOpensTheDrawerWithHeaderAndTabs() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = true, agents = Loadable.Ready(sample), plans = Loadable.Ready(emptyList())), rec.actions))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.a").assertIsDisplayed()
+        compose.onNodeWithTag("S10.b").assertIsDisplayed()
+        compose.onNodeWithText("Agents (1)").assertIsDisplayed()
+        compose.onNodeWithText("Plans (0)").assertIsDisplayed()
+    }
+
+    @Test
+    fun compactDrawerScrimTapReportsClose() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = true, agents = Loadable.Ready(sample)), rec.actions))
+        compose.waitForIdle()
+        // The sheet covers the scrim's centre: tap the strip the sheet leaves at the start edge.
+        compose.onNodeWithContentDescription("Close navigation menu").performTouchInput { click(Offset(4f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(listOf("close"), rec.calls)
+    }
+
+    @Test
+    fun closedPanelHasNoNodes() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = false), rec.actions))
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.a").assertCountEquals(0)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w900dp-h700dp")
+    fun wideWidthShowsAPermanentPaneOnlyWhileOpen() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = true, agents = Loadable.Ready(sample)), rec.actions))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10").assertIsDisplayed()
+        compose.onNodeWithTag("S10.a").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w900dp-h700dp")
+    fun widePaneIsAbsentWhileClosed() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = false), rec.actions))
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10").assertCountEquals(0)
+        compose.onNodeWithTag("S6.g").assertIsDisplayed()
+    }
+
+    @Test
+    fun closeButtonAndTabsCallBack() {
+        panel(MetaPanelUiState(agents = Loadable.Ready(sample), plans = Loadable.Ready(listOf(plan(1)))))
+        compose.onNodeWithTag("S10.a.close").performClick()
+        compose.onNodeWithTag("S10.b.plans").performClick()
+        assertEquals(listOf("close", "tab:Plans"), rec.calls)
+    }
+
+    @Test
+    fun agentCardShowsTitleIdModelTodosActivityAndNestedRows() {
+        panel(MetaPanelUiState(agents = Loadable.Ready(sample)))
+        compose.onNodeWithText("Agent a").assertIsDisplayed()
+        compose.onNodeWithText("#3").assertIsDisplayed()
+        compose.onNodeWithText("Sonnet 5.5").assertIsDisplayed()
+        compose.onNodeWithText("2/5 todos").assertIsDisplayed()
+        compose.onNodeWithText("Editing DysonRemoteHub.cs").assertIsDisplayed()
+        compose.onAllNodesWithTag("S10.c2").assertCountEquals(2)
+        compose.onNodeWithText("Opus").assertIsDisplayed() // differs from the parent's label
+        compose.onNodeWithTag("S10.c1.expand").performClick() // the chevron expands; the card itself opens the log
+        assertEquals(listOf("activity:a"), rec.calls)
+    }
+
+    @Test
+    fun tappingACardOrANestedRowOpensThatAgentsLog() {
+        panel(MetaPanelUiState(agents = Loadable.Ready(sample)))
+        compose.onNodeWithTag("S10.c1").performClick()
+        compose.onNodeWithText("Find writers").performClick()
+        assertEquals(listOf("agent:a", "agent:c1"), rec.calls)
+    }
+
+    @Test
+    fun agentLogTitleIsTheAgentTitleElseItsSubagentId() {
+        assertEquals("Agent a", agentLogTitle(agent("a", 3)))
+        assertEquals("#7", agentLogTitle(agent("b", 7, title = null)))
+        assertEquals("#7", agentLogTitle(agent("b", 7, title = "  ")))
+    }
+
+    @Test
+    fun readOnlyConversationHidesTheComposerButKeepsTheFeed() {
+        setUi {
+            ConversationScreen(
+                title = "#3", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, readOnly = true,
+            )
+        }
+        compose.onAllNodesWithTag("S6.f").assertCountEquals(0)
+        compose.onAllNodesWithTag("S6.f.send").assertCountEquals(0)
+        compose.onNodeWithTag("S6.d").assertExists()
+        compose.onNodeWithText("#3").assertIsDisplayed()
+    }
+
+    @Test
+    fun metaRootShowsAMenuButtonInsteadOfBackAndItCallsBack() {
+        var menu = 0
+        setUi {
+            ConversationScreen(
+                title = "Meta - X", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onMenu = { menu++ },
+            )
+        }
+        compose.onAllNodesWithContentDescription("Back").assertCountEquals(0)
+        compose.onNodeWithTag("S6.a.menu").assertIsDisplayed().performClick()
+        assertEquals(1, menu)
+    }
+
+    @Test
+    fun otherSessionsKeepTheBackArrow() {
+        screen("Fix build", meta = null)
+        compose.onAllNodesWithTag("S6.a.menu").assertCountEquals(0)
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
+    }
+
+    @Test
+    fun nestedRowsAreCappedAtThreeWithShowAllAndShowLess() {
+        val many = listOf(agent("p", 1, children = (1..5).map { agent("k$it", 10 + it) }))
+        panel(MetaPanelUiState(agents = Loadable.Ready(many)))
+        compose.onAllNodesWithTag("S10.c2").assertCountEquals(3)
+        compose.onNodeWithText("Show all (5)").performClick()
+        assertEquals(listOf("nested:p"), rec.calls)
+    }
+
+    @Test
+    fun expandedNestedShowsEveryChildAndShowLess() {
+        val many = listOf(agent("p", 1, children = (1..5).map { agent("k$it", 10 + it) }))
+        panel(MetaPanelUiState(agents = Loadable.Ready(many), expandedNested = setOf("p")))
+        compose.onAllNodesWithTag("S10.c2").assertCountEquals(5)
+        compose.onNodeWithText("Show less").assertExists() // below the fold of the small test screen, so not "displayed"
+    }
+
+    @Test
+    fun agentsLoadingEmptyAndErrorStates() {
+        panel(MetaPanelUiState(agents = Loadable.Loading))
+        compose.onNodeWithTag("S10.e").assertIsDisplayed()
+    }
+
+    @Test
+    fun agentsEmptyShowsTheEmptyState() {
+        panel(MetaPanelUiState(agents = Loadable.Ready(emptyList())))
+        compose.onNodeWithText("No agents yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun agentsErrorOffersRetry() {
+        panel(MetaPanelUiState(agents = Loadable.Failed))
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(listOf("retry"), rec.calls)
+    }
+
+    @Test
+    fun plansEmptyAndErrorStates() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(emptyList())))
+        compose.onNodeWithText("No plans yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun plansListRowsOpenAndArchivedStaysCollapsedUntilTapped() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14, "Building"), plan(13), plan(9, "Completed", archived = true)))))
+        compose.onAllNodesWithTag("S10.d.row").assertCountEquals(2)
+        compose.onNodeWithText("Archived (1)").assertIsDisplayed()
+        compose.onAllNodesWithText("Plan 9").assertCountEquals(0)
+        compose.onNodeWithText("Archived (1)").performClick()
+        compose.onAllNodesWithTag("S10.d.row").assertCountEquals(3)
+        compose.onNodeWithText("Plan 14").performClick()
+        assertEquals(listOf("open:14"), rec.calls)
+    }
+
+    @Test
+    fun planSheetShowsTheMarkdownBody() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))), planSheet = PlanSheetState(14, "Plan 14", Loadable.Ready("# Heading body"))))
+        compose.waitForIdle()
+        compose.onNodeWithText("# Heading body").assertIsDisplayed()
+    }
+}

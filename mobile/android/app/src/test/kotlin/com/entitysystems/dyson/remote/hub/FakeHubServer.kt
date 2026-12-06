@@ -63,6 +63,9 @@ class FakeHubServer : AutoCloseable {
     /** Close the socket right after the handshake reply (what the server does for a 4th connection). */
     @Volatile var closeAfterHandshake = false
 
+    /** Close the socket on the first invocation, leaving it pending (a close while a call is in flight). */
+    @Volatile var closeOnInvocation = false
+
     private val sockets = CopyOnWriteArrayList<WebSocket>()
     val socketCount: Int get() = sockets.size
     private val latest: WebSocket? get() = sockets.lastOrNull()
@@ -118,6 +121,7 @@ class FakeHubServer : AutoCloseable {
                 val target = msg["target"]!!.jsonPrimitive.content
                 val args = msg["arguments"]?.jsonArray ?: JsonArray(emptyList())
                 invocations += Invocation(id, target, args)
+                if (closeOnInvocation) { webSocket.close(1000, "closed"); continue }
                 if (id == null) continue
                 val completion = when (val r = (replies[target]?.invoke(args) ?: defaultReply)) {
                     is Reply.Result -> JsonObject(

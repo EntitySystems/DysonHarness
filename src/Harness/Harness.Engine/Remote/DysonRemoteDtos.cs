@@ -23,6 +23,23 @@ public sealed record SendPromptResultDto(Guid TurnId, bool Queued, string? Clien
 
 public sealed record SessionStatusDto(string Status, bool IsBusy, int QueuedCount);
 
+/// <summary>One image of <c>SendPromptWithImages</c> (C23). <see cref="DataBase64"/> is the raw image bytes, base64 (no data-URL prefix).</summary>
+public sealed record PromptImageDto(string? FileName, string DataBase64);
+
+/// <summary>
+/// One selectable model (C24). <see cref="Efforts"/> are the slug's reasoning modes; <see cref="Effort"/> is the
+/// session's current effort and only set on <see cref="SessionModelDto.Current"/>.
+/// </summary>
+public sealed record ModelOptionDto(
+    string Slug,
+    string Label,
+    IReadOnlyList<string> Efforts,
+    string? DefaultEffort,
+    string? Effort);
+
+/// <summary><c>GetSessionModel</c> / <c>SetSessionModel</c> result (C24).</summary>
+public sealed record SessionModelDto(ModelOptionDto Current, IReadOnlyList<ModelOptionDto> Models);
+
 /// <summary>Full snapshot of one turn. <see cref="Kind"/> is the <see cref="DysonAgentTurnKind"/> name.</summary>
 public sealed record TurnDto(
     Guid Id,
@@ -34,7 +51,8 @@ public sealed record TurnDto(
     DateTime? CompletedUtc,
     int ToolCallCount,
     string? ClientMessageId,
-    QuestionDto? Question);
+    QuestionDto? Question,
+    int? ImageCount = null);
 
 public sealed record QuestionDto(
     Guid Id,
@@ -45,3 +63,42 @@ public sealed record QuestionDto(
     QuestionAnswerDto? Answer);
 
 public sealed record QuestionAnswerDto(IReadOnlyList<string> Selected, string? CustomText, DateTime AnsweredUtc);
+
+/// <summary>
+/// One agent of a Meta root's tree. <see cref="Status"/> is the <see cref="DysonSessionStatus"/> name;
+/// <see cref="ModelLabel"/>, <see cref="Activity"/> and the todo counts exist only for live nodes.
+/// </summary>
+public sealed record AgentNodeDto(
+    Guid Id,
+    int SubagentId,
+    string AgentMode,
+    string? Title,
+    string Status,
+    bool IsRunning,
+    string? ModelLabel,
+    string? Activity,
+    int? TodoDone,
+    int? TodoTotal,
+    IReadOnlyList<AgentNodeDto> Children);
+
+/// <summary>Meta panel agents snapshot: top level newest first, children ascending.</summary>
+public sealed record MetaAgentsDto(IReadOnlyList<AgentNodeDto> Agents);
+
+/// <summary><see cref="Status"/> is the <see cref="DysonPlanStatus"/> name.</summary>
+public sealed record PlanDto(
+    long Id,
+    string Title,
+    string Status,
+    DateTime UpdatedUtc,
+    DateTime? ArchivedUtc,
+    Guid? BuildAgentId);
+
+/// <summary><see cref="PlanDto"/> fields plus the plan body.</summary>
+public sealed record PlanDetailDto(
+    long Id,
+    string Title,
+    string Status,
+    DateTime UpdatedUtc,
+    DateTime? ArchivedUtc,
+    Guid? BuildAgentId,
+    string Markdown);

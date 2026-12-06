@@ -40,17 +40,20 @@ public class DysonRemoteHostTests
 
         public Guid WorkDirectoryId { get; private set; }
         public Guid SessionId { get; private set; }
+        public Guid MetaSessionId { get; private set; }
         public int Port => Client.BaseAddress!.Port;
 
         public WebApplication App { get; }
         public HttpClient Client { get; }
         public string Fingerprint { get; }
         public DysonRemoteAccessService Service => _service.Service;
+        public DysonDbAccessor Accessor => _service.Accessor;
+        public DysonMessageBus Bus => _service.Bus;
         public Task<(string Token, Guid DeviceId)> PairAsync(string name = "Pixel") => _service.PairAsync(name);
         public Task<(string Ticket, Guid RequestId)> CreateAsync(string name = "Pixel") => _service.CreateAsync(name);
 
         /// <param name="withSessions">Also seeds a work directory + session and forwards a session facade over a stub runtime.</param>
-        public static async Task<HostFixture> StartAsync(bool withSessions = false)
+        public static async Task<HostFixture> StartAsync(bool withSessions = false, bool withMeta = false)
         {
             var (dir, protector) = DysonRemoteCertificateTests.TempStore();
             var service = new DysonRemoteServiceFixture();
@@ -65,6 +68,7 @@ public class DysonRemoteHostTests
             string? workDir = null;
             Guid workDirectoryId = default;
             Guid sessionId = default;
+            Guid metaSessionId = default;
             if (withSessions)
             {
                 registry = new DysonSessionRuntimeRegistry(
@@ -86,8 +90,15 @@ public class DysonRemoteHostTests
                 });
                 Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
                 sessionId = created.Value;
+                if (withMeta)
+                {
+                    var meta = await runtime.Value.Sessions.CreateSessionAsync(DysonMetaAgentRootsTests.MetaRequest(workDirectoryId));
+                    Assert.True(meta.IsSuccess, meta.IsError ? meta.Error : null);
+                    metaSessionId = meta.Value;
+                }
+
                 forwardServices.AddSingleton(new DysonRemoteSessionFacade(
-                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry));
+                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry, service.Bus));
             }
 
             var forward = forwardServices.BuildServiceProvider();
@@ -109,6 +120,7 @@ public class DysonRemoteHostTests
                 _workDir = workDir,
                 WorkDirectoryId = workDirectoryId,
                 SessionId = sessionId,
+                MetaSessionId = metaSessionId,
             };
         }
 
@@ -386,6 +398,38 @@ public class DysonRemoteHostTests
 
         var unknown = await hub.InvokeAsync("GetConversation", host.SessionId, null, Guid.NewGuid(), 50);
         Assert.Contains(DysonRemoteSessionFacade.UnknownTurnError, unknown.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Meta_root_subscribe_pushes_PlansChanged_and_panel_methods_answer()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
+        var (token, _) = await host.PairAsync();
+        await using var hub = await HubClient.ConnectAsync(host, token);
+
+        var agents = await hub.InvokeAsync("ListMetaAgents", host.MetaSessionId);
+        Assert.Empty(agents.GetProperty("result").GetProperty("agents").EnumerateArray());
+        var notMeta = await hub.InvokeAsync("ListMetaAgents", host.SessionId);
+        Assert.Contains(DysonRemoteSessionFacade.NotMetaSessionError, notMeta.GetProperty("error").GetString());
+
+        var created = await DysonTempDb.Plans(host.Accessor).CreateAsync(
+            host.WorkDirectoryId, DysonPlanKind.MetaPlan, "Hub plan", "# hub", null);
+        Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
+        var plans = await hub.InvokeAsync("ListPlans", host.WorkDirectoryId);
+        Assert.Equal(created.Value, Assert.Single(plans.GetProperty("result").EnumerateArray()).GetProperty("id").GetInt64());
+        var plan = await hub.InvokeAsync("GetPlan", host.WorkDirectoryId, created.Value);
+        Assert.Equal("# hub", plan.GetProperty("result").GetProperty("markdown").GetString());
+        var missing = await hub.InvokeAsync("GetPlan", host.WorkDirectoryId, created.Value + 1000);
+        Assert.Contains(DysonRemoteSessionFacade.UnknownPlanError, missing.GetProperty("error").GetString());
+
+        Assert.False((await hub.InvokeAsync("Subscribe", host.MetaSessionId)).TryGetProperty("error", out _));
+        host.Bus.Publish(
+            DysonBusScopes.WorkDirectory(host.WorkDirectoryId),
+            new DysonPlansChangedEvent(host.WorkDirectoryId, created.Value));
+
+        var push = await hub.NextAsync(m => m.TryGetProperty("target", out var t) && t.GetString() == "PlansChanged");
+        Assert.Equal(host.WorkDirectoryId, push.GetProperty("arguments")[0].GetGuid());
+        Assert.Equal(created.Value, Assert.Single(push.GetProperty("arguments")[1].EnumerateArray()).GetProperty("id").GetInt64());
     }
 
     [Fact]

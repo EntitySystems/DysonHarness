@@ -47,6 +47,25 @@ class ListScreensUiTest {
     }
 
     @Test
+    fun workDirsRowShowsProgressWhileOpeningAndIgnoresTapsAndAFailureShowsRetry() {
+        var opened = 0
+        val dir = WorkDirectoryDto("w1", "Proj", "/p")
+        compose.setContent {
+            DysonTheme {
+                WorkDirsScreen(
+                    "Desk", WorkDirsUiState(loading = false, items = listOf(dir)), BannerState.Hidden, {}, {}, { opened++ }, {},
+                    openingId = "w1", openFailed = dir,
+                )
+            }
+        }
+        compose.onNodeWithTag("S4.c.opening").assertExists()
+        compose.onNodeWithText("Proj").performClick()
+        assertEquals(0, opened)
+        compose.onNodeWithText("Retry").performClick() // S0.b above the list keeps the list and retries the open
+        assertEquals(1, opened)
+    }
+
+    @Test
     fun workDirsEmpty() {
         compose.setContent {
             DysonTheme { WorkDirsScreen("Desk", WorkDirsUiState(loading = false), BannerState.Hidden, {}, {}, {}, {}) }

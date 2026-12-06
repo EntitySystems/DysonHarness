@@ -1,7 +1,13 @@
 package com.entitysystems.dyson.remote.hub
 
+import com.entitysystems.dyson.remote.events.ConnectionEvent
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
+import com.entitysystems.dyson.remote.events.PlansEvent
+import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.delay
@@ -85,12 +91,15 @@ class HubConnectionManagerTest {
         rig().use { r ->
             r.start()
             r.connect()
-            val got = collectAsync(r) { r.manager.events.first { it is HubEvent.Revoked } }
+            val got = collectAsync(r) { r.bus.subscribe(Topics.hub(HOST_ID)).first { it is HubEvent.Revoked } }
+            val onSession = collectAsync(r) { r.bus.subscribe(Topics.session("s")).take(1).toList() }
             r.server.push("Revoked")
             delay(100) // the server aborts about 100 ms later
             r.server.abort()
             r.await { it is ConnState.Unauthorized }
             assertNotNull(withTimeout(5_000) { got.await() })
+            assertFalse(onSession.isCompleted) // Revoked is hub-topic only
+            onSession.cancel()
             assertEquals(listOf(HOST_ID), r.cleared)
             assertEquals(null, r.tokens[HOST_ID])
             delay(500)
@@ -151,6 +160,18 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun closeWhileTheVersionCheckIsPendingStillReconnects(): Unit = runBlocking {
+        // SignalR cancels the pending GetServerInfo with its own CancellationException; the loop must survive it.
+        val server = FakeHubServer().apply { closeOnInvocation = true }
+        rig(server).use { r ->
+            r.start()
+            withTimeout(15_000) { while (r.backoffAttempts.size < 2) delay(20) }
+            assertTrue(server.negotiateCount.get() >= 2)
+            assertEquals(0, r.manager.connectedEpoch.value)
+        }
+    }
+
+    @Test
     fun backgroundingStopsAfterTheGraceAndForegroundReconnects(): Unit = runBlocking {
         rig().use { r ->
             r.start()
@@ -163,20 +184,94 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun heldKeepsTheLoopAfterOnStop(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            r.manager.setHeld(true)
+            r.manager.setForeground(false)
+            delay(500) // well past the 100 ms grace
+            assertEquals(ConnState.Connected, r.manager.state.value)
+            assertEquals(1, r.manager.connectedEpoch.value) // never dropped
+        }
+    }
+
+    @Test
+    fun releasingHoldStopsAfterBackground(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            r.manager.setHeld(true)
+            r.manager.setForeground(false)
+            delay(300)
+            assertEquals(ConnState.Connected, r.manager.state.value)
+            r.manager.setHeld(false)
+            r.await { it == ConnState.Idle }
+        }
+    }
+
+    @Test
     fun turnUpsertedAndSessionStatusDecodeFromFixtureShapes(): Unit = runBlocking {
         rig().use { r ->
             r.start()
             r.connect()
-            val got = collectAsync(r) { r.manager.events.take2() }
+            val sid = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"
+            val got = collectAsync(r) { r.bus.subscribe(Topics.hub(HOST_ID)).take2() }
+            val onSession = collectAsync(r) { r.bus.subscribe(Topics.session(sid)).take2() }
+            val onOther = collectAsync(r) { r.bus.subscribe(Topics.session("other")).take(1).toList() }
             r.server.push("Nope", """["x",{"a":1}]""") // unknown event: ignored
             r.server.push("TurnUpserted", fixture("hub-event-turn-upserted"))
             r.server.push("SessionStatus", fixture("hub-event-session-status"))
             val (a, b) = withTimeout(10_000) { got.await() }
+            assertEquals(listOf(a, b), withTimeout(10_000) { onSession.await() }) // routed to its session topic too
+            assertFalse(onOther.isCompleted) // and to no other session
+            onOther.cancel()
             a as HubEvent.TurnUpserted
             assertEquals("b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e", a.sessionId)
             assertEquals("e5f6a7b8-c9d0-4e1f-8a3b-4c5d6e7f8091", a.turn.id)
             assertEquals(1, a.turn.toolCallCount)
             assertEquals(HubEvent.SessionStatus("b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e", SessionStatusDto("Active", true, 2)), b)
+        }
+    }
+
+    @Test
+    fun metaPanelPushesAreRoutedToTheirOwnTopicsAndNoOther(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            val sid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+            val wd = "c4d5e6f7-a8b9-4c0d-9e1f-2a3b4c5d6e7f"
+            val agents = collectAsync(r) { r.bus.subscribe(Topics.metaAgents(sid)).take(1).toList() }
+            val plans = collectAsync(r) { r.bus.subscribe(Topics.plans(wd)).take(1).toList() }
+            val otherAgents = collectAsync(r) { r.bus.subscribe(Topics.metaAgents("other")).take(1).toList() }
+            val onHub = collectAsync(r) { r.bus.subscribe(Topics.hub(HOST_ID)).take2() }
+            r.server.push("MetaAgentsChanged", fixture("hub-event-meta-agents-changed"))
+            r.server.push("PlansChanged", fixture("hub-event-plans-changed"))
+            val a = withTimeout(10_000) { agents.await() }.single() as MetaAgentsEvent.Snapshot
+            val p = withTimeout(10_000) { plans.await() }.single() as PlansEvent.Snapshot
+            assertEquals(sid, a.sessionId)
+            assertTrue(a.agents.agents.isNotEmpty())
+            assertEquals(wd, p.workDirectoryId)
+            assertEquals(listOf(14L, 13L), p.plans.map { it.id })
+            assertEquals(2, withTimeout(10_000) { onHub.await() }.size) // still on the host topic
+            assertFalse(otherAgents.isCompleted)
+            otherAgents.cancel()
+        }
+    }
+
+    @Test
+    fun connectionChangesArePublishedOnceEachWithTheEpoch(): Unit = runBlocking {
+        rig().use { r ->
+            val got = collectAsync(r) { r.bus.subscribe(Topics.Connection).take(2).toList() }
+            r.start() // Idle -> Idle on setEndpoint publishes nothing
+            r.connect()
+            assertEquals(
+                listOf(
+                    ConnectionEvent.HubConnection(HOST_ID, ConnState.Connecting, 0),
+                    ConnectionEvent.HubConnection(HOST_ID, ConnState.Connected, 1),
+                ),
+                withTimeout(10_000) { got.await() },
+            )
         }
     }
 

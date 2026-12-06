@@ -1,5 +1,6 @@
 package com.entitysystems.dyson.remote.hub
 
+import com.entitysystems.dyson.remote.events.AppEventBus
 import com.entitysystems.dyson.remote.net.HostEndpoint
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -7,7 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,7 @@ internal const val HOST_ID = "host-1"
 internal fun <T> collectAsync(r: HubRig, block: suspend () -> T): Deferred<T> =
     r.scope.async(start = CoroutineStart.UNDISPATCHED) { block() }
 
-internal suspend fun SharedFlow<HubEvent>.take2(): List<HubEvent> = take(2).toList()
+internal suspend fun Flow<HubEvent>.take2(): List<HubEvent> = take(2).toList()
 
 internal fun fixture(name: String): String =
     checkNotNull(HubRig::class.java.classLoader.getResourceAsStream("v1/$name.json")) { "missing fixture $name" }
@@ -42,6 +43,7 @@ internal class HubRig(
     val cleared = CopyOnWriteArrayList<String>()
     val backoffAttempts = CopyOnWriteArrayList<Int>()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val bus = AppEventBus()
     val endpoint = HostEndpoint(HOST_ID, server.host, server.port, pin)
 
     val manager = HubConnectionManager(
@@ -54,6 +56,7 @@ internal class HubRig(
         connectivity = connectivity,
         backoff = { backoffAttempts += it; 50L },
         timing = timing,
+        bus = bus,
     )
     val hub = RemoteHub(manager)
 

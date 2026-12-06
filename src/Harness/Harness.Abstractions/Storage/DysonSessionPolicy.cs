@@ -9,6 +9,12 @@ public static class DysonSessionPolicy
 
     public const string CannotDeleteMessage = "Meta Agent sessions cannot be deleted.";
 
+    /// <summary>
+    /// Storage refusal for a NEW root Meta Agent row when the subject already has one in the work directory.
+    /// Existing duplicate rows are never touched.
+    /// </summary>
+    public const string MetaRootExistsMessage = "A Meta Agent session already exists for this work directory.";
+
     public static bool IsMetaAgent(string? agentMode) =>
         string.Equals(agentMode, MetaAgentMode, StringComparison.OrdinalIgnoreCase);
 
