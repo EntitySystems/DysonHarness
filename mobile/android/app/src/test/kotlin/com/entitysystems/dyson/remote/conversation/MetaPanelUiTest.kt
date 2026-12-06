@@ -12,7 +12,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
@@ -147,6 +150,16 @@ class MetaPanelUiTest {
         compose.onNodeWithTag("S10.b").assertIsDisplayed()
         compose.onNodeWithText("Agents (1)").assertIsDisplayed()
         compose.onNodeWithText("Plans (0)").assertIsDisplayed()
+    }
+
+    @Test
+    fun compactDrawerScrimTapReportsClose() {
+        screen("Meta - X", MetaPanelUi(MetaPanelUiState(panelOpen = true, agents = Loadable.Ready(sample)), rec.actions))
+        compose.waitForIdle()
+        // The sheet covers the scrim's centre: tap the strip the sheet leaves at the start edge.
+        compose.onNodeWithContentDescription("Close navigation menu").performTouchInput { click(Offset(4f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(listOf("close"), rec.calls)
     }
 
     @Test

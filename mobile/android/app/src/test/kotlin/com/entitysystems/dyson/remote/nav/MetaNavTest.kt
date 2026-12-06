@@ -9,7 +9,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.protocol.SessionDto
@@ -165,4 +168,80 @@ class WorkDirDrawerUiTest {
         compose.waitForIdle()
         compose.onNodeWithTag("S11").assertIsDisplayed()
     }
+
+    /** Host open from the start, [open] mirrors AppNav's menuOpen; picks close it like AppNav does. */
+    private fun openHost(calls: MutableList<String>, openState: androidx.compose.runtime.MutableState<Boolean>, onDispatcher: (androidx.activity.OnBackPressedDispatcher) -> Unit = {}) = compose.setContent {
+        onDispatcher(androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher)
+        DysonTheme {
+            WorkDirDrawerHost(
+                open = openState.value,
+                onClose = { calls += "close"; openState.value = false },
+                drawerContent = {
+                    WorkDirDrawerSheet(
+                        "Desk", dirs, "w1", null, null,
+                        onPick = { calls += "pick:${it.id}"; openState.value = false },
+                        onAllSessions = { calls += "sessions"; openState.value = false },
+                        onHosts = { calls += "hosts"; openState.value = false },
+                    )
+                },
+                content = { androidx.compose.material3.Text("body") },
+            )
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w600dp-h800dp") // the default 320 dp window is narrower than the sheet: no scrim would show
+    fun aScrimTapClosesTheDrawer() {
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        openHost(mutableListOf(), open)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11").assertIsDisplayed()
+        // The scrim fills the window and the sheet draws over its start side: tap the end edge, which only the scrim covers.
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Close navigation menu")).performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 4f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+    }
+
+    @Test
+    fun aLeftSwipeClosesTheDrawer() {
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        openHost(mutableListOf(), open)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+    }
+
+    @Test
+    fun systemBackClosesTheDrawer() {
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        openHost(mutableListOf(), open) { dispatcher = it }
+        compose.waitForIdle()
+        compose.runOnUiThread { dispatcher!!.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+    }
+
+    private fun pickAndExpectClosed(pick: () -> Unit) {
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        openHost(mutableListOf(), open)
+        compose.waitForIdle()
+        pick()
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+    }
+
+    @Test
+    fun choosingTheCurrentWorkDirectoryClosesTheDrawer() = pickAndExpectClosed { compose.onNodeWithText("Alpha").performClick() }
+
+    @Test
+    fun choosingAllSessionsClosesTheDrawer() = pickAndExpectClosed { compose.onNodeWithTag("S11.c").performClick() }
+
+    @Test
+    fun choosingSwitchDesktopClosesTheDrawer() = pickAndExpectClosed { compose.onNodeWithTag("S11.d").performClick() }
 }

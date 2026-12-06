@@ -1,10 +1,12 @@
 package com.entitysystems.dyson.remote.nav
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -62,8 +64,12 @@ internal fun WorkDirDrawerHost(
         drawerState = drawerState,
         gesturesEnabled = drawerState.isOpen, // the menu button opens it; an edge swipe must not fight the system back gesture
         drawerContent = {
-            // Not composed while closed, so a closed drawer has no nodes for TalkBack or tests.
-            if (drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open) drawerContent()
+            // The slot keeps a minimum width while empty: the drawer derives its Open/Closed anchors from the measured slot width, and a
+            // sheet that vanishes on close measures 0 wide, collapses both anchors to one offset and snaps the state back to Open.
+            Box(Modifier.widthIn(min = 256.dp)) { // 256 dp = M3 ModalDrawerSheet minimum width
+                // Not composed while closed, so a closed drawer has no nodes for TalkBack or tests.
+                if (drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open) drawerContent()
+            }
         },
         content = content,
     )
