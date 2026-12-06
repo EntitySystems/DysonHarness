@@ -160,6 +160,18 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun closeWhileTheVersionCheckIsPendingStillReconnects(): Unit = runBlocking {
+        // SignalR cancels the pending GetServerInfo with its own CancellationException; the loop must survive it.
+        val server = FakeHubServer().apply { closeOnInvocation = true }
+        rig(server).use { r ->
+            r.start()
+            withTimeout(15_000) { while (r.backoffAttempts.size < 2) delay(20) }
+            assertTrue(server.negotiateCount.get() >= 2)
+            assertEquals(0, r.manager.connectedEpoch.value)
+        }
+    }
+
+    @Test
     fun backgroundingStopsAfterTheGraceAndForegroundReconnects(): Unit = runBlocking {
         rig().use { r ->
             r.start()

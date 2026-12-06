@@ -40,6 +40,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.rx3.await
@@ -445,7 +447,10 @@ class HubConnectionManager(
                 HubResult.Ok("")
             }
         } catch (e: CancellationException) {
-            throw e
+            // SignalR cancels a pending call with its own CancellationException when the connection closes cleanly:
+            // that is a dying connection, not our cancellation. Only a cancelled caller rethrows.
+            currentCoroutineContext().ensureActive()
+            HubResult.NotConnected
         } catch (e: HubException) {
             HubResult.Failed(e.message ?: "hub_error")
         } catch (_: Exception) {
