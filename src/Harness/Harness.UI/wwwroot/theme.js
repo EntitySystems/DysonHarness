@@ -371,6 +371,17 @@ window.dysonChat = {
     requestAnimationFrame(function () {
       self.scrollToBottom(el);
     });
+  },
+  /**
+   * Re-read stick from the current scroll position, then scroll only if near the bottom.
+   * A render that grew the log without a scroll event (first live item, a question answer,
+   * the reveal folding spans) otherwise keeps the attach-time stick and yanks the user down.
+   */
+  scrollToBottomIfNear: function (el, thresholdPx) {
+    if (!el) return;
+    var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
+    el._dysonStick = this.isNearBottom(el, threshold);
+    this.scrollToBottom(el);
   }
 };
 
@@ -389,5 +400,12 @@ window.dysonChat = {
   var top = el.scrollTop;
   window.dysonChat.scrollToBottom(el);
   console.assert(el.scrollTop === top, "dysonChat: no auto-scroll while unstuck");
+  // 80px near-bottom: a small lift still follows; further up does not, even if stick was stale.
+  el.scrollTop = 400 - 40 - 40;
+  window.dysonChat.scrollToBottomIfNear(el, 80);
+  console.assert(el.scrollTop === el.scrollHeight, "dysonChat: follow when within 80px");
+  el.scrollTop = 0;
+  window.dysonChat.scrollToBottomIfNear(el, 80);
+  console.assert(el.scrollTop === 0, "dysonChat: hold when scrolled up");
   el.remove();
 })();
