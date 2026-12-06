@@ -2,6 +2,9 @@ package com.entitysystems.dyson.remote.hub
 
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDetailDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
@@ -21,6 +24,11 @@ class RemoteHub(private val manager: HubConnectionManager) {
     suspend fun getServerInfo() = call(ServerInfo.serializer(), "GetServerInfo")
     suspend fun listWorkDirectories() = call(ListSerializer(WorkDirectoryDto.serializer()), "ListWorkDirectories")
     suspend fun listSessions(workDirectoryId: String) = call(ListSerializer(SessionDto.serializer()), "ListSessions", workDirectoryId)
+
+    // Meta panel (C21, C22): read-only.
+    suspend fun listMetaAgents(sessionId: String) = call(MetaAgentsDto.serializer(), "ListMetaAgents", sessionId)
+    suspend fun listPlans(workDirectoryId: String) = call(ListSerializer(PlanDto.serializer()), "ListPlans", workDirectoryId)
+    suspend fun getPlan(workDirectoryId: String, planId: Long) = call(PlanDetailDto.serializer(), "GetPlan", workDirectoryId, planId)
 
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
         call(ConversationDto.serializer(), "GetConversation", sessionId, beforeTurnId, sinceTurnId, limit)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
@@ -81,6 +84,8 @@ fun ConversationScreen(
     onLoadOlder: () -> Unit,
     onAnswer: (questionId: String, selected: List<String>, customText: String?) -> Unit,
     modifier: Modifier = Modifier,
+    /** Non-null only for Meta roots: adds the S6.g toggle and hosts the S10 panel. */
+    meta: MetaPanelUi? = null,
 ) {
     val listState = rememberLazyListState()
     val busy = state.isBusy
@@ -90,7 +95,7 @@ fun ConversationScreen(
             lowestVisibleOpenQuestion(listState.layoutInfo.visibleItemsInfo.map { it.key }, state.turns, state.submitting)
         }
     }
-    Scaffold(
+    val screen: @Composable () -> Unit = { Scaffold(
         modifier = modifier.testTag("S6"),
         topBar = {
             TopAppBar(
@@ -106,6 +111,17 @@ fun ConversationScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                    }
+                },
+                actions = {
+                    if (meta != null) {
+                        val state = stringResource(if (meta.state.panelOpen) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+                        IconButton(
+                            onClick = meta.actions.onToggle,
+                            modifier = Modifier.testTag("S6.g").semantics { stateDescription = state },
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.List, contentDescription = stringResource(R.string.meta_panel_open))
+                        }
                     }
                 },
             )
@@ -137,7 +153,8 @@ fun ConversationScreen(
                 fieldEnabled = !state.loading,
             )
         }
-    }
+    } }
+    if (meta == null) screen() else MetaPanelHost(meta, screen)
 }
 
 @Composable

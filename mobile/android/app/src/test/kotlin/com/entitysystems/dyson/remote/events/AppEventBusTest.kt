@@ -146,6 +146,13 @@ class AppEventBusTest {
     }
 
     @Test
+    fun metaPanelTopicsAreNamedAndSizedForSnapshots() {
+        assertEquals("meta/s/agents", Topics.metaAgents("s").name)
+        assertEquals("plans/wd", Topics.plans("wd").name)
+        assertEquals(listOf(16, 16), listOf(Topics.metaAgents("s"), Topics.plans("wd")).map { it.buffer })
+    }
+
+    @Test
     fun hubLifecyclePublishesVisibilityBeforeTouchingTheManager() = runTest(UnconfinedTestDispatcher()) {
         val bus = AppEventBus()
         val scope = kotlinx.coroutines.CoroutineScope(Job())

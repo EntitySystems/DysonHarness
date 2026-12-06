@@ -8,6 +8,9 @@ import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
 import com.entitysystems.dyson.remote.protocol.InfoDto
 import com.entitysystems.dyson.remote.protocol.MeDto
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDetailDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.ProblemDetails
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
@@ -65,6 +68,17 @@ class ProtocolFixturesTest {
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<SessionStatusDto>(a[1].toString())
         },
+        "hub-meta-agents.json" to { s -> DysonJson.decodeFromString<MetaAgentsDto>(s) },
+        "hub-plans.json" to { s -> DysonJson.decodeFromString<List<PlanDto>>(s) },
+        "hub-plan.json" to { s -> DysonJson.decodeFromString<PlanDetailDto>(s) },
+        "hub-event-meta-agents-changed.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<MetaAgentsDto>(a[1].toString())
+        },
+        "hub-event-plans-changed.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<List<PlanDto>>(a[1].toString())
+        },
     )
 
     @Test
@@ -108,6 +122,24 @@ class ProtocolFixturesTest {
         assertEquals("Meta Agent", s[1].agentMode)
         assertTrue(s[1].isMetaAgent)
         assertEquals(2, s[0].queuedCount)
+    }
+
+    @Test
+    fun metaPanelPayloadsKeepTheirTreeAndArchiveMarker() {
+        val agents = DysonJson.decodeFromString<MetaAgentsDto>(Fixtures.text("hub-meta-agents.json")).agents
+        assertEquals(2, agents.size)
+        assertEquals(2, agents[0].children.size)
+        assertEquals(2, agents[0].todoDone); assertEquals(5, agents[0].todoTotal)
+        assertNull(agents[1].activity) // persisted nodes carry no live fields
+        assertEquals("Failed", agents[1].children.single().status)
+        assertEquals("Dyson Bug Review", agents[1].children.single().agentMode)
+        val plans = DysonJson.decodeFromString<List<PlanDto>>(Fixtures.text("hub-plans.json"))
+        assertEquals(listOf(14L, 13L, 12L, 11L, 9L), plans.map { it.id })
+        assertEquals(listOf(9L), plans.filter { it.archivedUtc != null }.map { it.id })
+        plans.forEach { assertNotNull(parseUtc(it.updatedUtc)) }
+        val plan = DysonJson.decodeFromString<PlanDetailDto>(Fixtures.text("hub-plan.json"))
+        assertEquals(14L, plan.id)
+        assertTrue(plan.markdown.isNotBlank())
     }
 
     @Test
