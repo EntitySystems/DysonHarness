@@ -3117,7 +3117,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         return list.IsError
             ? Result<DysonSessionSummary?, string>.AsError(list.Error)
             : Result<DysonSessionSummary?, string>.AsValue(
-                MetaAgentSessionLocator.SelectExisting(list.Value));
+                DysonMetaAgentRoots.SelectCurrent(list.Value));
     }
 
     public async Task<VoidResult<string>> DeleteSessionAsync(
@@ -3279,11 +3279,72 @@ public sealed class DysonUiHost : IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         _workDirectories.ListAsync(cancellationToken);
 
-    public async Task<VoidResult<string>> StartNewSessionAsync(
+    /// <summary>
+    /// Ordinary New session. Meta / spawn-only / blank modes become Work (<see cref="DysonAgentModes.ForNewRootSession"/>);
+    /// the Meta Agent root is only opened through <see cref="OpenMetaAgentRootAsync"/>.
+    /// </summary>
+    public Task<VoidResult<string>> StartNewSessionAsync(
         string agentMode = DysonAgentModes.Work,
         Guid? modelSlugId = null,
         Guid? workDirectoryId = null,
+        CancellationToken cancellationToken = default) =>
+        StartNewSessionCoreAsync(
+            DysonAgentModes.ForNewRootSession(agentMode),
+            modelSlugId,
+            workDirectoryId,
+            cancellationToken);
+
+    /// <summary>
+    /// Find-or-create the work directory's Meta Agent root and focus it. Concurrent callers (circuits, windows)
+    /// share one root: creation is serialized in-process and guarded in storage across processes.
+    /// </summary>
+    public async Task<VoidResult<string>> OpenMetaAgentRootAsync(
+        Guid workDirectoryId,
+        Guid? modelSlugId = null,
         CancellationToken cancellationToken = default)
+    {
+        LastError = null;
+        if (workDirectoryId == Guid.Empty)
+        {
+            LastError = "Select a work directory before opening the Meta Agent.";
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return new VoidResult<string>(LastError);
+        }
+
+        var opened = await DysonMetaAgentRoots.GetOrCreateAsync(
+                _sessions,
+                workDirectoryId,
+                async ct =>
+                {
+                    var started = await StartNewSessionCoreAsync(
+                            DysonAgentModes.MetaAgent, modelSlugId, workDirectoryId, ct)
+                        .ConfigureAwait(false);
+                    if (started.IsError)
+                        return Result<Guid, string>.AsError(started.Error);
+                    return ActiveSessionId is Guid id
+                        ? Result<Guid, string>.AsValue(id)
+                        : Result<Guid, string>.AsError("Could not open the Meta Agent session.");
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (opened.IsError)
+        {
+            LastError = opened.Error;
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return new VoidResult<string>(opened.Error);
+        }
+
+        if (opened.Value.Created || ActiveSessionId == opened.Value.Id)
+            return VoidResult<string>.Success;
+
+        return await ResumeSessionAsync(opened.Value.Id, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<VoidResult<string>> StartNewSessionCoreAsync(
+        string agentMode,
+        Guid? modelSlugId,
+        Guid? workDirectoryId,
+        CancellationToken cancellationToken)
     {
         LastError = null;
 

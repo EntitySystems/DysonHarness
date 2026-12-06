@@ -145,11 +145,11 @@ public class MetaChatItemsTests
             LastActivityUtc = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc),
         };
 
-        var picked = MetaAgentSessionLocator.SelectExisting([work, child, older, newer]);
+        var picked = DysonMetaAgentRoots.SelectCurrent([work, child, older, newer]);
         Assert.NotNull(picked);
         Assert.Equal(newer.Id, picked.Id);
 
-        Assert.Null(MetaAgentSessionLocator.SelectExisting([work]));
+        Assert.Null(DysonMetaAgentRoots.SelectCurrent([work]));
     }
 
     [Fact]

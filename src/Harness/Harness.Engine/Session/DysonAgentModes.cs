@@ -42,4 +42,25 @@ public static class DysonAgentModes
         SecurityReview,
         BugReview,
     ];
+
+    /// <summary>
+    /// Mode for an ordinary "New session". Page-launched / spawn-only / harness modes (Meta Agent,
+    /// Meta Agent Drone, Voice sidecar, Explore, Drone) and blank fall back to <see cref="Work"/>;
+    /// composer modes and custom-agent keys pass through. Only the Meta Agent page opens a Meta root.
+    /// </summary>
+    public static string ForNewRootSession(string? mode)
+    {
+        var trimmed = mode?.Trim();
+        if (string.IsNullOrEmpty(trimmed)
+            || DysonSessionPolicy.IsMetaAgent(trimmed)
+            || DysonSessionPolicy.IsVoiceSidecar(trimmed)
+            || string.Equals(trimmed, MetaAgentDrone, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, Explore, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, Drone, StringComparison.OrdinalIgnoreCase))
+        {
+            return Work;
+        }
+
+        return trimmed;
+    }
 }

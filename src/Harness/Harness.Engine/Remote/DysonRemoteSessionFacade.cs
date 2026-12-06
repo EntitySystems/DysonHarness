@@ -54,7 +54,10 @@ public sealed class DysonRemoteSessionFacade
         return Result<IReadOnlyList<WorkDirectoryDto>, string>.AsValue(dtos);
     }
 
-    /// <summary>Root sessions of the work directory (Meta Agent included), newest activity first.</summary>
+    /// <summary>
+    /// Root sessions of the work directory, newest activity first. Legacy duplicate Meta Agent roots collapse to
+    /// the one the desktop uses (<see cref="DysonMetaAgentRoots.SelectCurrent"/>); older ids still load by id.
+    /// </summary>
     public async Task<Result<IReadOnlyList<SessionDto>, string>> ListSessionsAsync(
         Guid workDirectoryId,
         CancellationToken cancellationToken = default)
@@ -78,8 +81,10 @@ public sealed class DysonRemoteSessionFacade
             return Result<IReadOnlyList<SessionDto>, string>.AsError(listed.Error);
 
         var live = runtime.Value;
+        var currentMeta = DysonMetaAgentRoots.SelectCurrent(listed.Value);
         IReadOnlyList<SessionDto> dtos = listed.Value
-            .OrderByDescending(s => s.LastActivityUtc)
+            .Where(s => !DysonSessionPolicy.IsMetaAgent(s.AgentMode) || s.Id == currentMeta?.Id)
+            .Order(DysonMetaAgentRoots.Comparer)
             .Select(s => new SessionDto(
                 s.Id,
                 s.Title,
