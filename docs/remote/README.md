@@ -97,6 +97,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
   - `sinceTurnId`: **catch-up**, inclusive. It returns that turn and every newer one. `hasMore` true means call again with the last returned id.
   - An unknown cursor id is a `HubException` `unknown_turn`; the client then reloads with no cursor.
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
+- New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -116,7 +117,8 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount? }`.
+- `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
 - v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
@@ -172,6 +174,40 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 
 **Auth.** Unchanged: the same bearer and `[Authorize]`, no new claims. A paired device already sees every work directory and session, so this adds no new trust boundary.
 
+### Mobile improvements (additive, plan 446)
+
+All additive: `api` stays 1, nulls are omitted, old clients ignore the new fields and events, and old servers answer a new method with a `HubException` (clients treat that as "feature unavailable").
+
+**C23: image prompts**
+- `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` returns the same `{ turnId, queued, clientMessageId? }` as `SendPrompt`. It is a new method, because a fourth positional argument on `SendPrompt` would break the arity for old clients.
+- `images` is `[{ fileName?, dataBase64 }]`, 1 to 4 entries. `dataBase64` is the raw image bytes in base64 (no `data:` prefix), at most 5 MB decoded. The server re-encodes each image to JPEG (`DysonUserImageFactory.CreateFromBytes`) and attaches it to the turn like a desktop composer image.
+- `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
+- Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
+- The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) so a request stays well below that.
+- `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show an attachment chip.
+
+**C24: model and effort**
+- `GetSessionModel(sessionId)` returns `{ current, models }`:
+  - `ModelOptionDto` is `{ slug, label, efforts[], defaultEffort?, effort? }`. `label` is the desktop format `Alias · Provider / slug`. `efforts` are the slug's reasoning modes (may be empty: no effort choice). `effort?` is the session's current effort and appears only on `current`.
+  - `models` lists the enabled slugs of the session's provider kind (OpenAI-compatible). `current.slug` is usually one of them.
+- `SetSessionModel(sessionId, slug, effort?)` switches the session and returns the same `{ current, models }` shape. `slug` is a `models[].slug`. `effort` is one of that slug's `efforts`; omit it for the slug default. A busy session applies the change at its next provider request, and `current` already reports the new choice.
+- Errors: `model_switch_unsupported` (the session's provider is not OpenAI-compatible), `unknown_model`, `unknown_effort`.
+
+**C25: open the Meta root**
+- `OpenMetaSession(workDirectoryId)` returns a `SessionDto` (same shape as `ListSessions` rows). It finds the work directory's current Meta Agent root (the one `ListSessions` returns) or creates it, so concurrent callers share one root. This is the only session creation mobile offers.
+- It fails with a `HubException` carrying the engine's message (for example when no provider is configured on the desktop).
+
+**C26: Meta transcript projection**
+- For a **root Meta session** only (`agentMode` Meta Agent, no parent), `GetConversation` and `TurnUpserted` show the same transcript as the desktop Meta chat. Every other session is unchanged.
+- A turn is **visible** when it makes at least one desktop chat bubble: a `Normal` turn with instruction text, images or a hidden attachment block that is not a pipeline status batch; a non-blank injected user comment; a `DisplayInfo` turn with text. Everything else (`SubagentReportProcessing`, other harness kinds, pipeline text) is hidden. Mobile also hides `DisplayInfo` text starting with `[spoken] ` (the desktop keeps it).
+- `[voice input] ` `DisplayInfo` turns keep `kind` `DisplayInfo`, but `instruction` is the text without the prefix and `assistantText` is omitted, so a client draws a user bubble.
+- Paging counts visible turns: `limit` is a number of visible turns and `hasMore` is true when more visible turns exist in that direction.
+- **Cursors** (`beforeTurnId`, `sinceTurnId`) resolve against the full turn list, so an id the client never received (a hidden turn) is still a valid cursor. Only an id absent from the session is `unknown_turn`.
+- The live feed never pushes a hidden turn for a root Meta session.
+
+**Answered questions arrive live**
+- `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
+
 ### Client checklist (both apps)
 
 1. **Pin before anything.** TLS pinning to `fp` (TXT), or to the user-confirmed `info.fingerprint` for manual entry, is mandatory before any pairing call, and on every later request and WebSocket. On a mismatch, do not send anything.
@@ -188,9 +224,9 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - `RequestSecureData`.
 - Tool-call detail.
 - Todo lists and scratch.
-- Image or file attachments.
-- Model and mode switching.
-- Creating sessions and work directories.
+- File attachments (images shipped in C23).
+- Mode switching (model and effort switching shipped in C24).
+- Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
 - Push notifications.
 
 ## Architecture

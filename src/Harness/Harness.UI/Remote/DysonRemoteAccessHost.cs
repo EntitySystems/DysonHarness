@@ -331,9 +331,10 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             if (forwardFrom.GetService<DysonRemoteSessionFacade>() is { } facade)
                 services.AddSingleton(facade);
             // JSON hub protocol, default keep-alive (15 s) and client timeout (30 s); nulls omitted like the HTTP API.
-            // 20,000-char prompts can exceed the 32 KB default as JSON (non-ASCII/escapes); over the limit SignalR
-            // drops the whole connection instead of returning an error.
-            services.AddSignalR(o => o.MaximumReceiveMessageSize = 256 * 1024)
+            // 20,000-char prompts can exceed the 32 KB default as JSON (non-ASCII/escapes), and SendPromptWithImages
+            // carries up to 4 base64 images; over the limit SignalR drops the whole connection instead of returning
+            // an error. Only paired, authenticated devices reach the hub. Clients downscale images first (C23).
+            services.AddSignalR(o => o.MaximumReceiveMessageSize = 8 * 1024 * 1024)
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
             services.AddSingleton<DysonRemoteHubConnections>();
             services.AddSingleton(new DysonRemoteServerInfo(

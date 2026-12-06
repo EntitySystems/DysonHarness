@@ -7,8 +7,12 @@ import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.hub.RemoteHub
 import com.entitysystems.dyson.remote.protocol.ConversationDto
+import com.entitysystems.dyson.remote.protocol.CurrentModelDto
+import com.entitysystems.dyson.remote.protocol.ImageUploadDto
+import com.entitysystems.dyson.remote.protocol.ModelOptionDto
 import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
+import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.parseUtc
 import java.time.Instant
@@ -34,8 +38,11 @@ interface ConversationHub {
     suspend fun unsubscribe(sessionId: String): HubResult<Unit>
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?): HubResult<ConversationDto>
     suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?): HubResult<SendPromptResult>
+    suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>): HubResult<SendPromptResult>
     suspend fun cancelPrompt(sessionId: String): HubResult<Unit>
     suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit>
+    suspend fun getSessionModel(sessionId: String): HubResult<SessionModelDto>
+    suspend fun setSessionModel(sessionId: String, slug: String, effort: String?): HubResult<SessionModelDto>
 }
 
 fun RemoteHub.asConversationHub(): ConversationHub {
@@ -48,6 +55,10 @@ fun RemoteHub.asConversationHub(): ConversationHub {
             hub.getConversation(sessionId, beforeTurnId, sinceTurnId, limit)
         override suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?) =
             hub.sendPrompt(sessionId, text, clientMessageId)
+        override suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>) =
+            hub.sendPromptWithImages(sessionId, text, clientMessageId, images)
+        override suspend fun getSessionModel(sessionId: String) = hub.getSessionModel(sessionId)
+        override suspend fun setSessionModel(sessionId: String, slug: String, effort: String?) = hub.setSessionModel(sessionId, slug, effort)
         override suspend fun cancelPrompt(sessionId: String) = hub.cancelPrompt(sessionId)
         override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?) =
             hub.answerQuestion(sessionId, questionId, selected, customText)
@@ -61,6 +72,40 @@ data class PendingSend(
     val queued: Boolean = false,
     val turnId: String? = null,
     val failed: Boolean = false,
+    /** C23: kept so a failed send can be retried and the bubble can show its image chip. */
+    val images: List<PreparedImage> = emptyList(),
+)
+
+/** S6.f model button and S6.h sheet. [supported] is false until GetSessionModel succeeds, and again after `model_switch_unsupported`. */
+data class ModelUiState(
+    val supported: Boolean = false,
+    val current: CurrentModelDto? = null,
+    val models: List<ModelOptionDto> = emptyList(),
+    val sheetOpen: Boolean = false,
+    val selectedSlug: String? = null,
+    val selectedEffort: String? = null,
+    val applying: Boolean = false,
+    val error: Boolean = false,
+)
+
+/** What the S6 screen can ask of the ViewModel besides the basics; [None] keeps previews and tests simple. */
+class ConversationActions(
+    val onImages: (PreparedBatch) -> Unit,
+    val onRemoveImage: (String) -> Unit,
+    val onModelOpen: () -> Unit,
+    val onModelDismiss: () -> Unit,
+    val onModelSelect: (String) -> Unit,
+    val onModelEffort: (String) -> Unit,
+    val onModelApply: () -> Unit,
+) {
+    companion object {
+        val None = ConversationActions({}, {}, {}, {}, {}, {}, {})
+    }
+}
+
+fun ConversationViewModel.actions() = ConversationActions(
+    onImages = ::onImages, onRemoveImage = ::onRemoveImage, onModelOpen = ::onModelOpen, onModelDismiss = ::onModelDismiss,
+    onModelSelect = ::onModelSelect, onModelEffort = ::onModelEffort, onModelApply = ::onModelApply,
 )
 
 data class ConversationUiState(
@@ -79,6 +124,11 @@ data class ConversationUiState(
     val submitting: Set<String> = emptySet(),
     /** Question ids whose last AnswerQuestion failed. */
     val questionErrors: Set<String> = emptySet(),
+    /** C23: images picked for the next prompt (already downscaled and encoded). */
+    val attachments: List<PreparedImage> = emptyList(),
+    /** An image could not be read, or more than [MAX_IMAGES] were picked. */
+    val attachError: Boolean = false,
+    val model: ModelUiState = ModelUiState(),
 ) {
     /** ponytail: before the first SessionStatus event, a trailing unfinished turn is the only busy signal; ceiling: one status push late. */
     val isBusy: Boolean get() = busy ?: (turns.lastOrNull()?.let { it.completedUtc == null } ?: false)
@@ -147,6 +197,7 @@ class ConversationViewModel(
             return
         }
         _state.update { it.copy(error = false) }
+        viewModelScope.launch { loadModel() }
         if (held.isEmpty()) return loadNewest(replace = false)
         var since = (held.firstOrNull { it.completedUtc == null } ?: held.last()).id
         while (true) {
@@ -209,26 +260,43 @@ class ConversationViewModel(
     fun onDraftChange(text: String) = _state.update { it.copy(draft = text.take(MAX_MESSAGE_CHARS)) }
 
     fun onSend() {
-        val text = _state.value.draft
-        if (text.isBlank()) return
-        _state.update { it.copy(draft = "", sendError = false) }
-        send(text)
+        val s = _state.value
+        val text = s.draft
+        val images = s.attachments
+        if (text.isBlank() && images.isEmpty()) return
+        _state.update { it.copy(draft = "", attachments = emptyList(), attachError = false, sendError = false) }
+        send(text, images)
     }
+
+    /** Adds the prepared pick to the strip, up to [MAX_IMAGES] in all. */
+    fun onImages(batch: PreparedBatch) {
+        _state.update { s ->
+            val room = (MAX_IMAGES - s.attachments.size).coerceAtLeast(0)
+            s.copy(attachments = s.attachments + batch.images.take(room), attachError = batch.failed > 0 || batch.images.size > room)
+        }
+    }
+
+    fun onRemoveImage(id: String) = _state.update { s -> s.copy(attachments = s.attachments.filterNot { it.id == id }, attachError = false) }
 
     /** Re-sends a failed bubble's text under a fresh clientMessageId and drops the failed bubble. */
     fun onRetrySend(clientMessageId: String) {
         val p = _state.value.pending.firstOrNull { it.clientMessageId == clientMessageId } ?: return
         _state.update { s ->
-            s.copy(pending = s.pending - p, sendError = false, draft = if (s.draft == p.text) "" else s.draft)
+            s.copy(
+                pending = s.pending - p, sendError = false, draft = if (s.draft == p.text) "" else s.draft,
+                attachments = if (s.attachments == p.images) emptyList() else s.attachments,
+            )
         }
-        send(p.text)
+        send(p.text, p.images)
     }
 
-    private fun send(text: String) {
+    private fun send(text: String, images: List<PreparedImage> = emptyList()) {
         val id = newId()
-        _state.update { it.copy(pending = it.pending + PendingSend(id, text)) }
+        _state.update { it.copy(pending = it.pending + PendingSend(id, text, images = images)) }
         viewModelScope.launch {
-            when (val r = hub.sendPrompt(sessionId, text, id)) {
+            val result = if (images.isEmpty()) hub.sendPrompt(sessionId, text, id)
+            else hub.sendPromptWithImages(sessionId, text.ifBlank { null }, id, images.map { ImageUploadDto(it.fileName, it.dataBase64) })
+            when (val r = result) {
                 is HubResult.Ok -> _state.update { s ->
                     val echoed = s.turns.any { it.id == r.value.turnId || it.clientMessageId == id }
                     s.copy(
@@ -239,7 +307,8 @@ class ConversationViewModel(
                 else -> _state.update { s ->
                     s.copy(
                         pending = s.pending.map { if (it.clientMessageId == id) it.copy(failed = true) else it },
-                        draft = if (s.draft.isBlank()) text else s.draft, // the text is kept
+                        draft = if (s.draft.isBlank()) text else s.draft, // the text and images are kept
+                        attachments = if (s.attachments.isEmpty()) images else s.attachments,
                         sendError = true,
                     )
                 }
@@ -256,7 +325,7 @@ class ConversationViewModel(
         val custom = customText?.takeIf { it.isNotBlank() }
         _state.update { it.copy(submitting = it.submitting + questionId, questionErrors = it.questionErrors - questionId) }
         viewModelScope.launch {
-            when (hub.answerQuestion(sessionId, questionId, selected, custom)) {
+            when (val r = hub.answerQuestion(sessionId, questionId, selected, custom)) {
                 is HubResult.Ok -> _state.update { s ->
                     // Shown as answered at once; the next TurnUpserted carries the server's copy.
                     val answer = QuestionAnswerDto(selected, custom, now().toString())
@@ -265,7 +334,79 @@ class ConversationViewModel(
                         submitting = s.submitting - questionId,
                     )
                 }
-                else -> _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors + questionId) }
+                // Answered elsewhere first (desktop or another phone): show the stored answer instead of an error.
+                is HubResult.Failed -> if (r.message.contains("already answered", ignoreCase = true)) refetchAnswered(questionId) else questionFailed(questionId)
+                HubResult.NotConnected -> questionFailed(questionId)
+            }
+        }
+    }
+
+    private fun questionFailed(questionId: String) =
+        _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors + questionId) }
+
+    /** Reloads the turn that holds [questionId] so the card renders the stored answer read-only. */
+    private suspend fun refetchAnswered(questionId: String) {
+        val turnId = _state.value.turns.firstOrNull { it.question?.id == questionId }?.id
+        val r = if (turnId == null) null else hub.getConversation(sessionId, null, turnId, null)
+        if (r is HubResult.Ok) {
+            applyTurns(r.value.turns)
+            _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors - questionId) }
+        } else {
+            questionFailed(questionId)
+        }
+    }
+
+    // Model + effort (C24)
+
+    private fun SessionModelDto.toUi(prev: ModelUiState): ModelUiState {
+        val keep = prev.sheetOpen
+        return ModelUiState(
+            supported = true, current = current, models = models, sheetOpen = keep,
+            selectedSlug = if (keep) prev.selectedSlug else current.slug,
+            selectedEffort = if (keep) prev.selectedEffort else current.effort,
+        )
+    }
+
+    private suspend fun loadModel() {
+        when (val r = hub.getSessionModel(sessionId)) {
+            is HubResult.Ok -> _state.update { it.copy(model = r.value.toUi(it.model)) }
+            is HubResult.Failed -> if (r.message.contains("model_switch_unsupported")) _state.update { it.copy(model = ModelUiState()) }
+            HubResult.NotConnected -> Unit
+        }
+    }
+
+    fun onModelOpen() = _state.update { s ->
+        val m = s.model
+        if (!m.supported || m.current == null) s
+        else s.copy(model = m.copy(sheetOpen = true, selectedSlug = m.current.slug, selectedEffort = m.current.effort, error = false))
+    }
+
+    fun onModelDismiss() = _state.update { it.copy(model = it.model.copy(sheetOpen = false, error = false)) }
+
+    /** Picking another model resets the effort to that model's default (null when it has none). */
+    fun onModelSelect(slug: String) = _state.update { s ->
+        val m = s.model
+        if (m.selectedSlug == slug) s
+        else {
+            val opt = m.options().firstOrNull { it.slug == slug }
+            s.copy(model = m.copy(selectedSlug = slug, selectedEffort = if (slug == m.current?.slug) m.current.effort else opt?.defaultEffort, error = false))
+        }
+    }
+
+    fun onModelEffort(effort: String) = _state.update { it.copy(model = it.model.copy(selectedEffort = effort, error = false)) }
+
+    fun onModelApply() {
+        val m = _state.value.model
+        val slug = m.selectedSlug ?: return
+        if (m.applying) return
+        _state.update { it.copy(model = it.model.copy(applying = true, error = false)) }
+        viewModelScope.launch {
+            when (val r = hub.setSessionModel(sessionId, slug, m.selectedEffort)) {
+                is HubResult.Ok -> _state.update { it.copy(model = r.value.toUi(it.model.copy(sheetOpen = false))) }
+                is HubResult.Failed ->
+                    if (r.message.contains("model_switch_unsupported")) _state.update { it.copy(model = ModelUiState()) }
+                    else _state.update { it.copy(model = it.model.copy(applying = false, error = true)) }
+                HubResult.NotConnected -> _state.update { it.copy(model = it.model.copy(applying = false, error = true)) }
             }
         }
     }

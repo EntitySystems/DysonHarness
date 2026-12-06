@@ -23,6 +23,23 @@ public sealed record SendPromptResultDto(Guid TurnId, bool Queued, string? Clien
 
 public sealed record SessionStatusDto(string Status, bool IsBusy, int QueuedCount);
 
+/// <summary>One image of <c>SendPromptWithImages</c> (C23). <see cref="DataBase64"/> is the raw image bytes, base64 (no data-URL prefix).</summary>
+public sealed record PromptImageDto(string? FileName, string DataBase64);
+
+/// <summary>
+/// One selectable model (C24). <see cref="Efforts"/> are the slug's reasoning modes; <see cref="Effort"/> is the
+/// session's current effort and only set on <see cref="SessionModelDto.Current"/>.
+/// </summary>
+public sealed record ModelOptionDto(
+    string Slug,
+    string Label,
+    IReadOnlyList<string> Efforts,
+    string? DefaultEffort,
+    string? Effort);
+
+/// <summary><c>GetSessionModel</c> / <c>SetSessionModel</c> result (C24).</summary>
+public sealed record SessionModelDto(ModelOptionDto Current, IReadOnlyList<ModelOptionDto> Models);
+
 /// <summary>Full snapshot of one turn. <see cref="Kind"/> is the <see cref="DysonAgentTurnKind"/> name.</summary>
 public sealed record TurnDto(
     Guid Id,
@@ -34,7 +51,8 @@ public sealed record TurnDto(
     DateTime? CompletedUtc,
     int ToolCallCount,
     string? ClientMessageId,
-    QuestionDto? Question);
+    QuestionDto? Question,
+    int? ImageCount = null);
 
 public sealed record QuestionDto(
     Guid Id,

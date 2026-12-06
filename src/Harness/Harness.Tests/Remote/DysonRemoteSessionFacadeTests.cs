@@ -115,6 +115,143 @@ public class DysonRemoteSessionFacadeTests
         Assert.Null(DysonRemoteSessionFacade.ToTurnDto(turn).ClientMessageId);
     }
 
+    // ---- C26 Meta projection ----------------------------------------------------------------
+
+    private static DysonAgentTurn Display(string text) => new()
+    {
+        Kind = DysonAgentTurnKind.DisplayInfo,
+        AssistantText = text,
+        StartedUtc = DateTime.UtcNow,
+    };
+
+    private static DysonAgentTurn Hidden() => new()
+    {
+        Kind = DysonAgentTurnKind.SubagentReportProcessing,
+        Instruction = "# Subagent report",
+        StartedUtc = DateTime.UtcNow,
+    };
+
+    [Fact]
+    public void IsRemoteVisible_follows_the_desktop_rule_and_hides_spoken()
+    {
+        var pipeline = DysonAgentSession.CreateNormalTurn(DysonInjectedUserComments.PipelineMarker + " batch");
+
+        Assert.True(DysonRemoteSessionFacade.IsRemoteVisible(DysonAgentSession.CreateNormalTurn("hi")));
+        Assert.True(DysonRemoteSessionFacade.IsRemoteVisible(Display("Dispatched a drone.")));
+        Assert.True(DysonRemoteSessionFacade.IsRemoteVisible(Display(DysonVoiceMode.InputPrefix + "open the plan")));
+        Assert.False(DysonRemoteSessionFacade.IsRemoteVisible(Hidden()));
+        Assert.False(DysonRemoteSessionFacade.IsRemoteVisible(pipeline));
+        Assert.False(DysonRemoteSessionFacade.IsRemoteVisible(Display("[spoken] hello")));
+        Assert.False(DysonRemoteSessionFacade.IsRemoteVisible(new DysonAgentTurn { Kind = DysonAgentTurnKind.Normal }));
+        // Desktop keeps [spoken]: the shared engine predicate still shows it.
+        Assert.True(DysonMetaChatWindow.IsVisible(Display("[spoken] hello")));
+    }
+
+    [Fact]
+    public void SelectWindow_with_filter_resolves_a_hidden_cursor_and_counts_visible_turns()
+    {
+        // v0 H1 v1 H2 v2 H3 v3
+        var v = Turns(4);
+        var h = new[] { Hidden(), Hidden(), Hidden() };
+        List<DysonAgentTurn> all = [v[0], h[0], v[1], h[1], v[2], h[2], v[3]];
+        static bool Visible(DysonAgentTurn t) => t.Kind == DysonAgentTurnKind.Normal;
+
+        var newest = DysonRemoteSessionFacade.SelectWindow(all, null, null, 2, Visible).Value;
+        Assert.Equal([v[2].Id, v[3].Id], newest.Turns.Select(t => t.Id));
+        Assert.True(newest.HasMore);
+
+        // The cursor is a hidden turn: it still resolves, and older visible turns fill the page.
+        var before = DysonRemoteSessionFacade.SelectWindow(all, h[1].Id, null, 10, Visible).Value;
+        Assert.Equal([v[0].Id, v[1].Id], before.Turns.Select(t => t.Id));
+        Assert.False(before.HasMore);
+
+        var beforeShort = DysonRemoteSessionFacade.SelectWindow(all, h[2].Id, null, 1, Visible).Value;
+        Assert.Equal([v[2].Id], beforeShort.Turns.Select(t => t.Id));
+        Assert.True(beforeShort.HasMore);
+
+        var since = DysonRemoteSessionFacade.SelectWindow(all, null, h[0].Id, 2, Visible).Value;
+        Assert.Equal([v[1].Id, v[2].Id], since.Turns.Select(t => t.Id));
+        Assert.True(since.HasMore);
+
+        var sinceAll = DysonRemoteSessionFacade.SelectWindow(all, null, h[1].Id, 10, Visible).Value;
+        Assert.Equal([v[2].Id, v[3].Id], sinceAll.Turns.Select(t => t.Id));
+        Assert.False(sinceAll.HasMore);
+
+        Assert.Equal(
+            DysonRemoteSessionFacade.UnknownTurnError,
+            DysonRemoteSessionFacade.SelectWindow(all, Guid.NewGuid(), null, 10, Visible).Error);
+    }
+
+    [Fact]
+    public void ToTurnDto_maps_voice_input_to_a_user_instruction()
+    {
+        var voice = Display(DysonVoiceMode.InputPrefix + "open the plan");
+
+        var dto = DysonRemoteSessionFacade.ToTurnDto(voice);
+
+        Assert.Equal("DisplayInfo", dto.Kind);
+        Assert.Equal("open the plan", dto.Instruction);
+        Assert.Null(dto.AssistantText);
+        var post = DysonRemoteSessionFacade.ToTurnDto(Display("Dispatched a drone."));
+        Assert.Null(post.Instruction);
+        Assert.Equal("Dispatched a drone.", post.AssistantText);
+    }
+
+    // ---- C23 images -------------------------------------------------------------------------
+
+    private static string TinyPngBase64()
+    {
+        using var image = new ImageMagick.MagickImage(ImageMagick.MagickColors.Red, 16, 16);
+        image.Format = ImageMagick.MagickFormat.Png;
+        return Convert.ToBase64String(image.ToByteArray());
+    }
+
+    [Fact]
+    public void ToTurnDto_maps_image_count_only_when_images_exist()
+    {
+        var turn = DysonAgentSession.CreateNormalTurn("look");
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(turn).ImageCount);
+
+        var decoded = DysonRemoteSessionFacade.DecodeImages([new PromptImageDto("a.png", TinyPngBase64()), new PromptImageDto(null, TinyPngBase64())]);
+        Assert.True(decoded.IsSuccess, decoded.IsError ? decoded.Error : null);
+        foreach (var image in decoded.Value)
+            turn.AddUserImage(image);
+
+        Assert.Equal(2, DysonRemoteSessionFacade.ToTurnDto(turn).ImageCount);
+    }
+
+    [Fact]
+    public void DecodeImages_validates_count_base64_and_size()
+    {
+        var png = TinyPngBase64();
+        Assert.True(DysonRemoteSessionFacade.DecodeImages(null).IsError);
+        Assert.True(DysonRemoteSessionFacade.DecodeImages([]).IsError);
+
+        var five = Enumerable.Range(0, DysonRemoteSessionFacade.MaxPromptImages + 1).Select(_ => new PromptImageDto("a", png)).ToList();
+        Assert.True(DysonRemoteSessionFacade.DecodeImages(five).IsError);
+        Assert.True(DysonRemoteSessionFacade.DecodeImages(five.Take(DysonRemoteSessionFacade.MaxPromptImages).ToList()).IsSuccess);
+
+        Assert.True(DysonRemoteSessionFacade.DecodeImages([new PromptImageDto("a", "***not base64***")]).IsError);
+        Assert.True(DysonRemoteSessionFacade.DecodeImages([new PromptImageDto("a", "")]).IsError);
+        // Valid base64 that is not an image.
+        Assert.True(DysonRemoteSessionFacade.DecodeImages([new PromptImageDto("a", Convert.ToBase64String("hello"u8.ToArray()))]).IsError);
+
+        var big = Convert.ToBase64String(new byte[DysonRemoteSessionFacade.MaxPromptImageBytes + 1]);
+        var tooBig = DysonRemoteSessionFacade.DecodeImages([new PromptImageDto("a", big)]);
+        Assert.True(tooBig.IsError);
+        Assert.Contains("too large", tooBig.Error);
+    }
+
+    [Fact]
+    public void ValidatePrompt_allows_blank_text_only_when_images_carry_the_prompt()
+    {
+        Assert.True(DysonRemoteSessionFacade.ValidatePrompt("", null).IsError);
+        Assert.False(DysonRemoteSessionFacade.ValidatePrompt("", null, allowBlank: true).IsError);
+        Assert.False(DysonRemoteSessionFacade.ValidatePrompt(null, null, allowBlank: true).IsError);
+        Assert.True(DysonRemoteSessionFacade.ValidatePrompt(new string('a', DysonRemoteSessionFacade.MaxPromptLength + 1), null, allowBlank: true).IsError);
+        Assert.True(DysonRemoteSessionFacade.ValidatePrompt("", new string('c', DysonRemoteSessionFacade.MaxClientMessageIdLength + 1), allowBlank: true).IsError);
+    }
+
     [Fact]
     public void ToTurnDto_maps_question_card_and_answer()
     {

@@ -109,6 +109,41 @@ class RemoteHubTest {
     }
 
     @Test
+    fun imageAndModelCallsSendPositionalArgs(): Unit = runBlocking {
+        val server = FakeHubServer().apply {
+            replies["SendPromptWithImages"] = { Reply.Result(fixture("hub-send-prompt-result")) }
+            replies["GetSessionModel"] = { Reply.Result(fixture("hub-session-model")) }
+            replies["SetSessionModel"] = { Reply.Result(fixture("hub-session-model")) }
+        }
+        HubRig(server).use { r ->
+            r.start(); r.connect()
+            val res = r.hub.sendPromptWithImages(sid, null, "cm", listOf(com.entitysystems.dyson.remote.protocol.ImageUploadDto("a.jpg", "QUJD"), com.entitysystems.dyson.remote.protocol.ImageUploadDto(null, "REVG")))
+            assertTrue(res.toString(), res is HubResult.Ok)
+            val a = r.server.invocations.last { it.target == "SendPromptWithImages" }.args.toString()
+            assertTrue(a, a.startsWith("""["$sid",null,"cm",[{"""))
+            assertTrue(a, a.contains(""""fileName":"a.jpg"""") && a.contains(""""dataBase64":"REVG""""))
+            assertEquals(3, (r.hub.getSessionModel(sid) as HubResult.Ok).value.models.size)
+            assertEquals("""["$sid"]""", args(r, "GetSessionModel"))
+            assertTrue(r.hub.setSessionModel(sid, "m", null) is HubResult.Ok)
+            assertEquals("""["$sid","m",null]""", args(r, "SetSessionModel"))
+        }
+    }
+
+    @Test
+    fun openMetaSessionSendsTheWorkDirectoryIdAndDecodesTheSession(): Unit = runBlocking {
+        val server = FakeHubServer().apply {
+            replies["OpenMetaSession"] = { Reply.Result("""{"id":"m1","agentMode":"Meta Agent","status":"Idle","isMetaAgent":true,"isBusy":false,"queuedCount":0}""") }
+        }
+        HubRig(server).use { r ->
+            r.start(); r.connect()
+            val s = (r.hub.openMetaSession("wd-1") as HubResult.Ok).value
+            assertEquals("m1", s.id)
+            assertTrue(s.isMetaAgent)
+            assertEquals("""["wd-1"]""", args(r, "OpenMetaSession"))
+        }
+    }
+
+    @Test
     fun hubExceptionIsFailedWithItsMessage(): Unit = runBlocking {
         val server = FakeHubServer().apply { replies["GetConversation"] = { Reply.Error("unknown_turn") } }
         HubRig(server).use { r ->

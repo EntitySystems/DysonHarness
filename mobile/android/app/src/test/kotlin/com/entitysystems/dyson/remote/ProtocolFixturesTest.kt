@@ -6,7 +6,9 @@ import com.entitysystems.dyson.remote.protocol.AuthRequestCreated
 import com.entitysystems.dyson.remote.protocol.ContractCheck
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.InfoDto
+import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.MeDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
@@ -71,6 +73,12 @@ class ProtocolFixturesTest {
         "hub-meta-agents.json" to { s -> DysonJson.decodeFromString<MetaAgentsDto>(s) },
         "hub-plans.json" to { s -> DysonJson.decodeFromString<List<PlanDto>>(s) },
         "hub-plan.json" to { s -> DysonJson.decodeFromString<PlanDetailDto>(s) },
+        "hub-session-model.json" to { s -> DysonJson.decodeFromString<SessionModelDto>(s) },
+        "hub-send-prompt-images-args.json" to { s ->
+            val a = DysonJson.parseToJsonElement(s).jsonArray
+            a[3].jsonArray.map { DysonJson.decodeFromString<ImageUploadDto>(it.toString()) }
+        },
+        "hub-conversation-meta.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
         "hub-event-meta-agents-changed.json" to { s ->
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<MetaAgentsDto>(a[1].toString())
@@ -103,6 +111,26 @@ class ProtocolFixturesTest {
         assertEquals("3f6a1c2e-8b4d-4f7a-9e05-c1d2b3a4f5e6", page.turns[5].clientMessageId)
         page.turns.forEach { assertNotNull(it.id, parseUtc(it.startedUtc)) }
         page.turns.mapNotNull { it.completedUtc }.forEach { assertNotNull(it, parseUtc(it)) }
+    }
+
+    @Test
+    fun sessionModelAndImageFixturesKeepTheirFields() {
+        val m = DysonJson.decodeFromString<SessionModelDto>(Fixtures.text("hub-session-model.json"))
+        assertEquals("medium", m.current.effort)
+        assertEquals("high", m.current.defaultEffort)
+        assertEquals(3, m.models.size)
+        assertTrue(m.models[2].efforts.isEmpty())
+        val args = DysonJson.parseToJsonElement(Fixtures.text("hub-send-prompt-images-args.json")).jsonArray
+        val images = args[3].jsonArray.map { DysonJson.decodeFromString<ImageUploadDto>(it.toString()) }
+        assertEquals("IMG_0001.jpg", images[0].fileName)
+        assertNull(images[1].fileName)
+        assertTrue(images[1].dataBase64.isNotEmpty())
+        val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-meta.json")).turns
+        assertEquals("open the plan", turns[0].instruction) // a voice input maps to a user bubble
+        assertNull(turns[0].assistantText)
+        assertEquals(0, turns[1].imageCount)
+        assertEquals(2, turns[2].imageCount)
+        assertEquals(1, turns[3].imageCount)
     }
 
     @Test

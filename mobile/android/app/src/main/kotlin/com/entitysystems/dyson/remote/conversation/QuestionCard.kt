@@ -27,6 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.protocol.QuestionDto
@@ -70,9 +74,26 @@ fun QuestionCard(
 private fun AnsweredBody(question: QuestionDto, selected: List<String>, customText: String?) {
     Column(Modifier.testTag("S7.f"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.question_answered), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-        val shown = question.choices.filter { it in selected } + selected.filter { it !in question.choices }
-        shown.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
-        if (!customText.isNullOrBlank()) Text("• $customText", style = MaterialTheme.typography.bodyMedium)
+        // Read-only: every choice stays listed with the chosen one(s) selected (control state + bold text, not colour alone).
+        question.choices.forEach { choice ->
+            val chosen = choice in selected
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) {
+                    this.selected = chosen
+                    role = if (question.multiSelect) Role.Checkbox else Role.RadioButton
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (question.multiSelect) Checkbox(chosen, onCheckedChange = null) else RadioButton(chosen, onClick = null)
+                Text(
+                    choice, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+        // A selection the card no longer lists, and the free-text answer.
+        selected.filter { it !in question.choices }.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+        if (!customText.isNullOrBlank()) Text("• $customText", Modifier.testTag("S7.f.custom"), style = MaterialTheme.typography.bodyMedium)
     }
 }
 

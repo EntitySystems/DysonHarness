@@ -1,6 +1,7 @@
 package com.entitysystems.dyson.remote.conversation
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -31,13 +33,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -49,10 +51,19 @@ import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
 import com.entitysystems.dyson.remote.ui.common.ConnectionBanner
 import com.entitysystems.dyson.remote.ui.common.ErrorRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
+/** "Near the bottom": the last item's end is within this distance of the viewport end. */
+internal const val NEAR_BOTTOM_DP = 48
+private const val SCROLL_TO_END_PX = 1_000_000f
 private const val OLDER_KEY = "older"
 private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
@@ -66,6 +77,57 @@ internal fun lowestVisibleOpenQuestion(visibleKeys: List<Any>, turns: List<TurnD
         .filter { it.question != null && it.question.isOpen() && it.question.id !in submitting }
         .associate { turnKey(it) to it.question!!.id }
     return visibleKeys.mapNotNull { openByKey[it] }.lastOrNull()
+}
+
+/** Data-side identity of the feed (what the LazyColumn will show); first/last are item keys without the older-history loader. */
+internal data class FeedKeys(val first: Any?, val last: Any?, val count: Int, val expectedItems: Int)
+
+internal fun feedKeys(state: ConversationUiState): FeedKeys {
+    val first = state.turns.firstOrNull()?.let(::turnKey) ?: state.pending.firstOrNull()?.let { pendingKey(it.clientMessageId) }
+    val last = state.pending.lastOrNull()?.let { pendingKey(it.clientMessageId) } ?: state.turns.lastOrNull()?.let(::turnKey)
+    val count = state.turns.size + state.pending.size
+    return FeedKeys(first, last, count, count + if (state.hasMore) 1 else 0)
+}
+
+/** One observation of the feed: [lastSize] is -1 when the last item is not laid out. */
+internal data class FeedSig(
+    val firstKey: Any?,
+    val lastKey: Any?,
+    val count: Int,
+    val lastSize: Int,
+    val nearBottom: Boolean,
+    val viewportEnd: Int,
+    val expectedItems: Int = count,
+)
+
+/** Pure: true when the last laid-out item is the list's last and its bottom is within [thresholdPx] of the viewport end. */
+internal fun isNearBottom(totalItems: Int, lastVisibleIndex: Int?, lastVisibleBottom: Int?, viewportEnd: Int, thresholdPx: Int): Boolean {
+    if (totalItems == 0) return true
+    if (lastVisibleIndex == null || lastVisibleBottom == null || lastVisibleIndex != totalItems - 1) return false
+    return lastVisibleBottom - viewportEnd <= thresholdPx
+}
+
+/**
+ * Decides when the feed follows. [following] is the near-bottom state as of the last observation that was NOT a content
+ * change, so an append (which pushes the old bottom out of view in the very next layout) still counts as "was near".
+ */
+internal class FollowTracker(var following: Boolean = true) {
+    /** True when the feed should scroll to the end now. */
+    fun onSig(prev: FeedSig?, next: FeedSig): Boolean {
+        if (prev == null) return false
+        if (next.firstKey != prev.firstKey) return false // prepend (older page) or reload: never scroll
+        val appended = next.lastKey != prev.lastKey
+        val grew = !appended && prev.lastSize >= 0 && next.lastSize > prev.lastSize
+        if (appended || grew) return following
+        // Scroll or resize only: track the user's position. A viewport change (keyboard) is not a user move.
+        if (next.viewportEnd == prev.viewportEnd) following = next.nearBottom
+        return false
+    }
+}
+
+/** Waits (briefly) until the LazyColumn has composed [expected] items, so a scroll target exists. */
+private suspend fun awaitItems(listState: LazyListState, expected: Int) {
+    withTimeoutOrNull(500) { snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it >= expected } }
 }
 
 /** S6: stateless. S6.a top bar, S6.b banner, S6.c busy strip, S6.d feed, S6.e jump to latest, S6.f composer. */
@@ -88,8 +150,16 @@ fun ConversationScreen(
     modifier: Modifier = Modifier,
     /** Non-null only for Meta roots: adds the S6.g toggle and hosts the S10 panel. */
     meta: MetaPanelUi? = null,
+    /** Attachments and the model sheet (items 1 of plan 446); defaults keep older callers compiling. */
+    actions: ConversationActions = ConversationActions.None,
+    /** Non-null on a Meta root: the top-left button is a menu (S11 drawer) instead of back. */
+    onMenu: (() -> Unit)? = null,
+    /** Agent session log opened from S10: the feed with live updates, no composer. */
+    readOnly: Boolean = false,
 ) {
     val listState = rememberLazyListState()
+    val appContext = LocalContext.current
+    val pickScope = rememberCoroutineScope()
     val busy = state.isBusy
     // The first load lands at the newest turn; later growth follows only while the user is at the bottom.
     val openCardId by remember(state.turns, state.submitting) {
@@ -111,8 +181,14 @@ fun ConversationScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                    if (onMenu != null) {
+                        IconButton(onClick = onMenu, modifier = Modifier.testTag("S6.a.menu")) {
+                            Icon(Icons.Rounded.Menu, contentDescription = stringResource(R.string.conv_menu_open))
+                        }
+                    } else {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                        }
                     }
                 },
                 actions = {
@@ -143,7 +219,7 @@ fun ConversationScreen(
                     }
                 }
             }
-            Composer(
+            if (!readOnly) Composer(
                 text = state.draft,
                 onTextChange = onDraftChange,
                 busy = busy,
@@ -153,7 +229,22 @@ fun ConversationScreen(
                 onSend = onSend,
                 onStop = onStop,
                 fieldEnabled = !state.loading,
+                attachments = state.attachments,
+                attachError = state.attachError,
+                // Decode, downscale and encode off the main thread; the thumbnails and base64 come back as one batch.
+                onAttach = { uris ->
+                    pickScope.launch {
+                        val batch = withContext(Dispatchers.IO) { prepareImages(appContext.contentResolver, uris) }
+                        actions.onImages(batch)
+                    }
+                },
+                onRemoveImage = actions.onRemoveImage,
+                model = state.model,
+                onModelClick = actions.onModelOpen,
             )
+            if (!readOnly && state.model.sheetOpen) {
+                ModelSheet(state.model, actions.onModelSelect, actions.onModelEffort, actions.onModelApply, actions.onModelDismiss)
+            }
         }
     } }
     // Movable: the S6 subtree keeps its state (composer cursor, scroll) when meta flips null -> non-null or the host switches layout.
@@ -176,23 +267,53 @@ private fun Feed(
     val newestCompleted = state.turns.lastOrNull { it.completedUtc != null }?.id
     val lastId = state.turns.lastOrNull()?.id
 
-    // Land on the newest turn once, then follow new items only while already at the bottom.
-    var landed by remember { mutableStateOf(false) }
     // Reduced motion (F22): animator duration scale 0 means jump instead of animating the scroll.
     val context = LocalContext.current
     val reduceMotion = remember(context) {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    suspend fun scrollTo(index: Int) = if (reduceMotion) listState.scrollToItem(index) else listState.animateScrollToItem(index)
-    val count = state.turns.size + state.pending.size
-    LaunchedEffect(count, lastId) {
+    // Scrolls so the end of the last item is in view (also for an item taller than the viewport).
+    suspend fun scrollToEnd(animate: Boolean) {
         val last = listState.layoutInfo.totalItemsCount - 1
-        if (last < 0) return@LaunchedEffect
-        if (!landed) {
-            listState.scrollToItem(last)
-            landed = true
-        } else if (atBottom) {
-            scrollTo(last)
+        if (last < 0) return
+        val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == last }
+        if (!visible) { if (animate && !reduceMotion) listState.animateScrollToItem(last) else listState.scrollToItem(last) }
+        if (listState.canScrollForward) listState.scrollBy(SCROLL_TO_END_PX)
+    }
+
+    // S6.d/S6.e follow rule: land at the newest turn once, then follow an append or growth of the last item only when the
+    // user was near the bottom BEFORE the change (FollowTracker); never on a prepend (older page). ponytail: the near-bottom
+    // latch is a heuristic from layout snapshots; ceiling: a fling that ends near the bottom within one frame of a push.
+    val nearBottomPx = with(LocalDensity.current) { NEAR_BOTTOM_DP.dp.roundToPx() }
+    val keys = rememberUpdatedState(feedKeys(state))
+    LaunchedEffect(listState, nearBottomPx) {
+        val tracker = FollowTracker()
+        var landed = false
+        var prev: FeedSig? = null
+        snapshotFlow {
+            val k = keys.value
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            val end = info.viewportEndOffset - info.afterContentPadding
+            val near = isNearBottom(info.totalItemsCount, last?.index, last?.let { it.offset + it.size }, end, nearBottomPx)
+            FeedSig(k.first, k.last, k.count, info.visibleItemsInfo.firstOrNull { it.key == k.last }?.size ?: -1, near, end, k.expectedItems)
+        }.collect { sig ->
+            try {
+                if (!landed) {
+                    if (sig.count > 0) {
+                        awaitItems(listState, sig.expectedItems)
+                        scrollToEnd(animate = false)
+                        landed = true
+                        tracker.following = true
+                    }
+                } else if (tracker.onSig(prev, sig)) {
+                    awaitItems(listState, sig.expectedItems)
+                    scrollToEnd(animate = prev?.lastKey != sig.lastKey)
+                }
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                currentCoroutineContext().ensureActive() // a user drag cancels the animation; the collector lives on
+            }
+            prev = sig
         }
     }
     // Reaching the top loads older history.
@@ -222,7 +343,9 @@ private fun Feed(
                 }
                 items(state.turns, key = { turnKey(it) }) { turn ->
                     Column {
-                        turn.instruction?.takeIf { it.isNotBlank() }?.let { UserBubble(it, Modifier.testTag("S6.d2")) }
+                        if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
+                            UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
+                        }
                         turn.assistantText?.takeIf { it.isNotBlank() }?.let {
                             AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
                         }
@@ -240,14 +363,14 @@ private fun Feed(
                     }
                 }
                 items(state.pending, key = { pendingKey(it.clientMessageId) }) { p ->
-                    if (p.failed) FailedBubble(p.text, onRetry = { onRetrySend(p.clientMessageId) })
-                    else PendingBubble(p.text, p.queued)
+                    if (p.failed) FailedBubble(p.text, onRetry = { onRetrySend(p.clientMessageId) }, imageCount = p.images.size)
+                    else PendingBubble(p.text, p.queued, imageCount = p.images.size)
                 }
             }
         }
         if (!atBottom && (state.turns.isNotEmpty() || state.pending.isNotEmpty())) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { scrollTo(listState.layoutInfo.totalItemsCount - 1) } },
+                onClick = { scope.launch { scrollToEnd(animate = true) } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("S6.e"),
             ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.conv_new_messages))

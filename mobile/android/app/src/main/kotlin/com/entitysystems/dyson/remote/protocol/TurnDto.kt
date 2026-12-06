@@ -15,6 +15,8 @@ data class TurnDto(
     val toolCallCount: Int = 0,
     val clientMessageId: String? = null,
     val question: QuestionDto? = null,
+    /** C23: images attached to the user's prompt; absent (0) when none. */
+    val imageCount: Int = 0,
 )
 
 @Serializable

@@ -44,6 +44,9 @@ public static class DysonMetaChatWindow
         return count;
     }
 
+    /// <summary>True when <paramref name="turn"/> projects to at least one Meta chat bubble (the desktop visible-turn rule).</summary>
+    public static bool IsVisible(DysonAgentTurn turn) => InteractionCount(turn) > 0;
+
     /// <summary>
     /// Index of the first turn whose bubbles fall inside the newest <paramref name="max"/> interactions.
     /// Walks backward, so cost follows the window, not the history.

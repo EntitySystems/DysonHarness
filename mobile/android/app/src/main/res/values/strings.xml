@@ -29,10 +29,17 @@
     <string name="common_loading">Loading…</string>
     <string name="common_retry">Retry</string>
     <string name="common_server_error">The desktop hit an error. Try again.</string>
+    <string name="conv_attach">Attach images</string>
+    <string name="conv_attach_failed">Couldn\'t read an image. Try another.</string>
+    <string name="conv_attach_image">Attached image %1$d</string>
+    <string name="conv_attach_remove">Remove image %1$d</string>
     <string name="conv_char_count">%1$d / %2$d</string>
     <string name="conv_composer_hint">Message Dyson</string>
     <string name="conv_empty">No messages yet. Send a prompt to start.</string>
+    <string name="conv_image_one">1 image</string>
+    <string name="conv_images">%1$d images</string>
     <string name="conv_load_older">Load older messages</string>
+    <string name="conv_menu_open">Open work directories</string>
     <string name="conv_meta_title">Meta - %1$s</string>
     <string name="conv_meta_title_short">Meta</string>
     <string name="conv_new_messages">New messages</string>
@@ -45,6 +52,8 @@
     <string name="conv_status_idle">Idle</string>
     <string name="conv_stop">Stop</string>
     <string name="conv_tool_calls">%1$d tool calls</string>
+    <string name="drawer_all_sessions">All sessions</string>
+    <string name="drawer_current">Current work directory</string>
     <string name="hosts_about">About</string>
     <string name="hosts_discovery_failed">Couldn\'t search the network.</string>
     <string name="hosts_empty_body">Make sure both devices are on the same Wi-Fi and that Settings › Remote access is on in Dyson on the desktop. You can also enter the address yourself.</string>
@@ -71,6 +80,7 @@
     <string name="manual_host_hint">192.168.1.10 or name.local</string>
     <string name="manual_port">Port</string>
     <string name="manual_title">Enter address</string>
+    <string name="meta_agent_toggle_activity">Show more or less activity</string>
     <string name="meta_agents_empty_body">Drones the Meta Agent starts show up here.</string>
     <string name="meta_agents_empty_title">No agents yet</string>
     <string name="meta_agents_show_all">Show all (%1$d)</string>
@@ -93,6 +103,10 @@
     <string name="meta_plans_empty_body">Plans the Meta Agent writes show up here.</string>
     <string name="meta_plans_empty_title">No plans yet</string>
     <string name="meta_plans_untitled">Untitled plan</string>
+    <string name="model_apply">Apply</string>
+    <string name="model_apply_failed">Couldn\'t change the model. Try again.</string>
+    <string name="model_effort_title">Effort</string>
+    <string name="model_sheet_title">Model</string>
     <string name="pair_code_hint">Check the desktop shows this code.</string>
     <string name="pair_code_label">Pairing code</string>
     <string name="pair_denied_body">The desktop user denied access.</string>

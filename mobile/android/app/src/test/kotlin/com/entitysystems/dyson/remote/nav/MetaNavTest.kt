@@ -1,0 +1,153 @@
+package com.entitysystems.dyson.remote.nav
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.protocol.SessionDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import com.entitysystems.dyson.remote.ui.theme.DysonTheme
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+class MetaNavPureTest {
+    @Test
+    fun metaRootStackIsJustTheMetaConversation() {
+        assertEquals(listOf<Route>(Route.Conversation("h", "w", "m", isMeta = true)), metaRootStack("h", "w", "m"))
+    }
+
+    @Test
+    fun openingARouteAlreadyOnTheStackPopsBackToItInsteadOfDuplicating() {
+        val a = Route.Conversation("h", "w", "m", isMeta = true)
+        val s = Route.Sessions("h", "w")
+        assertEquals(listOf<Route>(a, s), stackAfterOpen(listOf<Route>(a), s))
+        assertEquals(listOf<Route>(a, s), stackAfterOpen(listOf<Route>(a, s, Route.Conversation("h", "w", "x")), s))
+        assertEquals(listOf<Route>(a, s), stackAfterOpen(listOf<Route>(a, s), s))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MetaOpenerTest {
+    private val dir = WorkDirectoryDto("w1", "Proj", "/p")
+
+    @Test
+    fun successOpensTheMetaRootAndClearsProgress() {
+        val scope = TestScope(StandardTestDispatcher())
+        var opened: Pair<String, String>? = null
+        val o = MetaOpener(scope, { HubResult.Ok(SessionDto("m1", null, "Meta Agent", "Idle", isMetaAgent = true)) }) { d, s -> opened = d.id to s.id }
+        o.open(dir)
+        assertEquals("w1", o.openingId)
+        scope.runCurrent()
+        assertNull(o.openingId)
+        assertNull(o.failed)
+        assertEquals("w1" to "m1", opened)
+    }
+
+    @Test
+    fun failureKeepsTheListAndOffersARetryOfTheSameDirectory() {
+        val scope = TestScope(StandardTestDispatcher())
+        var calls = 0
+        var opened = false
+        val o = MetaOpener(scope, { calls++; HubResult.Failed("x") }) { _, _ -> opened = true }
+        o.open(dir)
+        scope.runCurrent()
+        assertEquals(dir, o.failed)
+        assertNull(o.openingId)
+        assertEquals(false, opened)
+        o.open(dir) // Retry
+        scope.runCurrent()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun aSecondTapWhileOpeningIsIgnored() {
+        val scope = TestScope(StandardTestDispatcher())
+        var calls = 0
+        val o = MetaOpener(scope, { calls++; HubResult.Failed("x") }) { _, _ -> }
+        o.open(dir)
+        o.open(WorkDirectoryDto("w2", "Other", "/o"))
+        scope.runCurrent()
+        assertEquals(1, calls)
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35])
+class WorkDirDrawerUiTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val dirs = listOf(WorkDirectoryDto("w1", "Alpha", "/a"), WorkDirectoryDto("w2", "Beta", "/b"))
+
+    private fun sheet(opening: String? = null, failed: WorkDirectoryDto? = null, calls: MutableList<String> = mutableListOf()) = compose.setContent {
+        DysonTheme {
+            WorkDirDrawerSheet(
+                hostName = "Desk", dirs = dirs, currentWorkDirId = "w2", openingId = opening, openFailed = failed,
+                onPick = { calls += "pick:${it.id}" }, onAllSessions = { calls += "sessions" }, onHosts = { calls += "hosts" },
+            )
+        }
+    }
+
+    @Test
+    fun listsTheDirectoriesMarksTheCurrentOneAndCallsBack() {
+        val calls = mutableListOf<String>()
+        sheet(calls = calls)
+        compose.onNodeWithText("Desk").assertIsDisplayed()
+        compose.onAllNodesWithTag("S11.b.row").assertCountEquals(2)
+        compose.onNodeWithText("Beta").assertIsSelected()
+        compose.onAllNodesWithTag("S11.b.current", useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithText("Alpha").performClick()
+        compose.onNodeWithTag("S11.c").performClick()
+        compose.onNodeWithTag("S11.d").performClick()
+        assertEquals(listOf("pick:w1", "sessions", "hosts"), calls)
+    }
+
+    @Test
+    fun anOpeningRowShowsProgressAndIgnoresTaps() {
+        val calls = mutableListOf<String>()
+        sheet(opening = "w1", calls = calls)
+        compose.onNodeWithTag("S11.b.opening", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Beta").performClick()
+        assertEquals(emptyList<String>(), calls)
+    }
+
+    @Test
+    fun aFailedOpenShowsTheErrorRowAndRetryPicksTheSameDirectory() {
+        val calls = mutableListOf<String>()
+        sheet(failed = dirs[0], calls = calls)
+        compose.onNodeWithTag("S0.b").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(listOf("pick:w1"), calls)
+    }
+
+    @Test
+    fun theDrawerHostHasNoNodesWhileClosedAndShowsTheSheetWhileOpen() {
+        var open by androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(open, { open = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) }, content = { androidx.compose.material3.Text("body") })
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+        open = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11").assertIsDisplayed()
+    }
+}

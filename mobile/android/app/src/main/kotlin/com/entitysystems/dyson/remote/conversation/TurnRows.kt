@@ -42,9 +42,9 @@ internal fun isMarkdownKind(kind: String) = kind in MARKDOWN_KINDS
  */
 internal val LocalMarkdownRenderer = staticCompositionLocalOf<@Composable (String, Modifier) -> Unit> { { text, mod -> Markdown(text, mod) } }
 
-/** S6.d2: the user's prompt, trailing and accent coloured. */
+/** S6.d2: the user's prompt, trailing and accent coloured. [imageCount] > 0 adds the attachment chip (S6.d2a). */
 @Composable
-fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null) {
+fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null, imageCount: Int = 0) {
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
@@ -52,7 +52,13 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = n
             shape = MaterialTheme.shapes.large,
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
-            Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.bodyLarge)
+                if (imageCount > 0) {
+                    // Text chip (no icon: Image lives in material-icons-extended, which the app does not ship).
+                    Text(imageCountLabel(imageCount), Modifier.testTag("S6.d2a"), style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         if (caption != null) Text(caption, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -80,21 +86,26 @@ fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modif
     }
 }
 
+@Composable
+private fun imageCountLabel(n: Int) =
+    if (n == 1) stringResource(R.string.conv_image_one) else stringResource(R.string.conv_images, n)
+
 /** S6.d5: optimistic bubble while the send is in flight or queued. */
 @Composable
-fun PendingBubble(text: String, queued: Boolean, modifier: Modifier = Modifier) {
+fun PendingBubble(text: String, queued: Boolean, modifier: Modifier = Modifier, imageCount: Int = 0) {
     UserBubble(
         text,
         modifier.testTag("S6.d5"),
         caption = stringResource(if (queued) R.string.conv_queued_bubble else R.string.conv_sending),
+        imageCount = imageCount,
     )
 }
 
 /** S6.d6: the send failed; the text stays so it can be retried. */
 @Composable
-fun FailedBubble(text: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+fun FailedBubble(text: String, onRetry: () -> Unit, modifier: Modifier = Modifier, imageCount: Int = 0) {
     Column(modifier.fillMaxWidth().testTag("S6.d6"), horizontalAlignment = Alignment.End) {
-        UserBubble(text)
+        UserBubble(text, imageCount = imageCount)
         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.conv_send_failed), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }

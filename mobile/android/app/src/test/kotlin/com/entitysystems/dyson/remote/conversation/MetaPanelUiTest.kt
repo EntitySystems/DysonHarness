@@ -6,7 +6,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -52,6 +54,7 @@ private class Recorder {
         onOpenPlan = { calls += "open:${it.id}" },
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
+        onOpenAgent = { calls += "agent:${it.id}" },
     )
 }
 
@@ -189,8 +192,60 @@ class MetaPanelUiTest {
         compose.onNodeWithText("Editing DysonRemoteHub.cs").assertIsDisplayed()
         compose.onAllNodesWithTag("S10.c2").assertCountEquals(2)
         compose.onNodeWithText("Opus").assertIsDisplayed() // differs from the parent's label
-        compose.onNodeWithTag("S10.c1").performClick()
+        compose.onNodeWithTag("S10.c1.expand").performClick() // the chevron expands; the card itself opens the log
         assertEquals(listOf("activity:a"), rec.calls)
+    }
+
+    @Test
+    fun tappingACardOrANestedRowOpensThatAgentsLog() {
+        panel(MetaPanelUiState(agents = Loadable.Ready(sample)))
+        compose.onNodeWithTag("S10.c1").performClick()
+        compose.onNodeWithText("Find writers").performClick()
+        assertEquals(listOf("agent:a", "agent:c1"), rec.calls)
+    }
+
+    @Test
+    fun agentLogTitleIsTheAgentTitleElseItsSubagentId() {
+        assertEquals("Agent a", agentLogTitle(agent("a", 3)))
+        assertEquals("#7", agentLogTitle(agent("b", 7, title = null)))
+        assertEquals("#7", agentLogTitle(agent("b", 7, title = "  ")))
+    }
+
+    @Test
+    fun readOnlyConversationHidesTheComposerButKeepsTheFeed() {
+        setUi {
+            ConversationScreen(
+                title = "#3", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, readOnly = true,
+            )
+        }
+        compose.onAllNodesWithTag("S6.f").assertCountEquals(0)
+        compose.onAllNodesWithTag("S6.f.send").assertCountEquals(0)
+        compose.onNodeWithTag("S6.d").assertExists()
+        compose.onNodeWithText("#3").assertIsDisplayed()
+    }
+
+    @Test
+    fun metaRootShowsAMenuButtonInsteadOfBackAndItCallsBack() {
+        var menu = 0
+        setUi {
+            ConversationScreen(
+                title = "Meta - X", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onMenu = { menu++ },
+            )
+        }
+        compose.onAllNodesWithContentDescription("Back").assertCountEquals(0)
+        compose.onNodeWithTag("S6.a.menu").assertIsDisplayed().performClick()
+        assertEquals(1, menu)
+    }
+
+    @Test
+    fun otherSessionsKeepTheBackArrow() {
+        screen("Fix build", meta = null)
+        compose.onAllNodesWithTag("S6.a.menu").assertCountEquals(0)
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
     }
 
     @Test

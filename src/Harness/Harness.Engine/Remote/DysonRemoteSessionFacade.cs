@@ -22,6 +22,12 @@ public sealed class DysonRemoteSessionFacade
     public const string OpenOnDesktopError = "Open this session on the desktop first.";
     public const string NotMetaSessionError = "not_meta_session";
     public const string UnknownPlanError = "unknown_plan";
+    public const string ModelSwitchUnsupportedError = "model_switch_unsupported";
+    public const string UnknownModelError = "unknown_model";
+    public const string UnknownEffortError = "unknown_effort";
+    public const int MaxPromptImages = 4;
+    public const int MaxPromptImageBytes = 5 * 1024 * 1024;
+    private const string SpokenPrefix = "[spoken] ";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DysonSessionRuntimeRegistry _registry;
@@ -123,7 +129,13 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return Result<ConversationDto, string>.AsError(loaded.Error);
 
-        var window = SelectWindow(loaded.Value.Session.Turns.ToArray(), beforeTurnId, sinceTurnId, limit);
+        var session = loaded.Value.Session;
+        var window = SelectWindow(
+            session.Turns.ToArray(),
+            beforeTurnId,
+            sinceTurnId,
+            limit,
+            IsMetaRoot(session) ? IsRemoteVisible : null);
         if (window.IsError)
             return Result<ConversationDto, string>.AsError(window.Error);
 
@@ -211,6 +223,39 @@ public sealed class DysonRemoteSessionFacade
         if (valid.IsError)
             return Result<SendPromptResultDto, string>.AsError(valid.Error);
 
+        return await SendCoreAsync(sessionId, text, clientMessageId, [], cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="SendPromptAsync"/> with 1 to <see cref="MaxPromptImages"/> images (C23). Each image is base64 bytes of at most
+    /// <see cref="MaxPromptImageBytes"/>, re-encoded by <see cref="DysonUserImageFactory"/>. Text may be blank.
+    /// </summary>
+    public async Task<Result<SendPromptResultDto, string>> SendPromptWithImagesAsync(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<PromptImageDto>? images,
+        CancellationToken cancellationToken = default)
+    {
+        var decoded = DecodeImages(images);
+        if (decoded.IsError)
+            return Result<SendPromptResultDto, string>.AsError(decoded.Error);
+
+        var valid = ValidatePrompt(text, clientMessageId, allowBlank: true);
+        if (valid.IsError)
+            return Result<SendPromptResultDto, string>.AsError(valid.Error);
+
+        return await SendCoreAsync(sessionId, text, clientMessageId, decoded.Value, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<Result<SendPromptResultDto, string>> SendCoreAsync(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<DysonBinaryAttachment> images,
+        CancellationToken cancellationToken)
+    {
         var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError)
             return Result<SendPromptResultDto, string>.AsError(loaded.Error);
@@ -226,7 +271,16 @@ public sealed class DysonRemoteSessionFacade
         }
 
         var echo = string.IsNullOrEmpty(clientMessageId) ? null : clientMessageId;
-        var turn = DysonAgentSession.CreateNormalTurn(text!);
+        var turn = images.Count == 0
+            ? DysonAgentSession.CreateNormalTurn(text!)
+            : new DysonAgentTurn
+            {
+                Kind = DysonAgentTurnKind.Normal,
+                Instruction = text?.Trim() ?? string.Empty,
+                StartedUtc = DateTime.UtcNow,
+            };
+        foreach (var image in images)
+            turn.AddUserImage(image);
         if (echo is not null)
             RememberClientMessageId(turn.Id, echo);
 
@@ -290,17 +344,126 @@ public sealed class DysonRemoteSessionFacade
         if (deleted.IsError)
             session.AppendLog($"Pending question row not deleted: {deleted.Error}");
 
-        // The card changed (answer stored); no turn event says so, so push the card turn.
-        foreach (var turn in session.Turns.ToArray())
+        // The card's TurnUpdated (raised when the answer was recorded) already reached the feed.
+        return VoidResult<string>.Success;
+    }
+
+    // ---- Model (C24) and Meta root (C25) ---------------------------------------------------
+
+    /// <summary>
+    /// The session's model and effort plus the enabled models of its provider kind. Error
+    /// <see cref="ModelSwitchUnsupportedError"/> for a session that is not OpenAI-compatible.
+    /// </summary>
+    public async Task<Result<SessionModelDto, string>> GetSessionModelAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<SessionModelDto, string>.AsError(loaded.Error);
+
+        return await BuildSessionModelAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Switches the session to <paramref name="slug"/> (slug or alias) with <paramref name="effort"/> (null = the slug default).
+    /// A busy session applies it at its next provider request. Returns the new <see cref="SessionModelDto"/>.
+    /// </summary>
+    public async Task<Result<SessionModelDto, string>> SetSessionModelAsync(
+        Guid sessionId,
+        string? slug,
+        string? effort,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return Result<SessionModelDto, string>.AsError(UnknownModelError);
+
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<SessionModelDto, string>.AsError(loaded.Error);
+
+        var session = loaded.Value.Session;
+        var listed = await BuildSessionModelAsync(session, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return listed;
+
+        var wanted = slug.Trim();
+        var option = listed.Value.Models.FirstOrDefault(m => string.Equals(m.Slug, wanted, StringComparison.OrdinalIgnoreCase));
+        if (option is null)
+            return Result<SessionModelDto, string>.AsError(UnknownModelError);
+
+        var normalized = OpenAiCompatibleAgentProvider.NormalizeReasoningEffort(effort);
+        if (normalized is not null
+            && !option.Efforts.Contains(normalized, StringComparer.OrdinalIgnoreCase))
         {
-            if (turn.UserQuestion?.Id == questionId)
-            {
-                PushTurnToFeed(sessionId, turn);
-                break;
-            }
+            return Result<SessionModelDto, string>.AsError(UnknownEffortError);
         }
 
-        return VoidResult<string>.Success;
+        // BuildSessionModelAsync proved the provider is OpenAI-compatible.
+        var resolved = await session
+            .ResolveSwitchProviderAsync((OpenAiCompatibleAgentProvider)session.SelectedProvider, option.Slug, normalized, cancellationToken)
+            .ConfigureAwait(false);
+        if (resolved.IsError)
+            return Result<SessionModelDto, string>.AsError(resolved.Error);
+
+        var applied = await session.ApplyProviderAsync(resolved.Value, cancellationToken).ConfigureAwait(false);
+        if (applied.IsError)
+            return Result<SessionModelDto, string>.AsError(applied.Error);
+
+        return await BuildSessionModelAsync(session, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Find-or-create the work directory's Meta Agent root (the one the desktop uses) and return its row.
+    /// Concurrent callers share one root (<see cref="DysonMetaAgentRoots.GetOrCreateAsync"/>).
+    /// </summary>
+    public async Task<Result<SessionDto, string>> OpenMetaSessionAsync(
+        Guid workDirectoryId,
+        CancellationToken cancellationToken = default)
+    {
+        if (workDirectoryId == Guid.Empty)
+            return Result<SessionDto, string>.AsError("Work directory id is required.");
+
+        var runtime = await GetRuntimeAsync(cancellationToken).ConfigureAwait(false);
+        if (runtime.IsError)
+            return Result<SessionDto, string>.AsError(runtime.Error);
+
+        Result<(Guid Id, bool Created), string> opened;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+            opened = await DysonMetaAgentRoots.GetOrCreateAsync(
+                    repo,
+                    workDirectoryId,
+                    async ct =>
+                    {
+                        var created = await runtime.Value.CreateRootAsync(
+                                new DysonAgentSessionRuntimeCreateRequest
+                                {
+                                    AgentMode = DysonAgentModes.MetaAgent,
+                                    WorkDirectoryId = workDirectoryId,
+                                },
+                                ct)
+                            .ConfigureAwait(false);
+                        return created.IsError
+                            ? Result<Guid, string>.AsError(created.Error)
+                            : Result<Guid, string>.AsValue(created.Value.PersistenceId);
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (opened.IsError)
+            return Result<SessionDto, string>.AsError(opened.Error);
+
+        var listed = await ListSessionsAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<SessionDto, string>.AsError(listed.Error);
+
+        var row = listed.Value.FirstOrDefault(s => s.Id == opened.Value.Id);
+        return row is null
+            ? Result<SessionDto, string>.AsError("Could not open the Meta Agent session.")
+            : Result<SessionDto, string>.AsValue(row);
     }
 
     // ---- Push ------------------------------------------------------------------------------
@@ -399,58 +562,107 @@ public sealed class DysonRemoteSessionFacade
 
     // ---- Pure helpers ----------------------------------------------------------------------
 
-    public static VoidResult<string> ValidatePrompt(string? text, string? clientMessageId)
+    /// <param name="allowBlank">True when images carry the prompt (C23).</param>
+    public static VoidResult<string> ValidatePrompt(string? text, string? clientMessageId, bool allowBlank = false)
     {
-        if (string.IsNullOrWhiteSpace(text))
+        if (!allowBlank && string.IsNullOrWhiteSpace(text))
             return VoidResult<string>.AsError("Prompt text is required.");
-        if (text.Length > MaxPromptLength)
+        if (text is { Length: > MaxPromptLength })
             return VoidResult<string>.AsError($"Prompt text cannot exceed {MaxPromptLength} characters.");
         if (clientMessageId is { Length: > MaxClientMessageIdLength })
             return VoidResult<string>.AsError($"clientMessageId cannot exceed {MaxClientMessageIdLength} characters.");
         return VoidResult<string>.Success;
     }
 
-    /// <summary>Applies the conversation cursor rules to <paramref name="turns"/> (session order, oldest first).</summary>
+    /// <summary>Decodes and re-encodes the images of a C23 prompt: 1 to <see cref="MaxPromptImages"/>, each at most <see cref="MaxPromptImageBytes"/> decoded.</summary>
+    public static Result<IReadOnlyList<DysonBinaryAttachment>, string> DecodeImages(IReadOnlyList<PromptImageDto>? images)
+    {
+        if (images is not { Count: > 0 })
+            return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError("At least one image is required.");
+        if (images.Count > MaxPromptImages)
+            return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"At most {MaxPromptImages} images per prompt.");
+
+        // Longest base64 text of MaxPromptImageBytes bytes; checked before allocating the decode buffer.
+        const int maxBase64Length = (MaxPromptImageBytes + 2) / 3 * 4;
+        var decoded = new List<DysonBinaryAttachment>(images.Count);
+        for (var i = 0; i < images.Count; i++)
+        {
+            var base64 = images[i]?.DataBase64;
+            if (string.IsNullOrWhiteSpace(base64))
+                return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"Image {i + 1} is empty.");
+            if (base64.Length > maxBase64Length)
+                return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"Image {i + 1} is too large (max 5 MB).");
+
+            var buffer = new byte[(base64.Length / 4 + 1) * 3];
+            if (!Convert.TryFromBase64String(base64, buffer, out var written))
+                return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"Image {i + 1} is not valid base64.");
+            if (written > MaxPromptImageBytes)
+                return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"Image {i + 1} is too large (max 5 MB).");
+
+            var created = DysonUserImageFactory.CreateFromBytes(images[i].FileName, buffer.AsSpan(0, written).ToArray());
+            if (created.IsError)
+                return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsError($"Image {i + 1}: {created.Error}");
+            decoded.Add(created.Value);
+        }
+
+        return Result<IReadOnlyList<DysonBinaryAttachment>, string>.AsValue(decoded);
+    }
+
+    /// <summary>True for a root (parentless) Meta Agent session: the only one whose transcript is projected (C26).</summary>
+    public static bool IsMetaRoot(DysonAgentSession session) =>
+        DysonMetaChatWindow.Applies(session.Parent?.PersistenceId, session.Mode);
+
+    /// <summary>Mobile visibility of a root Meta turn: the desktop bubble rule, minus the <c>[spoken] </c> echoes.</summary>
+    public static bool IsRemoteVisible(DysonAgentTurn turn) =>
+        DysonMetaChatWindow.IsVisible(turn)
+        && !(turn.Kind == DysonAgentTurnKind.DisplayInfo
+            && turn.AssistantText?.StartsWith(SpokenPrefix, StringComparison.Ordinal) == true);
+
+    /// <summary>
+    /// Applies the conversation cursor rules to <paramref name="turns"/> (session order, oldest first). With
+    /// <paramref name="visible"/>, cursors still resolve against all turns (a hidden cursor id works), but the window
+    /// holds only visible turns, so <paramref name="limit"/> and <c>HasMore</c> count visible turns.
+    /// </summary>
     public static Result<DysonConversationWindow, string> SelectWindow(
         IReadOnlyList<DysonAgentTurn> turns,
         Guid? beforeTurnId,
         Guid? sinceTurnId,
-        int limit)
+        int limit,
+        Func<DysonAgentTurn, bool>? visible = null)
     {
         ArgumentNullException.ThrowIfNull(turns);
         if (beforeTurnId is not null && sinceTurnId is not null)
             return Result<DysonConversationWindow, string>.AsError("Pass at most one of beforeTurnId and sinceTurnId.");
 
         limit = Math.Clamp(limit, 1, MaxConversationLimit);
-        int start;
-        int end;
+        // Candidate range [from, to) of full-list indices, resolved against all turns.
+        var from = 0;
+        var to = turns.Count;
         if (beforeTurnId is { } before)
         {
-            var index = IndexOfTurn(turns, before);
-            if (index < 0)
+            to = IndexOfTurn(turns, before);
+            if (to < 0)
                 return Result<DysonConversationWindow, string>.AsError(UnknownTurnError);
-            end = index;
-            start = Math.Max(0, end - limit);
         }
         else if (sinceTurnId is { } since)
         {
-            var index = IndexOfTurn(turns, since);
-            if (index < 0)
+            from = IndexOfTurn(turns, since);
+            if (from < 0)
                 return Result<DysonConversationWindow, string>.AsError(UnknownTurnError);
-            start = index;
-            end = Math.Min(turns.Count, start + limit);
         }
-        else
+
+        var candidates = new List<DysonAgentTurn>();
+        for (var i = from; i < to; i++)
         {
-            end = turns.Count;
-            start = Math.Max(0, end - limit);
+            if (visible is null || visible(turns[i]))
+                candidates.Add(turns[i]);
         }
 
-        var slice = new List<DysonAgentTurn>(end - start);
-        for (var i = start; i < end; i++)
-            slice.Add(turns[i]);
-
-        var hasMore = sinceTurnId is not null ? end < turns.Count : start > 0;
+        // since: the first `limit` from the cursor on; otherwise the newest `limit` before it.
+        var hasMore = candidates.Count > limit;
+        var slice = sinceTurnId is not null
+            ? candidates.Take(limit).ToList()
+            : candidates.Skip(Math.Max(0, candidates.Count - limit)).ToList();
         return Result<DysonConversationWindow, string>.AsValue(new DysonConversationWindow(slice, hasMore));
     }
 
@@ -468,22 +680,80 @@ public sealed class DysonRemoteSessionFacade
             question = new QuestionDto(q.Id, q.Question, q.Choices, q.MultiSelect, q.AllowCustomAnswer, answer);
         }
 
+        // A voice utterance is the user's side: show it as the instruction so clients draw a user bubble (C26).
+        var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
         return new TurnDto(
             turn.Id,
             turn.Kind.ToString(),
-            turn.Instruction,
-            turn.AssistantText ?? turn.StreamingPreview,
+            voice ? turn.AssistantText![DysonVoiceMode.InputPrefix.Length..] : turn.Instruction,
+            voice ? null : turn.AssistantText ?? turn.StreamingPreview,
             turn.AgentTitle,
             AsUtc(turn.StartedUtc),
             turn.CompletedUtc is { } done ? AsUtc(done) : null,
             turn.ToolCalls.Count,
             clientMessageId?.Invoke(turn.Id),
-            question);
+            question,
+            turn.UserImages.Count > 0 ? turn.UserImages.Count : null);
     }
 
     // ---- Internals -------------------------------------------------------------------------
 
     private sealed record Loaded(DysonSessionRuntime Runtime, DysonAgentSession Session);
+
+    private async Task<Result<SessionModelDto, string>> BuildSessionModelAsync(
+        DysonAgentSession session,
+        CancellationToken cancellationToken)
+    {
+        if (session.SelectedProvider is not OpenAiCompatibleAgentProvider current)
+            return Result<SessionModelDto, string>.AsError(ModelSwitchUnsupportedError);
+
+        Result<IReadOnlyList<DysonModelProviderEntity>, string> listed;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var repo = scope.ServiceProvider.GetRequiredService<IDysonModelRepository>();
+            listed = await repo.ListProvidersAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (listed.IsError)
+            return Result<SessionModelDto, string>.AsError(listed.Error);
+
+        var models = new List<ModelOptionDto>();
+        DysonModelSlugEntity? currentSlug = null;
+        foreach (var provider in listed.Value)
+        {
+            var kind = DysonProviderKinds.EffectiveKind(provider.ProviderKind, provider.BaseUrl, provider.ApiKey);
+            if (!string.Equals(kind, DysonProviderKinds.OpenAICompatible, StringComparison.Ordinal))
+                continue;
+
+            foreach (var slug in provider.Slugs)
+            {
+                if (current.SlugId is { } currentId && slug.Id == currentId)
+                    currentSlug = slug;
+                if (!slug.IsEnabled)
+                    continue;
+
+                var alias = string.IsNullOrWhiteSpace(slug.DisplayAlias) ? slug.Slug : slug.DisplayAlias.Trim();
+                models.Add(ToModelOption(slug, $"{alias} · {provider.DisplayName} / {slug.Slug}", null));
+            }
+        }
+
+        var currentOption = new ModelOptionDto(
+            current.Slug,
+            $"{current.DisplayAlias} · {current.ProviderDisplayName} / {current.Slug}",
+            currentSlug is null ? [] : Efforts(currentSlug),
+            currentSlug is null ? null : DefaultEffort(currentSlug),
+            current.ReasoningEffort);
+        return Result<SessionModelDto, string>.AsValue(new SessionModelDto(currentOption, models));
+    }
+
+    private static ModelOptionDto ToModelOption(DysonModelSlugEntity slug, string label, string? effort) =>
+        new(slug.Slug, label, Efforts(slug), DefaultEffort(slug), effort);
+
+    private static List<string> Efforts(DysonModelSlugEntity slug) =>
+        [.. slug.ReasoningModes.Select(m => m.Trim()).Where(m => m.Length > 0)];
+
+    private static string? DefaultEffort(DysonModelSlugEntity slug) =>
+        string.IsNullOrWhiteSpace(slug.DefaultReasoningEffort) ? null : slug.DefaultReasoningEffort.Trim();
 
     private static bool IsNotFound(string error) => error.Contains("not found", StringComparison.OrdinalIgnoreCase);
 
@@ -642,14 +912,6 @@ public sealed class DysonRemoteSessionFacade
         {
             _clientMessageIds.TryRemove(oldest, out _);
         }
-    }
-
-    private void PushTurnToFeed(Guid sessionId, DysonAgentTurn turn)
-    {
-        SessionFeed? feed;
-        lock (_feedGate)
-            _feeds.TryGetValue(sessionId, out feed);
-        feed?.PushTurn(turn);
     }
 
     private void Release(Guid sessionId, Subscriber subscriber)
@@ -1021,6 +1283,8 @@ public sealed class DysonRemoteSessionFacade
         private readonly object _gate = new();
         private readonly List<Subscriber> _subscribers = [];
         private readonly Dictionary<Guid, TurnHook> _hooks = [];
+        // A root Meta transcript is projected (C26): hidden turns are never pushed.
+        private readonly bool _metaRoot;
         private bool _closed;
 
         public SessionFeed(DysonRemoteSessionFacade owner, DysonSessionRuntime runtime, DysonAgentSession session)
@@ -1028,7 +1292,9 @@ public sealed class DysonRemoteSessionFacade
             _owner = owner;
             _runtime = runtime;
             _session = session;
+            _metaRoot = IsMetaRoot(session);
             session.TurnAdded += OnTurnAdded;
+            session.TurnUpdated += OnTurnUpdated;
             runtime.Changed += OnRuntimeChanged;
             foreach (var turn in session.Turns.ToArray())
             {
@@ -1063,6 +1329,7 @@ public sealed class DysonRemoteSessionFacade
             }
 
             _session.TurnAdded -= OnTurnAdded;
+            _session.TurnUpdated -= OnTurnUpdated;
             _runtime.Changed -= OnRuntimeChanged;
             foreach (var hook in hooks)
                 Detach(hook);
@@ -1070,6 +1337,9 @@ public sealed class DysonRemoteSessionFacade
 
         public void PushTurn(DysonAgentTurn turn)
         {
+            if (_metaRoot && !IsRemoteVisible(turn))
+                return;
+
             var dto = ToTurnDto(turn, _owner.ClientMessageIdFor);
             Subscriber[] subscribers;
             lock (_gate)
@@ -1117,6 +1387,9 @@ public sealed class DysonRemoteSessionFacade
             var hook = Hook(turn);
             hook?.Throttle?.Notify();
         }
+
+        // Out-of-band changes (an answered question card, a surface edit, a desktop answer) reach the phone live.
+        private void OnTurnUpdated(object? sender, DysonAgentTurn turn) => PushTurn(turn);
 
         private void OnRuntimeChanged(object? sender, DysonRuntimeChange change)
         {

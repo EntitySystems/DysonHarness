@@ -131,6 +131,10 @@ public static class MetaChatItems
         for (var t = start; t < turns.Count; t++)
         {
             var turn = turns[t];
+            // One visible-turn rule, shared with the remote projection (DysonRemoteSessionFacade).
+            if (!DysonMetaChatWindow.IsVisible(turn))
+                continue;
+
             // Automatic CI/CD batches are the model's context, not a user bubble.
             if (turn.Kind == DysonAgentTurnKind.Normal && !DysonInjectedUserComments.IsPipelineText(turn.Instruction))
             {

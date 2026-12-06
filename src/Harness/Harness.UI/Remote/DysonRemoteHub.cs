@@ -71,6 +71,22 @@ public sealed class DysonRemoteHub(
     public async Task<SendPromptResultDto> SendPrompt(Guid sessionId, string text, string? clientMessageId) =>
         Unwrap(await facade.SendPromptAsync(sessionId, text, clientMessageId, Context.ConnectionAborted));
 
+    public async Task<SendPromptResultDto> SendPromptWithImages(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        PromptImageDto[] images) =>
+        Unwrap(await facade.SendPromptWithImagesAsync(sessionId, text, clientMessageId, images, Context.ConnectionAborted));
+
+    public async Task<SessionModelDto> GetSessionModel(Guid sessionId) =>
+        Unwrap(await facade.GetSessionModelAsync(sessionId, Context.ConnectionAborted));
+
+    public async Task<SessionModelDto> SetSessionModel(Guid sessionId, string slug, string? effort) =>
+        Unwrap(await facade.SetSessionModelAsync(sessionId, slug, effort, Context.ConnectionAborted));
+
+    public async Task<SessionDto> OpenMetaSession(Guid workDirectoryId) =>
+        Unwrap(await facade.OpenMetaSessionAsync(workDirectoryId, Context.ConnectionAborted));
+
     public async Task CancelPrompt(Guid sessionId) =>
         Unwrap(await facade.CancelPromptAsync(sessionId, Context.ConnectionAborted));
 

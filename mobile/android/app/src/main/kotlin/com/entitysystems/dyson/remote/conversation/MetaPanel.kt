@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
@@ -119,13 +120,16 @@ internal fun nestedStatusText(step: String?, status: String, running: Boolean): 
 internal fun showNestedModelLabel(child: AgentNodeDto, parent: AgentNodeDto): Boolean =
     !child.modelLabel.isNullOrBlank() && child.modelLabel != parent.modelLabel
 
+/** Title of the read-only agent log (S6 opened from S10): the agent title, else "#subagentId" (the child is not in ListSessions). */
+internal fun agentLogTitle(agent: AgentNodeDto): String = agent.title?.takeIf { it.isNotBlank() } ?: "#${agent.subagentId}"
+
 /** Active plans first (server order), archived plans apart. */
 internal fun splitPlans(plans: List<PlanDto>): Pair<List<PlanDto>, List<PlanDto>> = plans.partition { it.archivedUtc == null }
 
 // ---- container: end-side modal drawer (compact) / permanent pane (wide) ----
 
 @Composable
-private fun rememberReduceMotion(): Boolean {
+internal fun rememberReduceMotion(): Boolean {
     val context = LocalContext.current
     return remember(context) {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -337,18 +341,20 @@ private fun MonoChip(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** S10.c1 (+ S10.c2 nested rows below it). Tapping the card expands its activity from 1 to 3 lines. */
+/**
+ * S10.c1 (+ S10.c2 nested rows below it). Tapping the card opens the agent's session log (read-only S6); the chevron (S10.c1.expand)
+ * expands its activity from 1 to 3 lines.
+ */
 @Composable
 private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpanded: Boolean, actions: MetaPanelActions) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         val hasActivity = !agent.activity.isNullOrBlank()
         val expandedState = stringResource(if (activityExpanded) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
         Surface(
-            onClick = { actions.onToggleActivity(agent.id) },
+            onClick = { actions.onOpenAgent(agent) },
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().testTag("S10.c1")
-                .semantics { if (hasActivity) stateDescription = expandedState },
+            modifier = Modifier.fillMaxWidth().testTag("S10.c1"),
         ) {
             Row(Modifier.height(IntrinsicSize.Min)) {
                 if (agent.isRunning) Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
@@ -365,6 +371,17 @@ private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpa
                         )
                         MonoChip("#${agent.subagentId}")
                         if (agent.isRunning) Spinner()
+                        if (hasActivity) {
+                            IconButton(
+                                onClick = { actions.onToggleActivity(agent.id) },
+                                modifier = Modifier.testTag("S10.c1.expand").semantics { stateDescription = expandedState },
+                            ) {
+                                Icon(
+                                    if (activityExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.meta_agent_toggle_activity),
+                                )
+                            }
+                        }
                     }
                     agent.activity?.takeIf { it.isNotBlank() }?.let {
                         Text(
@@ -404,7 +421,7 @@ private fun NestedRows(parent: AgentNodeDto, expanded: Boolean, actions: MetaPan
     val children = parent.children
     val shown = if (expanded) children else children.take(NESTED_CAP)
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp)) {
-        shown.forEach { child -> key(child.id) { NestedRow(child, parent) } }
+        shown.forEach { child -> key(child.id) { NestedRow(child, parent, actions.onOpenAgent) } }
         if (children.size > NESTED_CAP) {
             TextButton(onClick = { actions.onToggleNested(parent.id) }, modifier = Modifier.testTag("S10.c2.more")) {
                 Text(if (expanded) stringResource(R.string.meta_agents_show_less) else stringResource(R.string.meta_agents_show_all, children.size))
@@ -414,9 +431,11 @@ private fun NestedRows(parent: AgentNodeDto, expanded: Boolean, actions: MetaPan
 }
 
 @Composable
-private fun NestedRow(child: AgentNodeDto, parent: AgentNodeDto) {
+private fun NestedRow(child: AgentNodeDto, parent: AgentNodeDto, onOpen: (AgentNodeDto) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(role = Role.Button) { onOpen(child) }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
             .semantics(mergeDescendants = true) {}
             .testTag("S10.c2"),
         verticalAlignment = Alignment.CenterVertically,

@@ -220,9 +220,11 @@ class MetaPanelActions(
     val onOpenPlan: (PlanDto) -> Unit,
     val onRetryPlan: () -> Unit,
     val onDismissPlan: () -> Unit,
+    /** Card or nested row tap: open that agent's session log (read-only S6). Navigation, so the route supplies it. */
+    val onOpenAgent: (AgentNodeDto) -> Unit = {},
 )
 
-fun MetaPanelViewModel.actions() = MetaPanelActions(
+fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaPanelActions(
     onToggle = ::onTogglePanel,
     onClose = ::onClosePanel,
     onSelectTab = ::onSelectTab,
@@ -232,4 +234,5 @@ fun MetaPanelViewModel.actions() = MetaPanelActions(
     onOpenPlan = ::onOpenPlan,
     onRetryPlan = ::onRetryPlan,
     onDismissPlan = ::onDismissPlan,
+    onOpenAgent = onOpenAgent,
 )
