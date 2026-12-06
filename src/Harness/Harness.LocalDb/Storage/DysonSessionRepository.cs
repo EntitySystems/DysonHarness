@@ -279,7 +279,7 @@ public sealed class DysonSessionRepository(
             await using var tx = connection.BeginTransaction(deferred: false);
             await db.Database.UseTransactionAsync(tx, cancellationToken).ConfigureAwait(false);
 
-            var metaMode = DysonSessionPolicy.MetaAgentMode.ToLower();
+            var metaMode = DysonSessionPolicy.MetaAgentMode.ToLowerInvariant();
             var wd = request.WorkDirectoryId!.Value;
             var exists = await db.Sessions
                 .AsNoTracking()
