@@ -66,7 +66,7 @@ internal fun WorkDirDrawerHost(
         drawerContent = {
             // The slot keeps a minimum width while empty: the drawer derives its Open/Closed anchors from the measured slot width, and a
             // sheet that vanishes on close measures 0 wide, collapses both anchors to one offset and snaps the state back to Open.
-            Box(Modifier.widthIn(min = 256.dp)) { // 256 dp = M3 ModalDrawerSheet minimum width
+            Box(Modifier.widthIn(min = 240.dp)) { // ponytail: ~ the M3 ModalDrawerSheet minimum; a wider sheet only shifts the closed offset by a few dp
                 // Not composed while closed, so a closed drawer has no nodes for TalkBack or tests.
                 if (drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open) drawerContent()
             }

@@ -167,6 +167,12 @@ class WorkDirDrawerUiTest {
         open = true
         compose.waitForIdle()
         compose.onNodeWithTag("S11").assertIsDisplayed()
+        open = false // a close must stick, and the drawer must open again afterwards
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+        open = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11").assertIsDisplayed()
     }
 
     /** Host open from the start, [open] mirrors AppNav's menuOpen; picks close it like AppNav does. */
