@@ -4329,10 +4329,17 @@ public abstract class DysonAgentSession
 
     internal void RaiseTurnUpdated(DysonAgentTurn turn) => TurnUpdated?.Invoke(this, turn);
 
-    /// <summary>Appends a turn to history and raises <see cref="TurnAdded"/>.</summary>
+    /// <summary>
+    /// Appends a turn to history and raises <see cref="TurnAdded"/>. A turn that has not completed is
+    /// restamped <see cref="DysonAgentTurn.StartedUtc"/> = now: factories stamp it at creation, but queued /
+    /// held turns start much later, and the transcript sorts by <c>StartedUtc</c> (execution order).
+    /// Completed turns keep their stamp. Restore from persistence does not go through here.
+    /// </summary>
     protected void AddTurn(DysonAgentTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
+        if (turn.CompletedUtc is null)
+            turn.StartedUtc = DateTime.UtcNow;
         TurnHistory.Add(turn);
         BumpTranscriptGeneration();
         TurnAdded?.Invoke(this, turn);
