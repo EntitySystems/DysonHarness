@@ -84,6 +84,8 @@ class MetaPanelViewModel(
     connState: StateFlow<ConnState>,
     connectedEpoch: StateFlow<Int>,
     private val appScope: CoroutineScope,
+    /** S6.d7: called for each drone the client saw start (AppNav publishes it on the meta agents topic). */
+    private val publishStarted: (MetaAgentsEvent.Started) -> Unit = {},
 ) : ViewModel() {
     private val _state = MutableStateFlow(MetaPanelUiState())
     val state: StateFlow<MetaPanelUiState> = _state.asStateFlow()
@@ -96,11 +98,20 @@ class MetaPanelViewModel(
     private var agentPushes = 0
     private var planPushes = 0
 
+    /** S6.d7: the first applied snapshot of each connection is history (silent); [known] only grows. */
+    private var silentNext = true
+    private var known: Set<String>? = null
+
     init {
         viewModelScope.launch {
             agentEvents.collect { e ->
                 when (e) {
-                    is MetaAgentsEvent.Snapshot -> if (e.sessionId == sessionId) { agentPushes++; _state.update { it.copy(agents = Loadable.Ready(e.agents.agents)) } }
+                    is MetaAgentsEvent.Snapshot -> if (e.sessionId == sessionId) {
+                        agentPushes++
+                        announceStarts(e.agents.agents)
+                        _state.update { it.copy(agents = Loadable.Ready(e.agents.agents)) }
+                    }
+                    is MetaAgentsEvent.Started -> Unit // our own output on this topic
                 }
             }
         }
@@ -116,12 +127,19 @@ class MetaPanelViewModel(
             combine(connState, connectedEpoch) { s, e -> if (s is ConnState.Connected) e else null }
                 .distinctUntilChanged()
                 .filterNotNull()
-                .collectLatest { resync() }
+                .collectLatest { silentNext = true; resync() }
         }
     }
 
     override fun onCleared() {
         appScope.launch { hub.unsubscribe(sessionId, owner) }
+    }
+
+    private fun announceStarts(agents: List<AgentNodeDto>) {
+        val (next, started) = AgentStartRules.detect(known, agents, silentNext)
+        known = next
+        silentNext = false
+        started.forEach { publishStarted(MetaAgentsEvent.Started(sessionId, it)) }
     }
 
     private suspend fun resync() {
@@ -138,6 +156,7 @@ class MetaPanelViewModel(
         val plans = async { hub.listPlans(workDirId) }
         val a = agents.await()
         val p = plans.await()
+        if (agentPushes == agentPushesAtStart && a is HubResult.Ok) announceStarts(a.value.agents)
         _state.update { s ->
             s.copy(
                 agents = when {
@@ -174,6 +193,9 @@ class MetaPanelViewModel(
         sheetJob?.cancel()
         _state.update { it.copy(panelOpen = false, planSheet = null) }
     }
+    /** S6.d7 tap: open the panel on Agents with that card expanded. */
+    fun openAgent(id: String) = _state.update { it.copy(panelOpen = true, selectedTab = MetaTab.Agents, expandedCards = it.expandedCards + id) }
+
     fun onSelectTab(tab: MetaTab) = _state.update { it.copy(selectedTab = tab) }
     fun onToggleActivity(agentId: String) = _state.update { it.copy(expandedCards = it.expandedCards.toggle(agentId)) }
     fun onToggleNested(agentId: String) = _state.update { it.copy(expandedNested = it.expandedNested.toggle(agentId)) }

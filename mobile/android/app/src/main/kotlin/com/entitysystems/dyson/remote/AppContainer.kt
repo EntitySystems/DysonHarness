@@ -2,6 +2,15 @@ package com.entitysystems.dyson.remote
 
 import android.content.Context
 import androidx.datastore.core.DataStoreFactory
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import com.entitysystems.dyson.remote.background.AlarmReconnectScheduler
+import com.entitysystems.dyson.remote.background.AndroidServiceStarter
+import com.entitysystems.dyson.remote.background.AndroidTickEnvironment
+import com.entitysystems.dyson.remote.background.AttentionNotifier
+import com.entitysystems.dyson.remote.background.SessionRefs
+import com.entitysystems.dyson.remote.background.ConnectionKeeper
+import com.entitysystems.dyson.remote.background.DesktopConnectionSource
 import com.entitysystems.dyson.remote.discovery.DiscoveryRepository
 import com.entitysystems.dyson.remote.discovery.NsdDiscovery
 import com.entitysystems.dyson.remote.events.AppEventBus
@@ -14,6 +23,8 @@ import com.entitysystems.dyson.remote.pairing.PairingApi
 import com.entitysystems.dyson.remote.storage.HostStore
 import com.entitysystems.dyson.remote.storage.HostsFileSerializer
 import com.entitysystems.dyson.remote.storage.KeystoreKeySource
+import com.entitysystems.dyson.remote.storage.SettingsFileSerializer
+import com.entitysystems.dyson.remote.storage.SettingsStore
 import com.entitysystems.dyson.remote.storage.TokenCipher
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +48,8 @@ class AppContainer(val appContext: Context, val bus: AppEventBus = AppEventBus()
         pairingApi,
     )
 
+    val settingsStore = SettingsStore(DataStoreFactory.create(SettingsFileSerializer) { File(appContext.filesDir, "datastore/settings.json") })
+
     val discovery: DiscoveryRepository = NsdDiscovery(appContext, BuildConfig.API_MAJOR)
 
     /** The one hub connection for the active host (Q15); foreground-only via HubLifecycle (installed by DysonApp). */
@@ -51,4 +64,41 @@ class AppContainer(val appContext: Context, val bus: AppEventBus = AppEventBus()
         bus = bus,
     )
     val hub = RemoteHub(hubManager)
+
+    /** Maps the hub state to a coarse SourceChanged event (subscribes now, before any connection exists). */
+    val desktopSource = DesktopConnectionSource(
+        bus, hubManager, hostStore, appScope, discovery,
+        isVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+    )
+
+    /** The reconnect alarm (exact when allowed, else inexact); the receiver re-arms it after boot and package replace. */
+    val scheduler = AlarmReconnectScheduler(appContext)
+
+    /** Decides whether the connection foreground service holds the hub; DysonApp calls start() before installing HubLifecycle. */
+    val keeper = ConnectionKeeper(
+        bus = bus,
+        scope = appScope,
+        settings = settingsStore.data,
+        hold = hubManager::setHeld,
+        persistLastHost = { id -> settingsStore.update { it.copy(lastActiveHostId = id) } },
+        serviceStarter = AndroidServiceStarter(appContext),
+        scheduler = scheduler,
+        source = desktopSource,
+        tickEnv = AndroidTickEnvironment(appContext),
+        hostLabel = { id -> hostStore.host(id)?.name },
+        initialVisible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+    )
+
+    /** Session id to work directory and title, filled by the conversation route; the attention notifier reads it (hub pushes carry only the session id). */
+    val sessionRefs = SessionRefs()
+
+    /** Posts attention notifications from bus events only; DysonApp calls start() before any connection. */
+    val attentionNotifier = AttentionNotifier(
+        context = appContext,
+        bus = bus,
+        scope = appScope,
+        settings = settingsStore.data,
+        sessions = sessionRefs,
+        initialVisible = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+    )
 }

@@ -172,6 +172,33 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun heldKeepsTheLoopAfterOnStop(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            r.manager.setHeld(true)
+            r.manager.setForeground(false)
+            delay(500) // well past the 100 ms grace
+            assertEquals(ConnState.Connected, r.manager.state.value)
+            assertEquals(1, r.manager.connectedEpoch.value) // never dropped
+        }
+    }
+
+    @Test
+    fun releasingHoldStopsAfterBackground(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            r.manager.setHeld(true)
+            r.manager.setForeground(false)
+            delay(300)
+            assertEquals(ConnState.Connected, r.manager.state.value)
+            r.manager.setHeld(false)
+            r.await { it == ConnState.Idle }
+        }
+    }
+
+    @Test
     fun turnUpsertedAndSessionStatusDecodeFromFixtureShapes(): Unit = runBlocking {
         rig().use { r ->
             r.start()

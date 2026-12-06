@@ -2,7 +2,13 @@ package com.entitysystems.dyson.remote.workdirs
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +47,20 @@ internal fun relativeTimeText(utc: String?): String? = parseUtc(utc)?.let {
     DateUtils.getRelativeTimeSpanString(it.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 }
 
+/** S4.d: inline card shown when the system says a rationale applies; no snackbar (LAYOUT rule). */
+@Composable
+private fun NotifRationaleCard(prompt: NotifPrompt) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("S4.d")) {
+        Column(Modifier.padding(16.dp)) {
+            Text(stringResource(R.string.notif_rationale), style = MaterialTheme.typography.bodyLarge)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = prompt.onNotNow, modifier = Modifier.testTag("S4.d.notnow")) { Text(stringResource(R.string.notif_not_now)) }
+                TextButton(onClick = prompt.onAllow, modifier = Modifier.testTag("S4.d.allow")) { Text(stringResource(R.string.notif_allow)) }
+            }
+        }
+    }
+}
+
 /**
  * S4: stateless. S4.a top bar, S4.b banner, S4.c list. A tap opens the work directory's Meta root (C25): [openingId] is the row
  * in flight (progress, taps ignored), [openFailed] the directory whose open failed (S0.b above the list, Retry opens it again).
@@ -58,6 +78,7 @@ fun WorkDirsScreen(
     modifier: Modifier = Modifier,
     openingId: String? = null,
     openFailed: WorkDirectoryDto? = null,
+    notifPrompt: NotifPrompt? = null,
 ) {
     Scaffold(
         modifier = modifier.testTag("S4"),
@@ -84,6 +105,7 @@ fun WorkDirsScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             ConnectionBanner(banner, onRetryNow)
+            if (notifPrompt?.showCard == true) NotifRationaleCard(notifPrompt)
             if (openFailed != null) ErrorRow(stringResource(R.string.common_server_error), { onOpen(openFailed) })
             when {
                 state.loading && !state.error -> CenteredLoading()

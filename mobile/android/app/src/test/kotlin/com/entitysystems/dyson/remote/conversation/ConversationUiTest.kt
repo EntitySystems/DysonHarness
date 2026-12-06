@@ -338,6 +338,51 @@ class ConversationUiTest {
         completedUtc = "2026-01-01T00:01:00Z", question = q,
     )
 
+    private fun chipScreen(chip: AgentChip, onAgentChip: ((String) -> Unit)?) {
+        setUi {
+            ConversationScreen(
+                title = "Session", state = ConversationUiState(loading = false, turns = listOf(t(1)), agentChips = listOf(chip)),
+                banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onAgentChip = onAgentChip,
+            )
+        }
+    }
+
+    @Test
+    fun agentStartedChipShowsTheFormattedTextAndOpensTheAgent() {
+        var opened: String? = null
+        chipScreen(AgentChip("g1", 12, "Plan 443 B0", "t1")) { opened = it }
+        compose.onNodeWithTag("S6.d7").assertIsDisplayed()
+        compose.onNodeWithText("Drone #12 started · Plan 443 B0").assertIsDisplayed()
+        compose.onNodeWithTag("S6.d7").performClick()
+        assertEquals("g1", opened)
+    }
+
+    @Test
+    fun untitledAgentStartedChipFallsBack() {
+        chipScreen(AgentChip("g1", 7, "  ", "t1")) {}
+        compose.onNodeWithText("Drone #7 started").assertIsDisplayed()
+    }
+
+    @Test
+    fun noAgentChipWithoutTheCallback() {
+        chipScreen(AgentChip("g1", 7, "x", "t1"), onAgentChip = null)
+        compose.onNodeWithTag("S6.d7").assertDoesNotExist()
+    }
+
+    @Test
+    fun feedKeysCountChipsAndTheLastKeyFollowsTheLastItem() {
+        val chip = AgentChip("g1", 1, null, "t2")
+        val two = ConversationUiState(loading = false, turns = listOf(t(1), t(2)))
+        assertEquals("t-t2", feedKeys(two).last)
+        val withChip = feedKeys(two, listOf(chip))
+        assertEquals("agent:g1", withChip.last)
+        assertEquals(3, withChip.count)
+        assertEquals("agent:g1", feedKeys(two, listOf(AgentChip("g1", 1, null, null))).last) // null anchor: before pending
+        assertEquals("p-c1", feedKeys(two.copy(pending = listOf(PendingSend("c1", "x"))), listOf(chip)).last)
+    }
+
     @Test
     fun primaryActionRuleUsesTheLowestVisibleOpenCard() {
         val open = QuestionDto("q1", "?", listOf("A"))

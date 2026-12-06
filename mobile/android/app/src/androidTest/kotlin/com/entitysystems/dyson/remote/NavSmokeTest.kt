@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.junit.Rule
 import org.junit.Test
 
@@ -20,5 +21,15 @@ class NavSmokeTest {
         // The full-screen S1 Scaffold node does not report as "displayed"; assert it exists and its title shows.
         compose.onNodeWithTag("S1").assertExists()
         compose.onNodeWithText(compose.activity.getString(R.string.hosts_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsOpensFromTheOverflowAndBackReturnsToHosts() {
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("S1.a.overflow").performClick()
+        compose.onNodeWithTag("S1.a.settings").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S12").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("S12.a.back").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S1").fetchSemanticsNodes().isNotEmpty() }
     }
 }

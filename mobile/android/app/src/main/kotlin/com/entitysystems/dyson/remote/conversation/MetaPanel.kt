@@ -302,7 +302,7 @@ private fun statusColor(status: String): Color = when (status) {
     else -> MaterialTheme.colorScheme.outline
 }
 
-private fun kindIcon(kind: AgentKind): ImageVector = when (kind) {
+internal fun kindIcon(kind: AgentKind): ImageVector = when (kind) {
     AgentKind.Drone -> Icons.Rounded.Build
     AgentKind.Explore -> Icons.Rounded.Search
     AgentKind.Review -> Icons.Rounded.CheckCircle

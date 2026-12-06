@@ -2,6 +2,7 @@ package com.entitysystems.dyson.remote.conversation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
@@ -25,11 +26,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 const val MAX_MESSAGE_CHARS = 20_000
+// ponytail: at most 20 agent chips are kept, the oldest drop; upgrade path: a "Show earlier" row if users ask.
+private const val MAX_AGENT_CHIPS = 20
 private const val PAGE_SIZE = 50
 
 /** The hub calls S6 needs. [RemoteHub] is final, so tests implement this; [asConversationHub] adapts the real one. */
@@ -108,6 +112,9 @@ fun ConversationViewModel.actions() = ConversationActions(
     onModelSelect = ::onModelSelect, onModelEffort = ::onModelEffort, onModelApply = ::onModelApply,
 )
 
+/** S6.d7: a drone the Meta root started, shown after [afterTurnId] (the newest turn when it arrived; null: no turn yet). Live-only. */
+data class AgentChip(val id: String, val subagentId: Int, val title: String?, val afterTurnId: String?)
+
 data class ConversationUiState(
     val loading: Boolean = true,
     val error: Boolean = false,
@@ -129,6 +136,7 @@ data class ConversationUiState(
     /** An image could not be read, or more than [MAX_IMAGES] were picked. */
     val attachError: Boolean = false,
     val model: ModelUiState = ModelUiState(),
+    val agentChips: List<AgentChip> = emptyList(),
 ) {
     /** ponytail: before the first SessionStatus event, a trailing unfinished turn is the only busy signal; ceiling: one status push late. */
     val isBusy: Boolean get() = busy ?: (turns.lastOrNull()?.let { it.completedUtc == null } ?: false)
@@ -157,11 +165,22 @@ class ConversationViewModel(
     private val appScope: CoroutineScope,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val now: () -> Instant = Instant::now,
+    /** S6.d7: drones started by this Meta root; empty for every other session. */
+    agentStarts: Flow<MetaAgentsEvent.Started> = emptyFlow(),
 ) : ViewModel() {
     private val _state = MutableStateFlow(ConversationUiState())
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            agentStarts.collect { e ->
+                if (e.sessionId != sessionId) return@collect
+                _state.update { s ->
+                    if (s.agentChips.any { it.id == e.node.id }) s
+                    else s.copy(agentChips = (s.agentChips + AgentChip(e.node.id, e.node.subagentId, e.node.title, s.turns.lastOrNull()?.id)).takeLast(MAX_AGENT_CHIPS))
+                }
+            }
+        }
         viewModelScope.launch {
             events.collect { e ->
                 when (e) {

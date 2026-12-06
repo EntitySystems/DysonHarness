@@ -71,7 +71,8 @@ data class HubTiming(
 )
 
 /**
- * The one hub connection for the active host, foreground only. The SignalR Java client has no reconnect, so this owns
+ * The one hub connection for the active host, while the app is in the foreground or held by the connection foreground
+ * service ([setHeld], plan 443 B2). The SignalR Java client has no reconnect, so this owns
  * it: a loop starts a fresh HubConnection per attempt (negotiate kept, WebSockets, pinned TLS, Bearer header), waits
  * for it to close, then backs off. [connectedEpoch] increments after every successful (re)connect; a conversation
  * resyncs (Subscribe, GetConversation(sinceTurnId), id-replace) whenever it changes. The token is never logged.
@@ -107,6 +108,9 @@ class HubConnectionManager(
     @Volatile private var connection: HubConnection? = null
     private var endpoint: HostEndpoint? = null
     private var foreground = false
+
+    /** True while the connection foreground service holds the hub: the loop then outlives ON_STOP. */
+    @Volatile private var held = false
     private var blocked = false
     private var loop: Job? = null
     private var graceJob: Job? = null
@@ -148,6 +152,14 @@ class HubConnectionManager(
         }
     }
 
+    /** The keeper's hold (D3): keeps the loop running in the background; false lets it stop once the app is not foreground. */
+    @Synchronized
+    fun setHeld(h: Boolean) {
+        if (held == h) return
+        held = h
+        reconcile()
+    }
+
     /** "Retry now": skips the current wait; also lifts a version block so the next try can succeed after an update. */
     @Synchronized
     fun retryNow() {
@@ -168,7 +180,7 @@ class HubConnectionManager(
 
     private fun reconcile() {
         val ep = endpoint
-        if (ep != null && foreground) {
+        if (ep != null && (foreground || held)) {
             if (!blocked && loop?.isActive != true) {
                 val gen = generation
                 loop = scope.launch { run(ep, gen) }

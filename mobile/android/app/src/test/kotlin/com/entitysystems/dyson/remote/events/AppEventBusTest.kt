@@ -142,7 +142,7 @@ class AppEventBusTest {
         assertEquals("session/s", Topics.session("s").name)
         assertEquals("connection", Topics.Connection.name)
         assertEquals("app", Topics.App.name)
-        assertEquals(listOf(256, 64, 64, 8), listOf(Topics.hub("h"), Topics.session("s"), Topics.Connection, Topics.App).map { it.buffer })
+        assertEquals(listOf(256, 256, 64, 8), listOf(Topics.hub("h"), Topics.session("s"), Topics.Connection, Topics.App).map { it.buffer })
     }
 
     @Test

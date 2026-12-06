@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,7 +23,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.protocol.TurnDto
@@ -84,6 +88,20 @@ fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modif
             }
         }
     }
+}
+
+/** S6.d7: "Drone #N started · title", tappable (opens S10 on that agent). The icon is decorative; no live region (a burst would flood TalkBack). */
+@Composable
+fun AgentStartedChip(chip: AgentChip, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val label = if (chip.title.isNullOrBlank()) stringResource(R.string.conv_agent_started_untitled, chip.subagentId)
+    else stringResource(R.string.conv_agent_started, chip.subagentId, chip.title)
+    val openLabel = stringResource(R.string.conv_agent_started_open)
+    AssistChip(
+        onClick = onOpen,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(kindIcon(AgentKind.Drone), contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp).semantics { onClick(label = openLabel, action = null) }.testTag("S6.d7"),
+    )
 }
 
 @Composable

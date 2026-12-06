@@ -1,8 +1,10 @@
 package com.entitysystems.dyson.remote.conversation
 
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
 import com.entitysystems.dyson.remote.protocol.CurrentModelDto
@@ -102,15 +104,50 @@ class ConversationViewModelTest {
     private val events = MutableSharedFlow<HubEvent>(extraBufferCapacity = 16)
     private val conn = MutableStateFlow<ConnState>(ConnState.Connected)
     private val epoch = MutableStateFlow(1)
+    private val starts = MutableSharedFlow<MetaAgentsEvent.Started>(extraBufferCapacity = 64)
     private var ids = 0
 
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
     @After fun resetMain() = Dispatchers.resetMain()
 
     private fun TestScope.vm(): ConversationViewModel {
-        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" })
+        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" }, agentStarts = starts)
         runCurrent()
         return v
+    }
+
+    private fun started(n: Int) = MetaAgentsEvent.Started("s1", AgentNodeDto(id = "d$n", subagentId = n, agentMode = "Drone", title = "job $n", status = "Active"))
+
+    @Test
+    fun aStartedDroneAddsOneChipAnchoredToTheNewestTurnAndADuplicateIsIgnored() = runTest {
+        val v = vm()
+        starts.emit(started(1))
+        starts.emit(started(1))
+        starts.emit(MetaAgentsEvent.Started("other", started(2).node))
+        runCurrent()
+        assertEquals(listOf(AgentChip("d1", 1, "job 1", "t2")), v.state.value.agentChips)
+        events.emit(HubEvent.TurnUpserted("s1", turn(3)))
+        starts.emit(started(2))
+        runCurrent()
+        assertEquals(listOf("t2", "t3"), v.state.value.agentChips.map { it.afterTurnId })
+    }
+
+    @Test
+    fun theTwentyFirstChipDropsTheOldest() = runTest {
+        val v = vm()
+        for (n in 1..21) starts.emit(started(n))
+        runCurrent()
+        val chips = v.state.value.agentChips
+        assertEquals(20, chips.size)
+        assertEquals("d2", chips.first().id)
+        assertEquals("d21", chips.last().id)
+    }
+
+    @Test
+    fun withoutAnAgentStartsFlowThereAreNoChips() = runTest {
+        val v = ConversationViewModel("s1", hub, events, conn, epoch, this)
+        runCurrent()
+        assertTrue(v.state.value.agentChips.isEmpty())
     }
 
     private fun ConversationViewModel.ids() = state.value.turns.map { it.id }

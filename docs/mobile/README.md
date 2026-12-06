@@ -67,16 +67,38 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 
 | Topic (builder) | Payload | Buffer | Published by | Subscribed by |
 |---|---|---|---|---|
-| `hub/{hostId}` (`Topics.hub(id)`) | `HubEvent`, every push of that host's connection | 256 | `HubConnectionManager.push` | none yet (app-wide observers, e.g. a notifier) |
-| `session/{sessionId}` (`Topics.session(id)`) | `HubEvent` (`TurnUpserted`, `SessionStatus` of that session) | 64 | `HubConnectionManager.push` | `ConversationViewModel` (via `ConversationRoute`) |
-| `meta/{sessionId}/agents` (`Topics.metaAgents(id)`) | `MetaAgentsEvent.Snapshot` (full agents tree of that Meta root) | 16 | `HubConnectionManager.push` (`MetaAgentsChanged`) | `MetaPanelViewModel` (via `ConversationRoute`) |
+| `hub/{hostId}` (`Topics.hub(id)`) | `HubEvent`, every push of that host's connection | 256 | `HubConnectionManager.push` | `AttentionNotifier` (the active host's topic, via `flatMapLatest` on the connection host id) |
+| `session/{sessionId}` (`Topics.session(id)`) | `HubEvent` (`TurnUpserted`, `SessionStatus` of that session) | 256 | `HubConnectionManager.push` | `ConversationViewModel` (via `ConversationRoute`) |
+| `meta/{sessionId}/agents` (`Topics.metaAgents(id)`) | `MetaAgentsEvent`: `Snapshot` (full agents tree of that Meta root), `Started` (a direct-child drone the client saw appear, S6.d7) | 16 | `HubConnectionManager.push` (`Snapshot`, from `MetaAgentsChanged`); `MetaPanelViewModel` (`Started`) | `MetaPanelViewModel` (`Snapshot`); `ConversationViewModel` (`Started`), both via `ConversationRoute` |
 | `plans/{workDirectoryId}` (`Topics.plans(id)`) | `PlansEvent.Snapshot` (full plan list of that work directory) | 16 | `HubConnectionManager.push` (`PlansChanged`) | `MetaPanelViewModel` (via `ConversationRoute`) |
-| `connection` (`Topics.Connection`) | `ConnectionEvent.HubConnection(hostId, state, epoch)`, only on change | 64 | `HubConnectionManager.setState` | none yet |
-| `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | none yet |
+| `connection` (`Topics.Connection`) | `ConnectionEvent`: `HubConnection(hostId, state, epoch)` (only on change; backoff countdowns change every second), `SourceChanged(sourceId, SourceState)` (coarse, only on change), `UserDisconnect(hostId, reason)` (S1 = `Hosts`, notification Disconnect = `Notification`) | 64 | `HubConnectionManager.setState`; `DesktopConnectionSource` (`SourceChanged`); `AppNav` `HostsRoute`, `ConnectionService` `ACTION_DISCONNECT` (`UserDisconnect`) | `DesktopConnectionSource` (`HubConnection`, `UserDisconnect`); `ConnectionKeeper` (`SourceChanged`, `UserDisconnect`); `AttentionNotifier` (`HubConnection`: host id, and `Connected` as the baseline reset) |
+| `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | `ConnectionKeeper`, `AttentionNotifier` |
+| `keeper` (`Topics.Keeper`) | `KeeperChanged(state, hostName)` (Off, Held, Waiting, Probing) | 8 | `ConnectionKeeper` | none yet (the service reads `keeper.model`) |
+| `notifications` (`Topics.Notifications`) | `NotificationEvent.Opened(hostId, workDirId?, sessionId?)` (an attention notification was tapped) | 8 | `MainActivity` (`onCreate` / `onNewIntent` with the notification extras) | `AppNav` (resets the stack to that conversation) |
 
 Every new topic updates this table.
 
 iOS (future app): `struct Topic<T>: Hashable { name, buffer }` plus an `enum Topics` with the same names; `AppEventBus` keeps `[String: [UUID: continuation]]` under one lock, `subscribe` returns one `AsyncStream` per subscriber with `.bufferingNewest(topic.buffer)` and removes it (and the topic key when last) in `onTermination`; `publish` yields to each continuation and drops the event when there are none. Current values live in `@Observable` models.
+
+## Background connection and notifications (Android)
+
+Plan 443. Classes live in `background/`; settings are S12 (F34–F37).
+
+- **Foreground service.** `ConnectionService` is a plain `Service` with `foregroundServiceType="connectedDevice"` (permissions `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`; its prerequisite is the already declared `CHANGE_WIFI_MULTICAST_STATE`). Not `dataSync`: Android 15 caps it at 6 h per 24 h. It owns no connection: `ConnectionKeeper` calls `HubConnectionManager.setHeld(true)` and the manager's loop then outlives ON_STOP. It is started while the app is visible (the exemption for starting a foreground service) and shows "Connected to {host}" with a Disconnect action.
+- **Keep connected.** While `keepConnected` (S12.b1) is on, the service runs while a connection is Connected. A connection lost for more than 2 minutes (a constant in `KeepPolicy`), a blocking state (revoked, identity changed, version) or a user disconnect (S1, switch host, Forget, notification Disconnect) stops it. Blocking states and user disconnects never schedule a reconnect.
+- **Reconnect alarm.** With `autoReconnect` (S12.b2) on and a last host known, a single-shot alarm re-arms itself every 5–60 min (S12.b3; ±10 % jitter, doubling up to 60 min after 6 failed probes). *Exact* (`setExactAndAllowWhileIdle`, needs `SCHEDULE_EXACT_ALARM`, which is **not** pre-granted: the user opts in via S12.b4 / "Alarms & reminders") is an exemption for starting the service from the background, so the tick can reconnect and run the service. *Inexact* (the fallback) cannot start the service: it scans for the host and posts "{host} is available. Tap to reconnect."; the tap is the exemption. Doze limits both to one alarm per ~9 min. `USE_EXACT_ALARM` is deliberately not used (alarm clock and calendar apps only). `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` only re-arm the alarm; the service is never started from boot.
+- **Battery optimisation.** S12.c3 opens the system list (`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`, not the direct prompt, which Play policy restricts). Exempt apps may start the service from the background.
+- **Notification permission (API 33+).** `POST_NOTIFICATIONS` is requested once, in context: the first time S4 is shown connected while `notifPromptShown` is false (`workdirs/NotifPrompt.kt`). The system dialog opens directly; when Android says a rationale applies, the S4.d card (`notif_rationale`, Allow / Not now) shows first. `notifPromptShown` is set after either answer; S12.c1 is the way back. A denied permission never blocks the service (its notice stays in the task manager). API 29–32 have no prompt.
+- **Channels.** `connection` (LOW, silent: the service notification and "available") and `attention` (DEFAULT, `notif_channel_attention`: questions and updates), both created in `DysonApp.onCreate`.
+- **Attention notifications.** `AttentionNotifier` is a pure bus subscriber (no `HubConnectionManager`): it follows `Topics.App` (visibility), the active host from `Topics.Connection` and that host's `Topics.hub(id)`. `AttentionRules.decide` (pure) turns pushes into notifications, only while the app is not visible and S12.c2 is on: an unanswered question (once per question id), a session going busy → idle, a Meta agent leaving Active for Blocked / Failed / Completed and a plan going Building → Completed (the first snapshot after each connect is a baseline and never notifies). The desktop pushes only for sessions the connection subscribed to, so attention covers the conversations the app has open; there is no server-side push (FCM or similar is not planned). The tap carries `hostId`, `workDirId`, `sessionId`; `MainActivity` publishes `NotificationEvent.Opened` and `AppNav` opens that conversation (S4 when the work directory is unknown).
+- **adb recipe** (package `com.entitysystems.dyson.remote`; use `grep` instead of `findstr` on macOS/Linux):
+  - `adb shell dumpsys activity services com.entitysystems.dyson.remote`: is the service running, with which `foregroundServiceType`.
+  - `adb shell dumpsys alarm | findstr dyson`: the pending reconnect alarm (empty when reconnect is off).
+  - `adb shell cmd appops set com.entitysystems.dyson.remote SCHEDULE_EXACT_ALARM allow` (or `deny`): grant or revoke the exact-alarm opt-in.
+  - `adb shell dumpsys deviceidle force-idle` / `unforce`: Doze; no crash, and the next tick is at least 9 min later.
+  - `adb shell pm revoke com.entitysystems.dyson.remote android.permission.POST_NOTIFICATIONS` (then `pm clear-permission-flags … user-set user-fixed`): fresh-install prompt.
+  - `adb shell dumpsys notification --noredact | findstr dyson`: posted notifications and their channels.
+  - Use an isolated emulator with a fake host (`10.0.2.2:<port>`); never pair with a real desktop for these checks.
 
 ## FakeDysonServer (dev server)
 

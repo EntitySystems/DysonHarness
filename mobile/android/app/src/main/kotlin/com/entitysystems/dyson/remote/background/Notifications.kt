@@ -1,0 +1,109 @@
+package com.entitysystems.dyson.remote.background
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.entitysystems.dyson.remote.MainActivity
+import com.entitysystems.dyson.remote.R
+
+/** ponytail: standard notification templates only, no custom layouts. */
+object Notifications {
+    const val CHANNEL_CONNECTION = "connection"
+    const val CHANNEL_ATTENTION = "attention"
+    const val CONNECTION_ID = 1
+
+    /** MainActivity reads these from a tapped attention notification (published as NotificationEvent.Opened). */
+    const val EXTRA_HOST_ID = "hostId"
+    const val EXTRA_WORK_DIR_ID = "workDirId"
+    const val EXTRA_SESSION_ID = "sessionId"
+
+    /** Stable per-key notification id: 2000 + hash, so the same session or agent replaces its own notification. */
+    fun attentionId(key: String): Int = 2000 + (key.hashCode() and 0x7fff_ffff) % 10_000
+
+    /** Needs a real permission check on API 33+ (areNotificationsEnabled covers the runtime permission and the app-level switch). */
+    fun canPost(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /**
+     * One attention notification (DEFAULT channel), grouped per host. [text] is the finished sentence; the tap opens MainActivity with the
+     * host / work directory / session extras. The request code is the notification id, so each key keeps its own immutable PendingIntent.
+     * No-op without notification permission.
+     */
+    fun attention(context: Context, hostId: String, spec: NotificationSpec, text: String) {
+        if (!canPost(context)) return
+        val id = attentionId(spec.key)
+        val open = PendingIntent.getActivity(
+            context, id,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_HOST_ID, hostId).putExtra(EXTRA_WORK_DIR_ID, spec.workDirId).putExtra(EXTRA_SESSION_ID, spec.sessionId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+            .setSmallIcon(R.drawable.ic_stat_dyson)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(text)
+            .setContentIntent(open)
+            .setGroup("host:$hostId")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(id, n)
+    }
+
+    /** The silent connection channel (LOW, no badge) and the attention channel (DEFAULT). Idempotent; call from Application.onCreate. */
+    fun createChannels(context: Context) {
+        val channel = NotificationChannel(CHANNEL_CONNECTION, context.getString(R.string.notif_channel_connection), NotificationManager.IMPORTANCE_LOW)
+            .apply { setShowBadge(false) }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ATTENTION, context.getString(R.string.notif_channel_attention), NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    /**
+     * Inexact reconnect tick saw the desktop: "{host} is available. Tap to reconnect." Same silent channel and id as the service
+     * notification (it never coexists with it). The tap opens MainActivity; a visible app reconnects itself (S4). No-op without the
+     * notification permission.
+     */
+    fun available(context: Context, host: String) {
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_CONNECTION)
+            .setSmallIcon(R.drawable.ic_stat_dyson)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_available, host))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(CONNECTION_ID, n)
+    }
+
+    /** The foreground service notification: tap opens the app, Disconnect goes to [ConnectionService]. */
+    fun connection(context: Context, text: String): Notification {
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val disconnect = PendingIntent.getService(
+            context, 1, Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_DISCONNECT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_CONNECTION)
+            .setSmallIcon(R.drawable.ic_stat_dyson)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(text)
+            .setContentIntent(open)
+            .addAction(0, context.getString(R.string.notif_action_disconnect), disconnect)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+}

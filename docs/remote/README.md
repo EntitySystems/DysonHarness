@@ -228,7 +228,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - File attachments (images shipped in C23).
 - Mode switching (model and effort switching shipped in C24).
 - Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
-- Push notifications.
+- Push notifications. Server-side push (FCM or similar) is not planned; the Android app posts attention notifications itself, only while its process holds a connection and only for sessions it subscribed to (docs/mobile/README.md, "Background connection and notifications"). A host-wide "session needs attention" hub event would need a contract change first.
 
 ## Architecture
 

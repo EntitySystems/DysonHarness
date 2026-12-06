@@ -1,6 +1,6 @@
 # Shared screen layout (Android + iOS)
 
-Canonical screen layout spec for both apps (screens S0–S11). Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
+Canonical screen layout spec for both apps (screens S0–S12). Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
 
 ## Shared screen layout spec (canonical; published as `mobile/LAYOUT.md`)
 
@@ -28,6 +28,7 @@ S10 --agent card or nested row--> S6 read-only agent log (push; back returns to 
 S4/S5/S6 --revoked | identity changed | api mismatch--> S8.a | S8.b | S8.c (replaces everything above S1)
 S8.a --blocked_pair_again--> S3     S8.b --blocked_forget_and_pair--> S3 (after wipe)
 S8.* --blocked_back_hosts--> S1     S1 --overflow hosts_about--> S9 (sheet)
+S1 --overflow hosts_settings--> S12     S12 --back--> S1
 S4 --workdirs_switch_host--> S1
 (cold start keeps [S1, S4(host)]; picking a directory then resets the stack to the Meta root, so back from the Meta root leaves the app)
 S6 --S6.g--> S10 (Meta root only; panel over S6; back closes the panel)
@@ -46,7 +47,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S0.c Empty state.** Icon, title, body, and at most one action.
 
 **S1 Hosts** (F1, F2, F4, F12). Purpose: pick a desktop, paired ones first, then ones found on this network. Paired hosts are a section of this screen, not a separate screen. One screen keeps the graph shallow and identical on both apps.
-- **S1.a Top bar.** A decorative DysonHarness logo mark (24–28 dp, no content description; F33) before the title `hosts_title` ("Dyson desktops"). Trailing: `hosts_enter_address`, and an overflow with `hosts_about`.
+- **S1.a Top bar.** A decorative DysonHarness logo mark (24–28 dp, no content description; F33) before the title `hosts_title` ("Dyson desktops"). Trailing: `hosts_enter_address`, and an overflow with `hosts_settings` (S1.a.settings, opens S12) above `hosts_about`.
 - **S1.b Paired section.** Header `hosts_paired`. Rows show the name, then a status line (`hosts_online` or `hosts_offline`, plus the relative last-used time), with a trailing overflow holding `hosts_forget`. Forget asks to confirm with `hosts_forget_confirm_title` and `hosts_forget_confirm_body`; the actions are `common_cancel` and `hosts_forget` (destructive). The section is hidden when nothing is paired.
 - **S1.c On this network section.** Header `hosts_on_network` with a scanning indicator. Rows show the name and `ver`. An incompatible host shows the chip `hosts_incompatible`; tapping it opens S8.c.
 - **S1.d Empty state** (no paired hosts and none found). `hosts_empty_title` ("Looking for Dyson on this network…"), `hosts_empty_body` (tips: same Wi-Fi, desktop Settings › Remote access on), action `hosts_enter_address`.
@@ -91,6 +92,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S4.a Top bar.** Title is the host name, subtitle `workdirs_title`. Trailing `workdirs_switch_host`.
 - **S4.b** S0.a.
 - **S4.c List.** Most recently opened first. Each row: the name (headline), the path middle-ellipsized (supporting), and the relative last-opened time (trailing). Pull to refresh.
+- **S4.d Notification rationale card** (F37). An inline card under S4.b, shown only when the system says a rationale applies for the notification permission (Android 13+), once after the first connect while `notifPromptShown` is false: `notif_rationale` ("Get notified when an agent asks you something.") with `notif_not_now` and `notif_allow`. Either action sets `notifPromptShown`; Allow then opens the system permission dialog. No snackbar. When no rationale applies, the system dialog opens directly and the card is not shown. S12.c1 is the way back.
 - Empty: `workdirs_empty_title` and `workdirs_empty_body` ("Open a folder in Dyson on the desktop.").
 - Primary: tap a row. It calls `OpenMetaSession` (C25, find-or-create the Meta root for that directory), shows a progress indicator on the row (S4.c.opening) while other taps are ignored, then resets the stack to the Meta root S6. A failure shows S0.b above the list with `common_retry` (Retry opens the same directory) and keeps the list (F31).
 
@@ -121,6 +123,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
     - **S6.d4** The question card (S7), when present.
   - **S6.d5** Optimistic bubble, showing `conv_sending` and then `conv_queued_bubble` when queued.
   - **S6.d6** Failed bubble with `conv_send_failed` and `common_retry`.
+  - **S6.d7** Agent started chip (Meta roots only): `conv_agent_started` ("Drone #{1} started · {2}", `conv_agent_started_untitled` without a title), one line, drone icon, anchored right after the newest turn when the drone appeared (before the pending bubbles when no turn is held). Live-only: it is not restored after the screen is left. A tap opens S10 on Agents with that card expanded (action label `conv_agent_started_open`). No live region.
 - **S6.e Jump to latest.** `conv_new_messages`, floating above the composer when not at the bottom.
 - **Follow rule (S6.d / S6.e).** The feed lands on the newest turn once. It then follows new content (an appended turn or growth of the last item) only while the user is near the bottom (last item's bottom within 48 dp of the viewport end). Scrolling up stops following; scrolling back near the bottom resumes it. Prepending older history never moves the feed. Reduced motion jumps instead of animating.
 - **S6.f Composer.** Pinned to the bottom, above the keyboard.
@@ -192,9 +195,23 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - The desktop is older: `blocked_update_desktop_title` and `blocked_update_desktop_body`. No primary.
   - Secondary for both: `blocked_back_hosts`.
 
-**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. There is **no Settings screen in v1**: the theme is fixed, and the device name is asked at pairing.
+**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. Settings live on S12 (F34), reached from the S1 overflow.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32 · S11 F31. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S12 Settings** (full screen pushed from the S1 overflow `hosts_settings`) (F34). Tasks: keep me connected, set how often it retries, control notifications. There is no primary action: rows apply immediately (no Save, no snackbars). The screen content is one column capped at 600 dp and centered on wide windows. Persisted in DataStore `settings.json`. S12.b2–b4 behaviour is wired in plan 443 B3, S12.c in B4.
+- **S12.a Top bar.** `settings_title` ("Settings") with back.
+- **S12.b Connection section** (`settings_section_connection`, a heading).
+  - **S12.b1** Switch `settings_keep_connected` ("Stay connected in the background"), supporting `settings_keep_connected_body`. Default on.
+  - **S12.b2** Switch `settings_auto_reconnect` ("Reconnect automatically"), supporting `settings_auto_reconnect_body`. Default on. Disabled when S12.b1 is off; the supporting text then reads `settings_requires_keep_connected`.
+  - **S12.b3** Interval row `settings_reconnect_interval`, value `settings_interval_minutes` ("Every {1} min"). Tapping opens a dialog with radio choices 5, 10, 15, 30, 60 (default 5). Disabled when S12.b2 is off (`settings_requires_auto_reconnect`) or S12.b1 is off (`settings_requires_keep_connected`). Focus returns to the row when the dialog closes.
+  - **S12.b4** Precision row `settings_exact_alarm`, supporting `settings_exact_alarm_body`. Android only, API 31+, shown only while exact alarms are not allowed; it opens the system alarms setting for this app. iOS has no equivalent and omits it.
+  - **S12.b5** Footnote `settings_idle_note`.
+- **S12.c Notifications section** (`settings_section_notifications`, a heading).
+  - **S12.c1** Row `settings_notifications` with status `settings_notifications_on` or `settings_notifications_off`. A tap asks for the runtime permission when it was never asked or a rationale applies, otherwise it opens the system notification settings for the app.
+  - **S12.c2** Switch `settings_notify_attention` ("Questions and finished runs"), supporting `settings_notify_attention_body`. Default on.
+  - **S12.c3** Row `settings_battery`, supporting `settings_battery_body`. Android only; shown only while the app is not exempt from battery optimization; it opens the system list, not the direct prompt.
+- Accessibility: each switch row is one `Switch` item (whole row toggles, at least 48 dp / 44 pt); the state is a thumb icon and is also spoken (`settings_switch_on`, `settings_switch_off`), never color alone; section headers are headings; the interval dialog is a radio group. Permission, alarm and battery state are re-read when the app resumes.
+
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -210,6 +227,8 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Confirm (Forget, S8.b) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
 | Pull to refresh | `PullToRefreshBox` | `.refreshable` |
 | Status dot, queued pill, chips | `Box` dot + `Badge` / `AssistChip` | `Circle` + capsule `Text` / `.badge` |
+| Agent started chip (S6.d7) | `AssistChip` with a leading icon | small bordered capsule `Button` with a `Label` (`.buttonStyle(.bordered)`, `.controlSize(.small)`) |
+| Settings (S12) | `LargeTopAppBar` + `LazyColumn` of `ListItem`s with `Switch` (thumb icon), interval in an `AlertDialog` with radio rows | `Form` with `Section`s, `Toggle`, and a `Picker` |
 | Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
 | Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
 | Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |

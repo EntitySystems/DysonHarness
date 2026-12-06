@@ -23,7 +23,7 @@ object Topics {
     fun hub(hostId: String) = Topic<HubEvent>("hub/$hostId", 256)
 
     /** TurnUpserted and SessionStatus of that session. */
-    fun session(sessionId: String) = Topic<HubEvent>("session/$sessionId", 64)
+    fun session(sessionId: String) = Topic<HubEvent>("session/$sessionId", 256)
 
     /** MetaAgentsChanged snapshots of that Meta root (delivered while its session is subscribed). */
     fun metaAgents(sessionId: String) = Topic<MetaAgentsEvent>("meta/$sessionId/agents", 16)
@@ -33,6 +33,8 @@ object Topics {
 
     val Connection = Topic<ConnectionEvent>("connection", 64)
     val App = Topic<AppVisibility>("app", 8)
+    val Keeper = Topic<KeeperChanged>("keeper", 8)
+    val Notifications = Topic<NotificationEvent>("notifications", 8)
 }
 
 /**
@@ -72,6 +74,9 @@ class AppEventBus {
             synchronized(topics) { if (--e.refs == 0 && topics[topic.name] === e) topics.remove(topic.name) }
         }
     }
+
+    /** True while some collector listens on [topic]; a publisher that must not lose its event (a cold-start tap) waits for it. */
+    fun hasSubscribers(topic: Topic<*>): Boolean = synchronized(topics) { (topics[topic.name]?.refs ?: 0) > 0 }
 
     /** Live collectors of [topic] (0 once its flow is removed). */
     @VisibleForTesting

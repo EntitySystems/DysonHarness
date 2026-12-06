@@ -1,6 +1,8 @@
 package com.entitysystems.dyson.remote.conversation
 
+import com.entitysystems.dyson.remote.events.AppEventBus
 import com.entitysystems.dyson.remote.events.MetaAgentsEvent
+import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.events.PlansEvent
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubResult
@@ -13,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -56,8 +59,8 @@ class MetaPanelViewModelTest {
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
     @After fun resetMain() = Dispatchers.resetMain()
 
-    private fun TestScope.vm(): MetaPanelViewModel {
-        val v = MetaPanelViewModel("s1", "wd1", hub, agentEvents, planEvents, conn, epoch, this)
+    private fun TestScope.vm(publishStarted: (MetaAgentsEvent.Started) -> Unit = {}): MetaPanelViewModel {
+        val v = MetaPanelViewModel("s1", "wd1", hub, agentEvents, planEvents, conn, epoch, this, publishStarted)
         runCurrent()
         return v
     }
@@ -184,6 +187,50 @@ class MetaPanelViewModelTest {
         assertNull(v.state.value.planSheet)
         runCurrent() // the cancelled body load must not bring the sheet back
         assertNull(v.state.value.planSheet)
+    }
+
+    @Test
+    fun aPushedNewDronePublishesOneStartedOnItsOwnTopicOnly() = runTest {
+        val bus = AppEventBus()
+        val mine = mutableListOf<MetaAgentsEvent.Started>()
+        val other = mutableListOf<MetaAgentsEvent.Started>()
+        backgroundScope.launch { bus.on<MetaAgentsEvent.Started>(Topics.metaAgents("s1")).collect { mine += it } }
+        backgroundScope.launch { bus.on<MetaAgentsEvent.Started>(Topics.metaAgents("s2")).collect { other += it } }
+        runCurrent()
+        vm { bus.publish(Topics.metaAgents("s1"), it) } // the list result (a1) is history
+        assertTrue(mine.isEmpty())
+        val explore = AgentNodeDto(id = "e1", subagentId = 3, agentMode = "Explore", status = "Active")
+        agentEvents.tryEmit(MetaAgentsEvent.Snapshot("s1", MetaAgentsDto(listOf(node("a1"), node("b1"), explore))))
+        runCurrent()
+        agentEvents.tryEmit(MetaAgentsEvent.Snapshot("s1", MetaAgentsDto(listOf(node("a1"), node("b1"), explore)))) // same again
+        runCurrent()
+        assertEquals(listOf("b1"), mine.map { it.node.id })
+        assertEquals("s1", mine.single().sessionId)
+        assertTrue(other.isEmpty())
+    }
+
+    @Test
+    fun aNewEpochMakesTheNextListSilent() = runTest {
+        val started = mutableListOf<MetaAgentsEvent.Started>()
+        val v = vm { started += it }
+        hub.agents = HubResult.Ok(MetaAgentsDto(listOf(node("a1"), node("x1"), node("x2"))))
+        epoch.value = 2
+        runCurrent()
+        assertEquals(listOf("a1", "x1", "x2"), v.agentIds())
+        assertTrue(started.isEmpty())
+        agentEvents.tryEmit(MetaAgentsEvent.Snapshot("s1", MetaAgentsDto(listOf(node("a1"), node("x1"), node("x2"), node("x3")))))
+        runCurrent()
+        assertEquals(listOf("x3"), started.map { it.node.id })
+    }
+
+    @Test
+    fun openAgentOpensThePanelOnAgentsWithTheCardExpanded() = runTest {
+        val v = vm()
+        v.onSelectTab(MetaTab.Plans)
+        v.openAgent("a1")
+        assertTrue(v.state.value.panelOpen)
+        assertEquals(MetaTab.Agents, v.state.value.selectedTab)
+        assertEquals(setOf("a1"), v.state.value.expandedCards)
     }
 
     @Test

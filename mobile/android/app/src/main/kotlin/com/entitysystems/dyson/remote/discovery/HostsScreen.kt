@@ -60,6 +60,7 @@ fun HostsScreen(
     onAbout: () -> Unit,
     onRetryDiscovery: () -> Unit,
     modifier: Modifier = Modifier,
+    onSettings: () -> Unit = {},
 ) {
     var forgetting by rememberSaveable { mutableStateOf<String?>(null) }
     var overflow by remember { mutableStateOf(false) }
@@ -86,6 +87,11 @@ fun HostsScreen(
                             Icon(Icons.Rounded.MoreVert, contentDescription = null)
                         }
                         DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.hosts_settings)) },
+                                onClick = { overflow = false; onSettings() },
+                                modifier = Modifier.testTag("S1.a.settings"),
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.hosts_about)) },
                                 onClick = { overflow = false; onAbout() },

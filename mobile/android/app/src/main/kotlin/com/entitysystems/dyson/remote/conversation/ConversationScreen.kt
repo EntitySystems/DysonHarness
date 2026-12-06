@@ -67,6 +67,14 @@ private const val SCROLL_TO_END_PX = 1_000_000f
 private const val OLDER_KEY = "older"
 private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
+private fun chipKey(c: AgentChip) = "agent:" + c.id
+
+/** Chips by the turn they render after, and those whose anchor is null or not in [turns] (rendered before the pending bubbles). */
+internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<String, List<AgentChip>>, List<AgentChip>> {
+    val ids = turns.mapTo(HashSet()) { it.id }
+    val (anchored, orphans) = chips.partition { val a = it.afterTurnId; a != null && a in ids }
+    return anchored.groupBy { it.afterTurnId!! } to orphans
+}
 
 /**
  * The lowest open (unanswered, not submitting) question card among the visible feed items, by turn id; null if none.
@@ -82,10 +90,14 @@ internal fun lowestVisibleOpenQuestion(visibleKeys: List<Any>, turns: List<TurnD
 /** Data-side identity of the feed (what the LazyColumn will show); first/last are item keys without the older-history loader. */
 internal data class FeedKeys(val first: Any?, val last: Any?, val count: Int, val expectedItems: Int)
 
-internal fun feedKeys(state: ConversationUiState): FeedKeys {
+internal fun feedKeys(state: ConversationUiState, chips: List<AgentChip> = emptyList()): FeedKeys {
+    val shown = if (state.turns.isEmpty() && state.pending.isEmpty()) emptyList() else chips // an empty feed shows only the empty text
+    val (byTurn, orphans) = splitChips(state.turns, shown)
     val first = state.turns.firstOrNull()?.let(::turnKey) ?: state.pending.firstOrNull()?.let { pendingKey(it.clientMessageId) }
-    val last = state.pending.lastOrNull()?.let { pendingKey(it.clientMessageId) } ?: state.turns.lastOrNull()?.let(::turnKey)
-    val count = state.turns.size + state.pending.size
+    val last = state.pending.lastOrNull()?.let { pendingKey(it.clientMessageId) }
+        ?: orphans.lastOrNull()?.let(::chipKey)
+        ?: state.turns.lastOrNull()?.let { t -> byTurn[t.id]?.lastOrNull()?.let(::chipKey) ?: turnKey(t) }
+    val count = state.turns.size + shown.size + state.pending.size
     return FeedKeys(first, last, count, count + if (state.hasMore) 1 else 0)
 }
 
@@ -156,6 +168,8 @@ fun ConversationScreen(
     onMenu: (() -> Unit)? = null,
     /** Agent session log opened from S10: the feed with live updates, no composer. */
     readOnly: Boolean = false,
+    /** Non-null on a Meta root: renders the S6.d7 chips; the argument is the agent id. */
+    onAgentChip: ((String) -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
@@ -215,7 +229,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip) }
                     }
                 }
             }
@@ -262,8 +276,11 @@ private fun Feed(
     onRetrySend: (String) -> Unit,
     onAnswer: (String, List<String>, String?) -> Unit,
     readOnly: Boolean = false,
+    onAgentChip: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val chips = if (onAgentChip != null) state.agentChips else emptyList()
+    val (chipsByTurn, orphanChips) = splitChips(state.turns, chips)
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     val newestCompleted = state.turns.lastOrNull { it.completedUtc != null }?.id
     val lastId = state.turns.lastOrNull()?.id
@@ -286,7 +303,7 @@ private fun Feed(
     // user was near the bottom BEFORE the change (FollowTracker); never on a prepend (older page). ponytail: the near-bottom
     // latch is a heuristic from layout snapshots; ceiling: a fling that ends near the bottom within one frame of a push.
     val nearBottomPx = with(LocalDensity.current) { NEAR_BOTTOM_DP.dp.roundToPx() }
-    val keys = rememberUpdatedState(feedKeys(state))
+    val keys = rememberUpdatedState(feedKeys(state, chips))
     LaunchedEffect(listState, nearBottomPx) {
         val tracker = FollowTracker()
         var landed = false
@@ -342,28 +359,32 @@ private fun Feed(
                         }
                     }
                 }
-                items(state.turns, key = { turnKey(it) }) { turn ->
-                    Column {
-                        if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
-                            UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
-                        }
-                        turn.assistantText?.takeIf { it.isNotBlank() }?.let {
-                            AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
-                        }
-                        turn.question?.let { q ->
-                            Box(Modifier.testTag("S6.d4")) {
-                                QuestionCard(
-                                    question = q,
-                                    submitting = q.id in state.submitting,
-                                    hasError = q.id in state.questionErrors,
-                                    primary = q.id == openCardId,
-                                    onSubmit = { selected, custom -> if (!readOnly) onAnswer(q.id, selected, custom) },
-                                    interactive = !readOnly,
-                                )
+                for (turn in state.turns) {
+                    item(key = turnKey(turn)) {
+                        Column {
+                            if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
+                                UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
+                            }
+                            turn.assistantText?.takeIf { it.isNotBlank() }?.let {
+                                AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
+                            }
+                            turn.question?.let { q ->
+                                Box(Modifier.testTag("S6.d4")) {
+                                    QuestionCard(
+                                        question = q,
+                                        submitting = q.id in state.submitting,
+                                        hasError = q.id in state.questionErrors,
+                                        primary = q.id == openCardId,
+                                        onSubmit = { selected, custom -> if (!readOnly) onAnswer(q.id, selected, custom) },
+                                        interactive = !readOnly,
+                                    )
+                                }
                             }
                         }
                     }
+                    chipsByTurn[turn.id]?.forEach { c -> item(key = chipKey(c)) { AgentStartedChip(c, onOpen = { onAgentChip?.invoke(c.id) }) } }
                 }
+                items(orphanChips, key = { chipKey(it) }) { c -> AgentStartedChip(c, onOpen = { onAgentChip?.invoke(c.id) }) }
                 items(state.pending, key = { pendingKey(it.clientMessageId) }) { p ->
                     if (p.failed) FailedBubble(p.text, onRetry = { onRetrySend(p.clientMessageId) }, imageCount = p.images.size)
                     else PendingBubble(p.text, p.queued, imageCount = p.images.size)
