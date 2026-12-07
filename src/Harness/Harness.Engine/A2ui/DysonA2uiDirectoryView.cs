@@ -120,8 +120,11 @@ public static class DysonA2uiDirectoryView
                 }
 
                 // ponytail: a name the open_file:/open_folder: key cannot carry back (edge whitespace is trimmed there, a Unix
-                // backslash is turned into '/') would list but never open, so it is left out. Upgrade: a path-free entry id.
-                if (info.Name.Trim() != info.Name || (!OperatingSystem.IsWindows() && info.Name.Contains('\\')))
+                // backslash is turned into '/', a root-level "a:b" reads as a drive prefix) would list but never open, so it is left
+                // out. Upgrade: a path-free entry id.
+                if (info.Name.Trim() != info.Name
+                    || (!OperatingSystem.IsWindows() && info.Name.Contains('\\'))
+                    || (rel.Length == 0 && DysonBuiltInConversationActions.EscapesWorkDirectory(info.Name)))
                     continue;
                 seen.Add(info);
             }

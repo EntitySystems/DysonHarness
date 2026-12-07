@@ -433,6 +433,32 @@ public sealed class DysonRemoteWorkFilesTests : IDisposable
         Assert.Equal(DysonRemoteWorkFiles.InvalidPathError, r.Error);
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(".", false)]
+    [InlineData("a/./b", false)]
+    [InlineData("C", false)]
+    [InlineData("sub/C:x.txt", false)]
+    [InlineData("C:", true)]
+    [InlineData("a\\..\\b", true)]
+    [InlineData("\\\\?\\C:\\x", true)]
+    public void EscapesWorkDirectory_is_lexical_and_the_same_on_every_os(string path, bool escapes) =>
+        Assert.Equal(escapes, DysonBuiltInConversationActions.EscapesWorkDirectory(path));
+
+    [Fact]
+    public async Task GetWorkFile_serves_a_colon_leaf_off_windows()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // ":" is not a legal file name character there
+        var wf = await StartAsync();
+        Directory.CreateDirectory(Path.Combine(_root, "sub"));
+        Write("sub/C:x.txt", Encoding.UTF8.GetBytes("hi"));
+
+        var r = await wf.GetWorkFileAsync(Device, _wd, "sub/C:x.txt");
+
+        Assert.True(r.IsSuccess, r.Error);
+    }
+
     [Fact]
     public async Task GetWorkFile_rejects_a_drive_relative_leaf_on_windows()
     {
