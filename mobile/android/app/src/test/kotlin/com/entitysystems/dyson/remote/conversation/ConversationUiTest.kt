@@ -83,6 +83,22 @@ class ConversationUiTest {
     }
 
     @Test
+    fun singleSelectTypingCustomClearsChoiceAndPickingChoiceClearsCustom() {
+        var got: Pair<List<String>, String?>? = null
+        card(QuestionDto("q", "Pick", listOf("A", "B"), allowCustomAnswer = true), onSubmit = { s, c -> got = s to c })
+        compose.onNodeWithText("A").performClick()
+        compose.onNodeWithTag("S7.d").performTextInput("mine")
+        compose.onNodeWithText("A").assertIsNotSelected()
+        compose.onNodeWithTag("S7.e").assertIsEnabled().performClick()
+        assertEquals(emptyList<String>(), got!!.first)
+        assertEquals("mine", got.second)
+        compose.onNodeWithText("B").performClick() // picking a choice drops the typed text
+        compose.onNodeWithTag("S7.e").performClick()
+        assertEquals(listOf("B"), got!!.first)
+        assertEquals(null, got.second)
+    }
+
+    @Test
     fun customTextAloneEnablesSubmit() {
         card(QuestionDto("q", "Pick", listOf("A"), allowCustomAnswer = true))
         compose.onNodeWithTag("S7.d").performTextInput("x")

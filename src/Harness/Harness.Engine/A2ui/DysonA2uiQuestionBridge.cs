@@ -121,6 +121,41 @@ public static class DysonA2uiQuestionBridge
         return model;
     }
 
+    /// <summary>
+    /// Single-select question, the mirror of <see cref="ClearSelectionForCustom"/>: picking a choice (non-empty array
+    /// written at <paramref name="writtenPointer"/>) empties the <c>custom</c> binding of the Button whose action
+    /// context reads that pointer as <c>selected</c>. Returns <paramref name="model"/> unchanged otherwise.
+    /// </summary>
+    public static JsonObject ClearCustomForSelection(
+        DysonUserQuestion question,
+        DysonA2uiSurface surface,
+        JsonObject model,
+        string writtenPointer,
+        JsonNode? written)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        ArgumentNullException.ThrowIfNull(surface);
+        ArgumentNullException.ThrowIfNull(model);
+        if (question.MultiSelect || written is not JsonArray { Count: > 0 })
+            return model;
+
+        foreach (var component in surface.Components.Values)
+        {
+            if (DysonA2uiSurfaces.Name(component) is not ("Button" or "Pressable")
+                || component["action"]?["event"]?["context"] is not JsonObject context
+                || DysonA2uiValidator.AsString((context["selected"] as JsonObject)?["@path"]) != writtenPointer
+                || DysonA2uiValidator.AsString((context["custom"] as JsonObject)?["@path"]) is not { } customPath)
+            {
+                continue;
+            }
+
+            var cleared = DysonA2uiBinding.Write(model, customPath, JsonValue.Create(string.Empty));
+            return cleared.IsError ? model : cleared.Value;
+        }
+
+        return model;
+    }
+
     /// <summary><see cref="DysonA2uiAction.Resolve"/> + <see cref="ToAnswer"/>, value discarded. Drives the Button's disabled state.</summary>
     public static VoidResult<string> CanSubmit(
         DysonUserQuestion question,

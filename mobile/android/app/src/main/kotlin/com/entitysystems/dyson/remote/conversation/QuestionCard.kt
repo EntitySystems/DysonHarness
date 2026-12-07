@@ -40,7 +40,8 @@ internal fun QuestionDto.isOpen() = answer == null
 
 /**
  * S6.d4 / S7: a Meta Agent question. [primary] makes Submit a filled Button (the lowest visible open card); other open
- * cards use a tonal one. A change to the choices or flags (a TurnUpserted) resets the in-progress selection.
+ * cards use a tonal one. Single-select: typing a custom answer clears the choice and picking a choice clears the custom text;
+ * multi-select keeps both (the server accepts choices plus custom). A change to the choices or flags (a TurnUpserted) resets the in-progress selection.
  */
 @Composable
 fun QuestionCard(
@@ -124,7 +125,7 @@ private fun OpenBody(
                         onValueChange = { on -> selected = if (on) selected + choice else selected - choice },
                     )
                 } else {
-                    rowMod.selectable(selected = checked, enabled = enabled, role = Role.RadioButton, onClick = { selected = listOf(choice) })
+                    rowMod.selectable(selected = checked, enabled = enabled, role = Role.RadioButton, onClick = { selected = listOf(choice); custom = "" })
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -138,7 +139,11 @@ private fun OpenBody(
     if (question.allowCustomAnswer) {
         OutlinedTextField(
             value = custom,
-            onValueChange = { custom = it.take(MAX_MESSAGE_CHARS) },
+            onValueChange = {
+                custom = it.take(MAX_MESSAGE_CHARS)
+                // Single-select takes a choice or a custom answer, never both (the server rejects both): typing drops the choice.
+                if (!question.multiSelect && custom.isNotBlank()) selected = emptyList()
+            },
             enabled = enabled,
             label = { Text(stringResource(R.string.question_other)) },
             modifier = Modifier.fillMaxWidth().testTag("S7.d"),

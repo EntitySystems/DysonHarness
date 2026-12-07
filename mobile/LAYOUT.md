@@ -148,7 +148,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S7.a** Label `question_label`.
 - **S7.b** The question text (markdown).
 - **S7.c** Choices in server order: single-select or multi-select rows.
-- **S7.d** The `question_other` field, when `allowCustomAnswer`.
+- **S7.d** The `question_other` field, when `allowCustomAnswer`. Single-select: typing non-blank text clears the selected choice, and picking a choice clears the typed text (the server rejects choice plus custom). Multi-select: choices and custom text coexist and are submitted together.
 - **S7.e** `question_submit` at the card bottom, trailing. While the card is unanswered and visible it is the S6 screen's primary action, and S6.f Send is demoted to secondary. If several unanswered cards are visible, only the one lowest in the feed is primary; the others render secondary.
 - **S7.f States.**
   - Submitting: controls disabled, `question_submitting`.
