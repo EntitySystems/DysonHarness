@@ -122,7 +122,7 @@ public static class DysonA2uiQuestionBridge
     }
 
     /// <summary>
-    /// Single-select question, the mirror of <see cref="ClearSelectionForCustom"/>: picking a choice (non-empty array
+    /// Single-select question, the mirror of <see cref="ClearSelectionForCustom"/>: picking a choice (non-empty array or non-blank string
     /// written at <paramref name="writtenPointer"/>) empties the <c>custom</c> binding of the Button whose action
     /// context reads that pointer as <c>selected</c>. Returns <paramref name="model"/> unchanged otherwise.
     /// </summary>
@@ -136,7 +136,14 @@ public static class DysonA2uiQuestionBridge
         ArgumentNullException.ThrowIfNull(question);
         ArgumentNullException.ThrowIfNull(surface);
         ArgumentNullException.ThrowIfNull(model);
-        if (question.MultiSelect || written is not JsonArray { Count: > 0 })
+        // A picker writes an array (ChoicePicker) or a plain string (RadioGroup, Select, SegmentedControl).
+        var picked = written switch
+        {
+            JsonArray { Count: > 0 } => true,
+            JsonValue v when v.TryGetValue<string>(out var s) => !string.IsNullOrWhiteSpace(s),
+            _ => false,
+        };
+        if (question.MultiSelect || !picked)
             return model;
 
         foreach (var component in surface.Components.Values)

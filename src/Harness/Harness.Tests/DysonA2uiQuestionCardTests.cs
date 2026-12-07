@@ -120,6 +120,9 @@ public class DysonA2uiQuestionCardTests
         Assert.Equal("", (string?)cleared["custom"]);
         Assert.True(DysonA2uiQuestionBridge.CanSubmit(single, surface, "submit", cleared).IsSuccess);
 
+        // String-valued pickers (RadioGroup, Select) write a plain string.
+        Assert.Equal("", (string?)DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", JsonValue.Create("B"))["custom"]);
+        Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", JsonValue.Create(" ")));
         Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", new JsonArray()));
         Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/custom", new JsonArray("B")));
 
