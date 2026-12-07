@@ -20,6 +20,16 @@ public class DysonRemoteMessageActionsTests
     [InlineData("open_file:../x", DysonBuiltInConversationKind.OpenFile, false)]
     [InlineData("open_file:/abs/x", DysonBuiltInConversationKind.OpenFile, false)]
     [InlineData("open_file:.", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:C:\\Windows\\win.ini", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:C:/Windows/win.ini", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:c:x.txt", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:\\foo\\x.txt", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:\\\\server\\share\\x.txt", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file://server/share/x.txt", DysonBuiltInConversationKind.OpenFile, false)]
+    [InlineData("open_file:sub/C:x.txt", DysonBuiltInConversationKind.OpenFile, true)]
+    [InlineData("open_folder:D:\\data", DysonBuiltInConversationKind.OpenFolder, false)]
+    [InlineData("open_folder:D:data", DysonBuiltInConversationKind.OpenFolder, false)]
+    [InlineData("open_folder:\\\\server\\share", DysonBuiltInConversationKind.OpenFolder, false)]
     [InlineData("open_folder:.", DysonBuiltInConversationKind.OpenFolder, true)]
     [InlineData("open_folder:a/../b", DysonBuiltInConversationKind.OpenFolder, false)]
     [InlineData("open_folder:", DysonBuiltInConversationKind.OpenFolder, false)]
@@ -407,6 +417,11 @@ public sealed class DysonRemoteWorkFilesTests : IDisposable
     [InlineData("a/../../x.txt")]
     [InlineData("/etc/passwd")]
     [InlineData("C:\\Windows\\win.ini")]
+    [InlineData("C:/Windows/win.ini")]
+    [InlineData("C:win.ini")]
+    [InlineData("\\Windows\\win.ini")]
+    [InlineData("\\\\server\\share\\x.txt")]
+    [InlineData("//server/share/x.txt")]
     [InlineData("")]
     [InlineData(".")]
     public async Task GetWorkFile_rejects_paths_that_leave_the_work_directory(string rel)
@@ -416,6 +431,32 @@ public sealed class DysonRemoteWorkFilesTests : IDisposable
         var r = await wf.GetWorkFileAsync(Device, _wd, rel);
 
         Assert.Equal(DysonRemoteWorkFiles.InvalidPathError, r.Error);
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(".", false)]
+    [InlineData("a/./b", false)]
+    [InlineData("C", false)]
+    [InlineData("sub/C:x.txt", false)]
+    [InlineData("C:", true)]
+    [InlineData("a\\..\\b", true)]
+    [InlineData("\\\\?\\C:\\x", true)]
+    public void EscapesWorkDirectory_is_lexical_and_the_same_on_every_os(string path, bool escapes) =>
+        Assert.Equal(escapes, DysonBuiltInConversationActions.EscapesWorkDirectory(path));
+
+    [Fact]
+    public async Task GetWorkFile_serves_a_colon_leaf_off_windows()
+    {
+        if (OperatingSystem.IsWindows())
+            return; // ":" is not a legal file name character there
+        var wf = await StartAsync();
+        Directory.CreateDirectory(Path.Combine(_root, "sub"));
+        Write("sub/C:x.txt", Encoding.UTF8.GetBytes("hi"));
+
+        var r = await wf.GetWorkFileAsync(Device, _wd, "sub/C:x.txt");
+
+        Assert.True(r.IsSuccess, r.Error);
     }
 
     [Fact]
