@@ -406,6 +406,25 @@ class MetaPanelViewModelTest {
     }
 
     @Test
+    fun thePendingListCanBeClosedWhileSendingButNotOpened() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("a", "one")
+        v.onPendingToggle(plan1)
+        assertTrue(v.state.value.planSheet!!.comments.showPending)
+        val gate = CompletableDeferred<Unit>()
+        sendGate = gate
+        v.onCommentsSend(plan1)
+        runCurrent()
+        v.onPendingToggle(plan1)
+        assertTrue(!v.state.value.planSheet!!.comments.showPending)
+        v.onPendingToggle(plan1)
+        assertTrue(!v.state.value.planSheet!!.comments.showPending)
+        gate.complete(Unit)
+        runCurrent()
+    }
+
+    @Test
     fun aResultAfterTheSheetMovedToAnotherPlanClearsOnlyTheSentDraft() = runTest {
         val v = cvm()
         v.open(1)

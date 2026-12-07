@@ -167,6 +167,7 @@
                             @* Pending-comments dock: bottom-left of the feed wrapper, above the composer. *@
                             <MetaChatComments @ref="_chatComments"
                                               SessionId="@(_metaSessionId ?? Guid.Empty)"
+                                              CanSend="IsMetaFocused"
                                               OnVisibleChanged="OnCommentDockVisibleChanged" />
                         </div>
 

@@ -348,8 +348,10 @@ class MetaPanelViewModel(
         }
     }
 
+    /** Opening needs an idle target; closing always works, so a stalled send never traps the pending sheet open. */
     fun onPendingToggle(target: CommentTarget) {
-        if (idle(target) == null) return
+        val ui = uiOf(target) ?: return
+        if (!ui.showPending && idle(target) == null) return
         updateUi(target) { it.copy(showPending = !it.showPending) }
     }
 
