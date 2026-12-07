@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace DysonHarness;
 
 // Remote access wire DTOs (API v1, docs/remote contract). System.Text.Json camelCase; timestamps are UTC DateTime (ISO-8601 Z).
@@ -56,7 +58,90 @@ public sealed record TurnDto(
     IReadOnlyList<string>? Comments = null,
     IReadOnlyList<TurnImageDto>? Images = null,
     IReadOnlyList<ToolCallDto>? ToolCalls = null,
-    IReadOnlyList<InterimTextDto>? InterimTexts = null);
+    IReadOnlyList<InterimTextDto>? InterimTexts = null,
+    IReadOnlyList<TurnActionDto>? Actions = null,
+    JsonObject? A2ui = null,
+    bool? QuestionEmbedded = null);
+
+/// <summary>
+/// <c>GetPipelineCard</c> result (C36): what a PipelineRun component draws, resolved on the PC. <see cref="Message"/> replaces
+/// <see cref="Groups"/> when set; <see cref="IsActive"/> is true while a run or job is queued, waiting or running (poll again).
+/// </summary>
+public sealed record PipelineCardDto(string? Message, IReadOnlyList<PipelineGroupDto> Groups, bool IsActive);
+
+/// <summary>One run (null for the trailing "not found" group) with its job rows and the count of job rows cut off (<see cref="HiddenJobs"/>).</summary>
+public sealed record PipelineGroupDto(PipelineRunDto? Run, IReadOnlyList<PipelineJobDto> Jobs, int HiddenJobs);
+
+/// <summary><see cref="StateClass"/> is the neutral/success/failure style name; <see cref="OpenFunc"/> is an <c>open_url:</c> func (https page) or omitted.</summary>
+public sealed record PipelineRunDto(
+    long RunId,
+    string Header,
+    string Title,
+    string Meta,
+    string StateLabel,
+    string StateClass,
+    bool IsRunning,
+    bool IsActive,
+    string? OpenFunc = null);
+
+/// <summary><see cref="Message"/> set means a placeholder line ("Job 7 not found") and the other fields are empty.</summary>
+public sealed record PipelineJobDto(
+    long Id,
+    string Name,
+    string StateLabel,
+    string StateClass,
+    bool IsRunning,
+    bool IsActive,
+    string? Duration = null,
+    string? OpenFunc = null,
+    string? Message = null);
+
+/// <summary><c>SubmitA2uiAction</c> result (C35).</summary>
+public sealed record SubmitA2uiActionResultDto(bool Ok);
+
+/// <summary>
+/// One message action button of a root Meta turn (C28). <see cref="Label"/> is the button text, <see cref="Func"/> the func key,
+/// <see cref="RunsOn"/> <c>phone</c> (a built-in the phone opens natively) or <c>pc</c> (everything else; shown disabled).
+/// </summary>
+public sealed record TurnActionDto(string Label, string Func, string RunsOn);
+
+/// <summary><c>GetScratchFile</c> result (C29): one Meta scratch file with its markdown body.</summary>
+public sealed record ScratchFileDto(long Id, string Title, string Markdown, DateTime UpdatedUtc);
+
+/// <summary>
+/// <c>GetWorkFile</c> result (C30). <see cref="Kind"/> is <c>zip</c>, <c>audio</c>, <c>video</c>, <c>pdf</c>, <c>image</c>, <c>binary</c>,
+/// <c>markdown</c>, <c>text</c> or <c>tooLarge</c>. Text kinds carry the first 256 KiB inline; image/audio/video carry a
+/// <see cref="MediaToken"/> for <c>GET /api/remote/media/{token}</c> (C32); images also carry <see cref="Etag"/> and the source size.
+/// </summary>
+public sealed record WorkFileDto(
+    string RelativePath,
+    string FileName,
+    string Kind,
+    string? ContentType,
+    long Size,
+    DateTime ModifiedUtc,
+    string? Text = null,
+    bool? TextTruncated = null,
+    int? LineCount = null,
+    string? MediaToken = null,
+    string? Etag = null,
+    int? Width = null,
+    int? Height = null);
+
+/// <summary><c>ListWorkDirectoryEntries</c> result (C31). <see cref="RelativePath"/> is "" for the work root, whose <see cref="Parent"/> is null.</summary>
+public sealed record WorkDirectoryListingDto(
+    string RelativePath,
+    string? Parent,
+    IReadOnlyList<WorkDirectoryEntryDto> Entries,
+    bool Truncated);
+
+/// <summary>One row of <see cref="WorkDirectoryListingDto"/>; <see cref="Size"/> is files only.</summary>
+public sealed record WorkDirectoryEntryDto(
+    string Name,
+    string RelativePath,
+    bool IsDirectory,
+    long? Size = null,
+    DateTime? ModifiedUtc = null);
 
 /// <summary>
 /// One tool call of a classic (non-Meta-root) turn (C27). <see cref="Status"/> is the <see cref="DysonToolCallStatus"/> name.
@@ -148,3 +233,6 @@ public sealed record PlanDetailDto(
     DateTime? ArchivedUtc,
     Guid? BuildAgentId,
     string Markdown);
+
+/// <summary>Answer of <c>POST /api/remote/uploads</c>: the id to pass to <c>SendPromptWithUploads</c>.</summary>
+public sealed record RemoteUploadDto(Guid UploadId, string FileName, long Size);

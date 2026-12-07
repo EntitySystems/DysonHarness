@@ -31,6 +31,22 @@
             </intent-filter>
         </activity>
 
+        <!-- Share target (plan 465): text and any file type. Content URIs arrive with a temporary read grant, so no permission. -->
+        <activity
+            android:name=".share.ShareActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="@string/share_to_dyson"
+            android:launchMode="standard"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".background.ConnectionService"
             android:exported="false"

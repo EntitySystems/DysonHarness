@@ -242,6 +242,13 @@ class MetaPanelViewModel(
         loadPlan(plan.id)
     }
 
+    /** F44 `open_plan:<id>` action: open the panel on Plans with that plan's sheet; the title comes from the list or, failing that, GetPlan. */
+    fun openPlanById(id: Long) {
+        val title = (_state.value.plans as? Loadable.Ready)?.value?.firstOrNull { it.id == id }?.title.orEmpty()
+        _state.update { it.copy(panelOpen = true, selectedTab = MetaTab.Plans) }
+        onOpenPlan(PlanDto(id, title, status = "", updatedUtc = ""))
+    }
+
     fun onRetryPlan() {
         val sheet = _state.value.planSheet ?: return
         _state.update { it.copy(planSheet = sheet.copy(body = Loadable.Loading)) }
@@ -260,7 +267,12 @@ class MetaPanelViewModel(
             _state.update { s ->
                 val sheet = s.planSheet
                 if (sheet == null || sheet.planId != planId) s
-                else s.copy(planSheet = sheet.copy(body = if (r is HubResult.Ok) Loadable.Ready(r.value.markdown) else Loadable.Failed))
+                else s.copy(
+                    planSheet = sheet.copy(
+                        title = sheet.title.ifBlank { (r as? HubResult.Ok)?.value?.title.orEmpty() },
+                        body = if (r is HubResult.Ok) Loadable.Ready(r.value.markdown) else Loadable.Failed,
+                    ),
+                )
             }
         }
     }

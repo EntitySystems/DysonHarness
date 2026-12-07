@@ -8,7 +8,7 @@ namespace Harness.Tests;
 /// <summary>C27 tool-call log projection: statuses, rounds, caps, redaction, detail truncation, engine stamps, fixture drift.</summary>
 public class DysonRemoteToolCallsTests
 {
-    private static readonly JsonSerializerOptions HubJson = new(JsonSerializerDefaults.Web)
+    internal static readonly JsonSerializerOptions HubJson = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
@@ -294,14 +294,14 @@ public class DysonRemoteToolCallsTests
         AssertSameKeys(eventNode.AsArray()[1]!, JsonSerializer.SerializeToNode(turn, HubJson)!);
     }
 
-    private static JsonNode Parse(string file)
+    internal static JsonNode Parse(string file)
     {
         var node = JsonNode.Parse(File.ReadAllText(Path.Combine(FindRepoRoot(), "mobile", "contract-fixtures", "v1", file)))!;
         StripKey(node, "futureField");
         return node;
     }
 
-    private static T Load<T>(string file, out JsonNode node)
+    internal static T Load<T>(string file, out JsonNode node)
     {
         node = Parse(file);
         return node.Deserialize<T>(HubJson)!;
@@ -330,7 +330,7 @@ public class DysonRemoteToolCallsTests
     }
 
     /// <summary>Same property names at every level (values like timestamps may be re-formatted).</summary>
-    private static void AssertSameKeys(JsonNode expected, JsonNode actual, string path = "$")
+    internal static void AssertSameKeys(JsonNode expected, JsonNode actual, string path = "$")
     {
         switch (expected)
         {

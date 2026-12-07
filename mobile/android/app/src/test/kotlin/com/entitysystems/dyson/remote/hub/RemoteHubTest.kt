@@ -130,6 +130,18 @@ class RemoteHubTest {
     }
 
     @Test
+    fun sendPromptWithUploadsSendsPositionalArgsWithTheIdArray(): Unit = runBlocking {
+        val server = FakeHubServer().apply { replies["SendPromptWithUploads"] = { Reply.Result(fixture("hub-send-prompt-result")) } }
+        HubRig(server).use { r ->
+            r.start(); r.connect()
+            val u1 = "11111111-1111-4111-8111-111111111111"
+            val u2 = "22222222-2222-4222-8222-222222222222"
+            assertTrue(r.hub.sendPromptWithUploads(sid, null, "cm", listOf(u1, u2)) is HubResult.Ok)
+            assertEquals("""["$sid",null,"cm",["$u1","$u2"]]""", args(r, "SendPromptWithUploads"))
+        }
+    }
+
+    @Test
     fun openMetaSessionSendsTheWorkDirectoryIdAndDecodesTheSession(): Unit = runBlocking {
         val server = FakeHubServer().apply {
             replies["OpenMetaSession"] = { Reply.Result("""{"id":"m1","agentMode":"Meta Agent","status":"Idle","isMetaAgent":true,"isBusy":false,"queuedCount":0}""") }

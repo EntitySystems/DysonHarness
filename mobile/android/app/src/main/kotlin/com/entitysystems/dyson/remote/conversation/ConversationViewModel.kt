@@ -7,7 +7,9 @@ import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.hub.RemoteHub
+import com.entitysystems.dyson.remote.protocol.A2uiActionResult
 import com.entitysystems.dyson.remote.protocol.ConversationDto
+import com.entitysystems.dyson.remote.protocol.PipelineCardDto
 import com.entitysystems.dyson.remote.protocol.CurrentModelDto
 import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.ModelOptionDto
@@ -38,6 +40,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+/** [ConversationUiState.a2uiErrors] value when the server has no SubmitA2uiAction (the screen shows `a2ui_feature_unavailable`). */
+const val A2UI_UNAVAILABLE = "a2ui_feature_unavailable"
+const val A2UI_NOT_CONNECTED = "a2ui_not_connected"
 
 const val MAX_MESSAGE_CHARS = 20_000
 // ponytail: at most 20 agent chips are kept, the oldest drop; upgrade path: a "Show earlier" row if users ask.
@@ -57,6 +64,11 @@ interface ConversationHub {
     suspend fun setSessionModel(sessionId: String, slug: String, effort: String?): HubResult<SessionModelDto>
     /** C27: full args and result of one tool call of a classic session. */
     suspend fun getToolCall(sessionId: String, turnId: String, callId: String): HubResult<ToolCallDetailDto>
+    /** C35: a surface action; the defaults keep older fakes compiling. */
+    suspend fun submitA2uiAction(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject): HubResult<A2uiActionResult> =
+        HubResult.NotConnected
+    /** C36: one PipelineRun snapshot. */
+    suspend fun getPipelineCard(sessionId: String, turnId: String, componentId: String): HubResult<PipelineCardDto> = HubResult.NotConnected
 }
 
 fun RemoteHub.asConversationHub(): ConversationHub {
@@ -77,6 +89,10 @@ fun RemoteHub.asConversationHub(): ConversationHub {
         override suspend fun getToolCall(sessionId: String, turnId: String, callId: String) = hub.getToolCall(sessionId, turnId, callId)
         override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?) =
             hub.answerQuestion(sessionId, questionId, selected, customText)
+        override suspend fun submitA2uiAction(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject) =
+            hub.submitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)
+        override suspend fun getPipelineCard(sessionId: String, turnId: String, componentId: String) =
+            hub.getPipelineCard(sessionId, turnId, componentId)
     }
 }
 
@@ -184,6 +200,10 @@ data class ConversationUiState(
     val expandedTurnLogs: Set<String> = emptySet(),
     /** C27: detail per [toolCallKey]; present once a row was expanded. */
     val toolDetails: Map<String, DetailState> = emptyMap(),
+    /** A2UI: turn ids whose SubmitA2uiAction is in flight. */
+    val a2uiBusy: Set<String> = emptySet(),
+    /** A2UI: last action error per turn id (server detail, or [A2UI_UNAVAILABLE]). */
+    val a2uiErrors: Map<String, String> = emptyMap(),
 ) {
     /** ponytail: before the first SessionStatus event, a trailing unfinished turn is the only busy signal; ceiling: one status push late. */
     val isBusy: Boolean get() = busy ?: (turns.lastOrNull()?.let { it.completedUtc == null } ?: false)
@@ -500,6 +520,35 @@ class ConversationViewModel(
             }
         }
     }
+
+    /** A2UI button action. One in flight per turn; the answered state arrives as a TurnUpserted (and a catch-up refetch). */
+    fun onA2uiAction(turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject) {
+        if (turnId in _state.value.a2uiBusy) return
+        _state.update { it.copy(a2uiBusy = it.a2uiBusy + turnId, a2uiErrors = it.a2uiErrors - turnId) }
+        viewModelScope.launch {
+            when (val r = hub.submitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)) {
+                is HubResult.Ok -> refetchTurn(turnId)
+                is HubResult.Failed -> when {
+                    r.message.contains("already answered", ignoreCase = true) -> refetchTurn(turnId)
+                    r.message.contains("method does not exist", ignoreCase = true) -> a2uiFailed(turnId, A2UI_UNAVAILABLE)
+                    else -> a2uiFailed(turnId, r.message.substringAfterLast("HubException:", r.message).trim().trimEnd('.'))
+                }
+                HubResult.NotConnected -> a2uiFailed(turnId, A2UI_NOT_CONNECTED)
+            }
+        }
+    }
+
+    private fun a2uiFailed(turnId: String, error: String) =
+        _state.update { it.copy(a2uiBusy = it.a2uiBusy - turnId, a2uiErrors = it.a2uiErrors + (turnId to error)) }
+
+    /** Reloads [turnId] so a surface's answered state shows; clears the busy flag and error either way. */
+    private suspend fun refetchTurn(turnId: String) {
+        val r = hub.getConversation(sessionId, null, turnId, null)
+        if (r is HubResult.Ok) applyTurns(r.value.turns)
+        _state.update { it.copy(a2uiBusy = it.a2uiBusy - turnId, a2uiErrors = it.a2uiErrors - turnId) }
+    }
+
+    suspend fun pipelineCard(turnId: String, componentId: String): HubResult<PipelineCardDto> = hub.getPipelineCard(sessionId, turnId, componentId)
 
     private fun questionFailed(questionId: String) =
         _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors + questionId) }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DysonHarness;
@@ -9,7 +10,7 @@ namespace DysonHarness;
 /// <see cref="IServiceScopeFactory"/> scope. Prompts go through
 /// <see cref="DysonSessionRuntime.EnqueueAndDrainAsync"/>; live turns are pushed as full snapshots.
 /// </summary>
-public sealed class DysonRemoteSessionFacade
+public sealed partial class DysonRemoteSessionFacade
 {
     public const int MaxPromptLength = 20_000;
     public const int MaxClientMessageIdLength = 64;
@@ -29,11 +30,14 @@ public sealed class DysonRemoteSessionFacade
     public const string UnknownEffortError = "unknown_effort";
     public const int MaxPromptImages = 4;
     public const int MaxPromptImageBytes = 5 * 1024 * 1024;
+    public const int MaxPromptUploads = DysonComposerUploads.MaxPendingFiles;
+    public const string NoWorkDirectoryError = "Session has no work directory.";
     private const string SpokenPrefix = "[spoken] ";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DysonSessionRuntimeRegistry _registry;
     private readonly DysonMessageBus? _bus;
+    private readonly DysonRemoteUploadStaging? _uploads;
 
     // ponytail: in-memory echo map, lost on restart; clients also match by turnId from the SendPrompt result.
     private readonly ConcurrentDictionary<Guid, string> _clientMessageIds = new();
@@ -44,15 +48,39 @@ public sealed class DysonRemoteSessionFacade
     private readonly Dictionary<Guid, MetaPanelFeed> _metaFeeds = [];
 
     /// <param name="bus">Optional. Without it the Meta panel lists work and no live pushes are sent.</param>
+    /// <param name="uploads">Optional. Without it <see cref="SendPromptWithUploadsAsync"/> fails with a clear error.</param>
+    /// <param name="workFiles">Optional (C29 to C32 reads and media tokens). Defaults to one over <paramref name="scopeFactory"/>.</param>
     public DysonRemoteSessionFacade(
         IServiceScopeFactory scopeFactory,
         DysonSessionRuntimeRegistry registry,
-        DysonMessageBus? bus = null)
+        DysonMessageBus? bus = null,
+        DysonRemoteUploadStaging? uploads = null,
+        DysonRemoteWorkFiles? workFiles = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _bus = bus;
+        _uploads = uploads;
+        WorkFiles = workFiles ?? new DysonRemoteWorkFiles(scopeFactory);
     }
+
+    /// <summary>Work-directory file reads and the media token store behind <c>/api/remote/media/{token}</c>.</summary>
+    public DysonRemoteWorkFiles WorkFiles { get; }
+
+    // ---- Scratch, files, folders (C29 to C31) ----------------------------------------------
+
+    public Task<Result<ScratchFileDto, string>> GetScratchFileAsync(
+        Guid workDirectoryId, long scratchId, CancellationToken cancellationToken = default) =>
+        WorkFiles.GetScratchFileAsync(workDirectoryId, scratchId, cancellationToken);
+
+    /// <summary>Media tokens are minted for <paramref name="deviceId"/> only.</summary>
+    public Task<Result<WorkFileDto, string>> GetWorkFileAsync(
+        Guid deviceId, Guid workDirectoryId, string? relativePath, CancellationToken cancellationToken = default) =>
+        WorkFiles.GetWorkFileAsync(deviceId, workDirectoryId, relativePath, cancellationToken);
+
+    public Task<Result<WorkDirectoryListingDto, string>> ListWorkDirectoryEntriesAsync(
+        Guid workDirectoryId, string? relativePath, CancellationToken cancellationToken = default) =>
+        WorkFiles.ListWorkDirectoryEntriesAsync(workDirectoryId, relativePath, cancellationToken);
 
     // ---- Reads -----------------------------------------------------------------------------
 
@@ -125,15 +153,17 @@ public sealed class DysonRemoteSessionFacade
         Guid? beforeTurnId = null,
         Guid? sinceTurnId = null,
         int limit = DefaultConversationLimit,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid deviceId = default)
     {
         var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError)
             return Result<ConversationDto, string>.AsError(loaded.Error);
 
         var session = loaded.Value.Session;
+        var allTurns = session.Turns.ToArray();
         var window = SelectWindow(
-            session.Turns.ToArray(),
+            allTurns,
             beforeTurnId,
             sinceTurnId,
             limit,
@@ -142,7 +172,20 @@ public sealed class DysonRemoteSessionFacade
             return Result<ConversationDto, string>.AsError(window.Error);
 
         var metaRoot = IsMetaRoot(session);
-        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot)).ToList();
+        // C34: one projection per page (O(turns)), shared by every turn of it.
+        var projection = metaRoot ? DysonA2uiFeedProjection.Build(allTurns) : null;
+        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot, projection)).ToList();
+        // C37: media tokens are per device, so a page for a known device gets them minted on its copy of the surface.
+        if (deviceId != Guid.Empty && dtos.Any(d => d.A2ui is not null))
+        {
+            var workDirectoryId = await WorkDirectoryIdAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < dtos.Count; i++)
+            {
+                if (dtos[i].A2ui is { } surface)
+                    dtos[i] = dtos[i] with { A2ui = await DecorateMediaAsync(deviceId, workDirectoryId, surface, cancellationToken).ConfigureAwait(false) };
+            }
+        }
+
         return Result<ConversationDto, string>.AsValue(new ConversationDto(dtos, window.Value.HasMore));
     }
 
@@ -287,35 +330,258 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return Result<SendPromptResultDto, string>.AsError(loaded.Error);
 
-        var session = loaded.Value.Session;
-        // Mirrors DysonUiHost.EnsureSessionWorktreeIfNeededAsync: the worktree fork needs the desktop host.
-        if (session.Parent is null
-            && string.Equals(session.Mode, DysonAgentModes.Work, StringComparison.OrdinalIgnoreCase)
-            && session.WorktreeEnabled
-            && string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath))
+        var sendable = CheckSendable(loaded.Value.Session);
+        if (sendable.IsError)
+            return Result<SendPromptResultDto, string>.AsError(sendable.Error);
+
+        // S5: with file storage configured phone images get RemoteUrl/ObjectKey like desktop composer images.
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
+
+        return await QueueNewTurnAsync(loaded.Value, text, clientMessageId, images, [], cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Share to Dyson: sends a prompt carrying files that a device staged through <c>POST /api/remote/uploads</c>.
+    /// Images become user images (like a desktop composer image); other files are written under the session work
+    /// root's composer uploads and listed in the turn's hidden instruction (like a desktop composer attachment).
+    /// 1 to <see cref="MaxPromptUploads"/> ids (text may then be blank), or text alone. Unknown, foreign or expired ids
+    /// give <see cref="DysonRemoteUploadStaging.NotFound"/> and nothing is queued. Staged files are deleted after a
+    /// successful send; a failed send releases them so the same ids can be retried (until they expire).
+    /// </summary>
+    public async Task<Result<SendPromptResultDto, string>> SendPromptWithUploadsAsync(
+        Guid deviceId,
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<Guid>? uploadIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = uploadIds ?? [];
+        var valid = ValidatePrompt(text, clientMessageId, allowBlank: true);
+        if (valid.IsError)
+            return Result<SendPromptResultDto, string>.AsError(valid.Error);
+        if (ids.Count > MaxPromptUploads)
+            return Result<SendPromptResultDto, string>.AsError($"At most {MaxPromptUploads} uploads per prompt.");
+        if (ids.Count == 0 && string.IsNullOrWhiteSpace(text))
+            return Result<SendPromptResultDto, string>.AsError("Prompt text or at least one upload is required.");
+        if (ids.Count > 0 && _uploads is null)
+            return Result<SendPromptResultDto, string>.AsError("Uploads are not available on this host.");
+
+        IReadOnlyList<StagedUpload> staged = [];
+        if (ids.Count > 0)
         {
-            return Result<SendPromptResultDto, string>.AsError(OpenOnDesktopError);
+            var claimed = _uploads!.Claim(deviceId, ids);
+            if (claimed.IsError)
+                return Result<SendPromptResultDto, string>.AsError(claimed.Error);
+            staged = claimed.Value;
         }
 
+        var sent = false;
+        try
+        {
+            var result = await SendUploadsCoreAsync(sessionId, text, clientMessageId, staged, cancellationToken)
+                .ConfigureAwait(false);
+            sent = result.IsSuccess;
+            return result;
+        }
+        finally
+        {
+            if (sent)
+            {
+                foreach (var upload in staged)
+                    _uploads!.Delete(upload);
+            }
+            else if (staged.Count > 0)
+            {
+                _uploads!.Release(staged);
+            }
+        }
+    }
+
+    private async Task<Result<SendPromptResultDto, string>> SendUploadsCoreAsync(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<StagedUpload> staged,
+        CancellationToken cancellationToken)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<SendPromptResultDto, string>.AsError(loaded.Error);
+
+        var session = loaded.Value.Session;
+        var sendable = CheckSendable(session);
+        if (sendable.IsError)
+            return Result<SendPromptResultDto, string>.AsError(sendable.Error);
+
+        // Decode every image first so a bad image fails before any file is written.
+        var images = new List<DysonBinaryAttachment>();
+        var files = new List<StagedUpload>();
+        foreach (var upload in staged)
+        {
+            if (!DysonComposerUploads.LooksLikeImage(null, upload.FileName))
+            {
+                files.Add(upload);
+                continue;
+            }
+
+            var bytes = await ReadStagedAsync(upload, cancellationToken).ConfigureAwait(false);
+            if (bytes.IsError)
+                return Result<SendPromptResultDto, string>.AsError(bytes.Error);
+            var created = DysonUserImageFactory.CreateFromBytes(upload.FileName, bytes.Value);
+            if (created.IsError)
+                return Result<SendPromptResultDto, string>.AsError($"{upload.FileName}: {created.Error}");
+            images.Add(created.Value);
+        }
+
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
+
+        var paths = new List<string>(files.Count);
+        if (files.Count > 0)
+        {
+            var root = await ResolveSessionWorkRootAsync(session, cancellationToken).ConfigureAwait(false);
+            if (root.IsError)
+                return Result<SendPromptResultDto, string>.AsError(root.Error);
+            var fs = await DysonWorkspaceFileSystems.CreateLocalAsync(root.Value, cancellationToken).ConfigureAwait(false);
+            if (fs.IsError)
+                return Result<SendPromptResultDto, string>.AsError(fs.Error);
+
+            foreach (var upload in files)
+            {
+                var bytes = await ReadStagedAsync(upload, cancellationToken).ConfigureAwait(false);
+                if (bytes.IsError)
+                    return Result<SendPromptResultDto, string>.AsError(bytes.Error);
+                var written = await DysonComposerUploads.WriteAsync(fs.Value, upload.FileName, bytes.Value, cancellationToken)
+                    .ConfigureAwait(false);
+                if (written.IsError)
+                    return Result<SendPromptResultDto, string>.AsError($"{upload.FileName}: {written.Error}");
+                paths.Add(written.Value);
+            }
+        }
+
+        return await QueueNewTurnAsync(loaded.Value, text, clientMessageId, images, paths, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<Result<SendPromptResultDto, string>> QueueNewTurnAsync(
+        Loaded loaded,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<DysonBinaryAttachment> images,
+        IReadOnlyList<string> attachedPaths,
+        CancellationToken cancellationToken)
+    {
         var echo = string.IsNullOrEmpty(clientMessageId) ? null : clientMessageId;
-        var turn = images.Count == 0
-            ? DysonAgentSession.CreateNormalTurn(text!)
-            : new DysonAgentTurn
+        // Blank text is the desktop's empty-instruction turn (attachments carry the prompt).
+        var turn = string.IsNullOrWhiteSpace(text)
+            ? new DysonAgentTurn
             {
                 Kind = DysonAgentTurnKind.Normal,
-                Instruction = text?.Trim() ?? string.Empty,
+                Instruction = string.Empty,
                 StartedUtc = DateTime.UtcNow,
-            };
+            }
+            : DysonAgentSession.CreateNormalTurn(text);
         foreach (var image in images)
             turn.AddUserImage(image);
+        if (attachedPaths.Count > 0)
+            turn.HiddenInstruction = DysonComposerUploads.FormatAttachedPaths(attachedPaths);
         if (echo is not null)
             RememberClientMessageId(turn.Id, echo);
 
-        var queued = await QueueTurnAsync(loaded.Value, turn, cancellationToken).ConfigureAwait(false);
+        var queued = await QueueTurnAsync(loaded, turn, cancellationToken).ConfigureAwait(false);
         if (queued.IsError)
             return Result<SendPromptResultDto, string>.AsError(queued.Error);
 
         return Result<SendPromptResultDto, string>.AsValue(new SendPromptResultDto(turn.Id, queued.Value, echo));
+    }
+
+    /// <summary>Mirrors DysonUiHost.EnsureSessionWorktreeIfNeededAsync: the worktree fork needs the desktop host.</summary>
+    private static VoidResult<string> CheckSendable(DysonAgentSession session) =>
+        session.Parent is null
+        && string.Equals(session.Mode, DysonAgentModes.Work, StringComparison.OrdinalIgnoreCase)
+        && session.WorktreeEnabled
+        && string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath)
+            ? VoidResult<string>.AsError(OpenOnDesktopError)
+            : VoidResult<string>.Success;
+
+    /// <summary>The desktop's active work root: the session worktree when it has one, else its work directory.</summary>
+    private async Task<Result<string, string>> ResolveSessionWorkRootAsync(
+        DysonAgentSession session,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath))
+            return Result<string, string>.AsValue(session.WorktreeAbsolutePath);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+        var full = await sessions.GetFullSessionAsync(session.PersistenceId, cancellationToken).ConfigureAwait(false);
+        if (full.IsError)
+            return Result<string, string>.AsError(full.Error);
+        if (full.Value.Session.WorkDirectoryId is not { } workDirectoryId)
+            return Result<string, string>.AsError(NoWorkDirectoryError);
+
+        var workDirectories = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
+        var wd = await workDirectories.GetAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        return wd.IsError || string.IsNullOrWhiteSpace(wd.Value.AbsolutePath)
+            ? Result<string, string>.AsError(NoWorkDirectoryError)
+            : Result<string, string>.AsValue(wd.Value.AbsolutePath);
+    }
+
+    /// <summary>
+    /// Uploads images to the configured S3 storage (desktop composer behaviour). No storage, or no settings source in
+    /// this host: a no-op, the images stay inline base64. A storage setting or upload error is logged and never fails
+    /// the send (the image stays inline), like the desktop session's vision step.
+    /// </summary>
+    private async Task EnsureRemoteUrlsAsync(
+        IReadOnlyList<DysonBinaryAttachment> images,
+        CancellationToken cancellationToken)
+    {
+        if (images.Count == 0)
+            return;
+
+        DysonS3FileStorage? storage;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var settings = scope.ServiceProvider.GetService<IDysonSubjectSettingsRepository>();
+            if (settings is null)
+                return;
+            var resolved = await DysonS3FileStorage.ResolveAsync(settings, cancellationToken).ConfigureAwait(false);
+            if (resolved.IsError)
+            {
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {resolved.Error}");
+                return;
+            }
+
+            storage = resolved.Value;
+        }
+
+        if (storage is null)
+            return;
+
+        foreach (var image in images)
+        {
+            var uploaded = await storage.EnsureRemoteUrlAsync(image, cancellationToken).ConfigureAwait(false);
+            if (uploaded.IsError)
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {uploaded.Error}");
+        }
+    }
+
+    private static async Task<Result<byte[], string>> ReadStagedAsync(StagedUpload upload, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Result<byte[], string>.AsValue(
+                await File.ReadAllBytesAsync(upload.Path, cancellationToken).ConfigureAwait(false));
+        }
+        catch (IOException)
+        {
+            return Result<byte[], string>.AsError(DysonRemoteUploadStaging.NotFound);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Result<byte[], string>.AsError(DysonRemoteUploadStaging.NotFound);
+        }
     }
 
     /// <summary>Cancels the running and waiting prompts of the session (queued turns stay queued).</summary>
@@ -349,16 +615,26 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return VoidResult<string>.AsError(loaded.Error);
 
-        var session = loaded.Value.Session;
+        return await AnswerAndQueueAsync(loaded.Value, questionId, selected ?? [], customText).ConfigureAwait(false);
+    }
+
+    /// <summary>Shared by <see cref="AnswerQuestionAsync"/> and <see cref="SubmitA2uiActionAsync"/>.</summary>
+    private async Task<VoidResult<string>> AnswerAndQueueAsync(
+        Loaded loaded,
+        Guid questionId,
+        IReadOnlyList<string> selected,
+        string? customText)
+    {
+        var session = loaded.Session;
         // The flow records the answer first; a phone dropping mid-call must not leave it answered but undelivered,
         // so nothing after this point observes the caller's token.
         var built = await DysonUserQuestionAnswerFlow
-            .BuildAnswerTurnAsync(session, questionId, selected ?? [], customText, CancellationToken.None)
+            .BuildAnswerTurnAsync(session, questionId, selected, customText, CancellationToken.None)
             .ConfigureAwait(false);
         if (built.IsError)
             return VoidResult<string>.AsError(built.Error);
 
-        var queued = await QueueTurnAsync(loaded.Value, built.Value.Turn, CancellationToken.None).ConfigureAwait(false);
+        var queued = await QueueTurnAsync(loaded, built.Value.Turn, CancellationToken.None).ConfigureAwait(false);
         if (queued.IsError)
         {
             session.TryClearUserQuestionAnswer(questionId, built.Value.Answer.AnsweredUtc);
@@ -511,7 +787,8 @@ public sealed class DysonRemoteSessionFacade
         Guid sessionId,
         Action<Guid, TurnDto> onTurn,
         Action<Guid, SessionStatusDto> onStatus,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid deviceId = default)
     {
         ArgumentNullException.ThrowIfNull(onTurn);
         ArgumentNullException.ThrowIfNull(onStatus);
@@ -520,7 +797,8 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return Result<IDisposable, string>.AsError(loaded.Error);
 
-        var subscriber = new Subscriber(onTurn, onStatus);
+        // deviceId: C37 media tokens are minted for it on each pushed surface. Default = no decoration (tests, no device).
+        var subscriber = new Subscriber(onTurn, onStatus, deviceId);
         lock (_feedGate)
         {
             if (!_feeds.TryGetValue(sessionId, out var feed))
@@ -706,21 +984,29 @@ public sealed class DysonRemoteSessionFacade
     /// report or a pipeline batch), and comments injected during the turn travel as <see cref="TurnDto.Comments"/>.
     /// Without it (C27) the turn also carries its tool-call log and interim texts.
     /// </summary>
-    public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null, bool metaRoot = false)
+    public static TurnDto ToTurnDto(
+        DysonAgentTurn turn,
+        Func<Guid, string?>? clientMessageId = null,
+        bool metaRoot = false,
+        DysonA2uiFeedProjection? projection = null)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        QuestionDto? question = null;
-        if (turn.UserQuestion is { } q)
-        {
-            var answer = q.Answer is { } a
-                ? new QuestionAnswerDto(a.SelectedChoices, a.CustomText, AsUtc(a.AnsweredUtc))
-                : null;
-            question = new QuestionDto(q.Id, q.Question, q.Choices, q.MultiSelect, q.AllowCustomAnswer, answer);
-        }
-
         // A voice utterance is the user's side: show it as the instruction so clients draw a user bubble (C26).
         var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
+        // C34: the desktop surface rules (window, voice, embedded question) applied by the shared projection. Meta root only.
+        JsonObject? a2ui = null;
+        var embedded = false;
+        if (metaRoot && projection is not null)
+        {
+            embedded = !voice && projection.IsEmbedded(turn);
+            var surface = projection.SurfaceFor(turn, projection.IndexOf(turn), voice);
+            if (surface is { Components.Count: > 0 })
+                a2ui = A2uiToJson(surface, projection);
+        }
+
+        // A question drawn inside another surface (QuestionSlot) has no standalone card (C34b).
+        QuestionDto? question = turn.UserQuestion is { } q && !embedded ? ToQuestionDto(q) : null;
         IReadOnlyList<ToolCallDto>? toolCalls = null;
         IReadOnlyList<InterimTextDto>? interimTexts = null;
         if (!metaRoot)
@@ -756,7 +1042,24 @@ public sealed class DysonRemoteSessionFacade
                 ? turn.UserImages.Select(i => new TurnImageDto(i.FileName, DysonS3FileStorage.HasValidRemoteUrl(i) ? i.RemoteUrl!.Trim() : null)).ToList()
                 : null,
             toolCalls,
-            interimTexts);
+            interimTexts,
+            // C28: root Meta turns only; a voice utterance is the user's bubble and carries no buttons (as the desktop Meta chat).
+            // The surface wins: a rendered surface's ActionButtons are the actions (desktop rule).
+            metaRoot && !voice && a2ui is null && turn.ConversationActions.Count > 0
+                ? turn.ConversationActions
+                    .Select(a => new TurnActionDto(a.Name, a.FuncKey, DysonBuiltInConversationActions.RunsOn(a.FuncKey)))
+                    .ToList()
+                : null,
+            a2ui,
+            embedded ? true : null);
+    }
+
+    internal static QuestionDto ToQuestionDto(DysonUserQuestion q)
+    {
+        var answer = q.Answer is { } a
+            ? new QuestionAnswerDto(a.SelectedChoices, a.CustomText, AsUtc(a.AnsweredUtc))
+            : null;
+        return new QuestionDto(q.Id, q.Question, q.Choices, q.MultiSelect, q.AllowCustomAnswer, answer);
     }
 
     /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>
@@ -1020,7 +1323,15 @@ public sealed class DysonRemoteSessionFacade
         }
     }
 
-    private sealed record Subscriber(Action<Guid, TurnDto> OnTurn, Action<Guid, SessionStatusDto> OnStatus);
+    private sealed class Subscriber(Action<Guid, TurnDto> onTurn, Action<Guid, SessionStatusDto> onStatus, Guid deviceId)
+    {
+        public Action<Guid, TurnDto> OnTurn { get; } = onTurn;
+        public Action<Guid, SessionStatusDto> OnStatus { get; } = onStatus;
+        public Guid DeviceId { get; } = deviceId;
+
+        /// <summary>Guarded by <c>lock (subscriber)</c>. Keeps decorated (async) pushes in order for this subscriber.</summary>
+        public Task Tail { get; set; } = Task.CompletedTask;
+    }
 
     private sealed record MetaSubscriber(
         Action<Guid, MetaAgentsDto> OnAgents,
@@ -1362,6 +1673,9 @@ public sealed class DysonRemoteSessionFacade
         // A root Meta transcript is projected (C26): hidden turns are never pushed.
         private readonly bool _metaRoot;
         private bool _closed;
+        // C34 push rule state (guarded by _gate): question ids drawn inside a surface and the surface window start at the last push.
+        private HashSet<Guid> _embedded = [];
+        private int _firstSurface;
 
         public SessionFeed(DysonRemoteSessionFacade owner, DysonSessionRuntime runtime, DysonAgentSession session)
         {
@@ -1369,6 +1683,13 @@ public sealed class DysonRemoteSessionFacade
             _runtime = runtime;
             _session = session;
             _metaRoot = IsMetaRoot(session);
+            if (_metaRoot)
+            {
+                var initial = DysonA2uiFeedProjection.Build(session.Turns.ToArray());
+                _embedded = [.. initial.EmbeddedIds];
+                _firstSurface = initial.FirstSurface;
+            }
+
             session.TurnAdded += OnTurnAdded;
             session.TurnUpdated += OnTurnUpdated;
             runtime.Changed += OnRuntimeChanged;
@@ -1416,7 +1737,59 @@ public sealed class DysonRemoteSessionFacade
             if (_metaRoot && !IsRemoteVisible(turn))
                 return;
 
-            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor, _metaRoot);
+            // Serialized: the projection is built from the live turn list and diffed against _embedded/_firstSurface, so a
+            // concurrent push (stream throttle vs TurnUpdated vs hook) must not apply an older projection after a newer one.
+            lock (_pushGate)
+                PushTurnCore(turn);
+        }
+
+        private readonly object _pushGate = new();
+
+        private void PushTurnCore(DysonAgentTurn turn)
+        {
+
+            // ponytail: the projection is O(turns) per push (one pass over the in-memory list, as the desktop does per render).
+            var all = _metaRoot ? _session.Turns.ToArray() : null;
+            var projection = all is null ? null : DysonA2uiFeedProjection.Build(all);
+            PushOne(turn, projection);
+            if (all is null || projection is null)
+                return;
+
+            // A surface change can flip other turns without a TurnUpdated of their own: a question turn gains or loses
+            // its card (QuestionSlot added or the layout deleted) and the newest-50 window moves. Re-push those turns.
+            var repush = new List<DysonAgentTurn>();
+            lock (_gate)
+            {
+                var flipped = new HashSet<Guid>(_embedded);
+                flipped.SymmetricExceptWith(projection.EmbeddedIds);
+                var from = Math.Min(_firstSurface, projection.FirstSurface);
+                var to = Math.Max(_firstSurface, projection.FirstSurface);
+                for (var i = 0; i < all.Length; i++)
+                {
+                    var other = all[i];
+                    if (other.Id == turn.Id)
+                        continue;
+                    if ((flipped.Count > 0 && other.UserQuestion is { } q && flipped.Contains(q.Id))
+                        || (i >= from && i < to && DysonA2uiSurfaceWindow.HasLiveSurface(other)))
+                    {
+                        repush.Add(other);
+                    }
+                }
+
+                _embedded = [.. projection.EmbeddedIds];
+                _firstSurface = projection.FirstSurface;
+            }
+
+            foreach (var other in repush)
+            {
+                if (IsRemoteVisible(other))
+                    PushOne(other, projection);
+            }
+        }
+
+        private void PushOne(DysonAgentTurn turn, DysonA2uiFeedProjection? projection)
+        {
+            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor, _metaRoot, projection);
             Subscriber[] subscribers;
             lock (_gate)
                 subscribers = [.. _subscribers];
@@ -1425,7 +1798,7 @@ public sealed class DysonRemoteSessionFacade
             {
                 try
                 {
-                    subscriber.OnTurn(_session.PersistenceId, dto);
+                    _owner.Deliver(subscriber, _session.PersistenceId, dto);
                 }
                 catch (Exception)
                 {

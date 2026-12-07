@@ -56,6 +56,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.a2ui.A2uiContext
+import com.entitysystems.dyson.remote.a2ui.A2uiSurface
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.protocol.ActionDto
 import com.entitysystems.dyson.remote.protocol.ToolCallDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
@@ -70,6 +74,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import com.entitysystems.dyson.remote.files.FuncRouter
 
 /** "Near the bottom": the last item's end is within this distance of the viewport end. */
 internal const val NEAR_BOTTOM_DP = 48
@@ -82,6 +90,25 @@ private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
 private fun chipKey(c: AgentChip) = "agent:" + c.id
 private fun tailKey(t: TurnDto) = "a-" + t.id
+private fun actionsKey(t: TurnDto) = "x-" + t.id
+private fun surfaceKey(t: TurnDto) = "k-" + t.id
+
+/** A2UI: what the feed knows about the question a surface is bound to (C34 `questionId`). */
+internal data class A2uiBinding(val questionBound: Boolean, val answered: Boolean)
+
+/**
+ * Bound = the surface names a question. Answered = that question is in [turns] with an answer. A question not in [turns] (an embedded
+ * turn omits it) counts as open; the server rejects a stale action (`already answered`) and the VM then refetches.
+ */
+internal fun a2uiBinding(surface: JsonObject, turns: List<TurnDto>): A2uiBinding {
+    val id = (surface["questionId"] as? JsonPrimitive)?.contentOrNull ?: return A2uiBinding(questionBound = false, answered = false)
+    val answered = turns.any { it.question?.id == id && !it.question.isOpen() }
+    return A2uiBinding(questionBound = true, answered = answered)
+}
+
+/** A2UI: a built-in func key from a surface goes through [FuncRouter]; an unrunnable func (or no route handler) is dropped. */
+internal fun a2uiFuncHandler(onAction: ((FuncRoute) -> Unit)?): (String) -> Unit =
+    { func -> FuncRouter.route(func)?.let { onAction?.invoke(it) } }
 
 /** Chips by the turn they render after, and those whose anchor is null or not in [turns] (rendered before the pending bubbles). */
 internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<String, List<AgentChip>>, List<AgentChip>> {
@@ -144,6 +171,18 @@ internal sealed interface FeedEntry {
         override val type get() = "tail"
     }
 
+    /** S6.d10 (C28): the message action buttons of [turn], after its last own item and before its agent chips. */
+    data class Actions(val turn: TurnDto, val actions: List<ActionDto>) : FeedEntry {
+        override val key get() = actionsKey(turn)
+        override val type get() = "actions"
+    }
+
+    /** A2UI: the surface [TurnDto.a2ui] of [turn], after the turn's own items. Rendered only when the screen has an a2ui context. */
+    data class Surface(val turn: TurnDto, val surface: JsonObject) : FeedEntry {
+        override val key get() = surfaceKey(turn)
+        override val type get() = "a2ui"
+    }
+
     data class Chip(val chip: AgentChip) : FeedEntry {
         override val key get() = chipKey(chip)
         override val type get() = "chip"
@@ -193,6 +232,8 @@ internal fun feedEntries(
             }
             if (!turn.assistantText.isNullOrBlank() || turn.question != null) out += FeedEntry.TurnTail(turn)
         }
+        turn.a2ui?.let { out += FeedEntry.Surface(turn, it) }
+        if (turn.actions.isNotEmpty()) out += FeedEntry.Actions(turn, turn.actions)
         byTurn[turn.id]?.forEach { out += FeedEntry.Chip(it) }
     }
     orphans.forEach { out += FeedEntry.Chip(it) }
@@ -309,6 +350,12 @@ fun ConversationScreen(
     readOnly: Boolean = false,
     /** Non-null on a Meta root: renders the S6.d7 chips; the argument is the agent id. */
     onAgentChip: ((String) -> Unit)? = null,
+    /** S6.d10: runs a phone action's validated route (opens a sheet or the browser); null = phone buttons render disabled. */
+    onAction: ((FuncRoute) -> Unit)? = null,
+    /** The route whose sheet is loading: its button(s) are disabled. */
+    loadingAction: FuncRoute? = null,
+    /** A2UI: builds the render context of a turn's surface (Meta root); null renders no surfaces. */
+    a2uiContext: ((TurnDto) -> A2uiContext)? = null,
 ) {
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
@@ -372,7 +419,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null, onAction = onAction, loadingAction = loadingAction, a2uiContext = a2uiContext) }
                     }
                 }
                 // S6.i / S6.j: floats at the feed's bottom-left, above the composer (this box ends where the composer starts, so it follows the keyboard).
@@ -429,6 +476,9 @@ private fun Feed(
     actions: ConversationActions = ConversationActions.None,
     /** F43: classic sessions (no Meta panel) draw the tool log; the Meta root keeps one item per turn. */
     showToolLog: Boolean = false,
+    onAction: ((FuncRoute) -> Unit)? = null,
+    loadingAction: FuncRoute? = null,
+    a2uiContext: ((TurnDto) -> A2uiContext)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val chips = if (onAgentChip != null) state.agentChips else emptyList()
@@ -578,6 +628,8 @@ private fun Feed(
                             ToolCallRow(e.call, open, now, onToggle = { actions.onToggleCall(e.turn.id, e.call.callId) })
                             if (open) ToolCallDetail(e.call, state.toolDetails[id], onCopied = { if (snackbar != null) scope.launch { snackbar.showSnackbar(copiedMessage) } })
                         }
+                        is FeedEntry.Surface -> a2uiContext?.let { A2uiSurface(e.surface, e.turn.id, it(e.turn)) }
+                        is FeedEntry.Actions -> ActionRow(e.actions, onAction, loadingAction)
                         is FeedEntry.Chip -> AgentStartedChip(e.chip, onOpen = { onAgentChip?.invoke(e.chip.id) })
                         is FeedEntry.Pending -> {
                             val p = e.send

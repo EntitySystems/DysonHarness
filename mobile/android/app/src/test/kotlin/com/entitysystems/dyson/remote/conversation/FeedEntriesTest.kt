@@ -1,5 +1,6 @@
 package com.entitysystems.dyson.remote.conversation
 
+import com.entitysystems.dyson.remote.protocol.ActionDto
 import com.entitysystems.dyson.remote.protocol.InterimTextDto
 import com.entitysystems.dyson.remote.protocol.ToolCallDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
@@ -18,9 +19,10 @@ class FeedEntriesTest {
         done: Boolean = true,
         text: String? = "reply $id",
         count: Int = calls.size,
+        actions: List<ActionDto> = emptyList(),
     ) = TurnDto(
         id = id, kind = "Normal", instruction = "ask $id", assistantText = text, startedUtc = "2026-01-01T00:00:00Z",
-        completedUtc = if (done) "2026-01-01T00:01:00Z" else null, toolCallCount = count, toolCalls = calls, interimTexts = interim,
+        completedUtc = if (done) "2026-01-01T00:01:00Z" else null, toolCallCount = count, toolCalls = calls, interimTexts = interim, actions = actions,
     )
 
     private fun state(vararg turns: TurnDto, expanded: Set<String> = emptySet(), hasMore: Boolean = false, pending: List<PendingSend> = emptyList()) =
@@ -116,6 +118,33 @@ class FeedEntriesTest {
         val k = feedKeys(s, emptyList(), showToolLog = false)
         assertEquals(2, k.count)
         assertEquals("t-b", k.last)
+    }
+
+    private val open = listOf(ActionDto("Open plan", "open_plan:1", "phone"), ActionDto("Rebuild", "rebuild", "pc"))
+
+    @Test
+    fun anActionsEntryFollowsTheTailAndPrecedesTheChips() {
+        val s = state(turn("a", calls = listOf(call("c1", 0)), actions = open), turn("b"))
+        // A finished turn's log is collapsed to its header (h-); the actions row follows the tail (a-), before the chips.
+        assertEquals(listOf("t-a", "h-a", "a-a", "x-a", "agent:g1", "t-b"), keys(s, listOf(AgentChip("g1", 1, null, "a"))))
+        val e = feedEntries(s, emptyList(), true).filterIsInstance<FeedEntry.Actions>().single()
+        assertEquals(open, e.actions)
+        assertEquals("actions", e.type)
+    }
+
+    @Test
+    fun anActionsEntryFollowsALegacyHeadAndATurnWithoutText() {
+        assertEquals(listOf("t-a", "x-a", "t-b"), keys(state(turn("a", actions = open), turn("b")), log = false))
+        assertEquals(listOf("t-a", "x-a"), keys(state(turn("a", actions = open))))
+        assertEquals(listOf("t-a", "c-a-c1", "x-a"), keys(state(turn("a", calls = listOf(call("c1", 0)), text = null, actions = open))))
+    }
+
+    @Test
+    fun noActionsMeansNoActionsEntryAndEachTurnGetsOneUniqueKey() {
+        assertTrue(feedEntries(state(turn("a"), turn("b")), emptyList(), true).none { it is FeedEntry.Actions })
+        val entries = feedEntries(state(turn("a", actions = open), turn("b", actions = open)), emptyList(), true)
+        assertEquals(listOf("x-a", "x-b"), entries.filterIsInstance<FeedEntry.Actions>().map { it.key })
+        assertEquals(entries.size, entries.map { it.key }.toSet().size)
     }
 
     @Test

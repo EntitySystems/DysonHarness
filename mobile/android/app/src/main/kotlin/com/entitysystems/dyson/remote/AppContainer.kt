@@ -14,6 +14,7 @@ import com.entitysystems.dyson.remote.background.DesktopConnectionSource
 import com.entitysystems.dyson.remote.discovery.DiscoveryRepository
 import com.entitysystems.dyson.remote.discovery.NsdDiscovery
 import com.entitysystems.dyson.remote.events.AppEventBus
+import com.entitysystems.dyson.remote.files.WorkImageCache
 import com.entitysystems.dyson.remote.hub.HubConnectionManager
 import com.entitysystems.dyson.remote.hub.RemoteHub
 import com.entitysystems.dyson.remote.hub.androidConnectivity
@@ -46,6 +47,7 @@ class AppContainer(val appContext: Context, val bus: AppEventBus = AppEventBus()
         DataStoreFactory.create(HostsFileSerializer) { File(appContext.filesDir, "datastore/hosts.json") },
         TokenCipher(KeystoreKeySource()),
         pairingApi,
+        onCredentialsLost = { WorkImageCache.wipe(appContext) }, // forget / revoke: delete cacheDir/work-images
     )
 
     val settingsStore = SettingsStore(DataStoreFactory.create(SettingsFileSerializer) { File(appContext.filesDir, "datastore/settings.json") })

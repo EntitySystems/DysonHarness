@@ -76,7 +76,7 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 | `connection` (`Topics.Connection`) | `ConnectionEvent`: `HubConnection(hostId, state, epoch)` (only on change; backoff countdowns change every second), `SourceChanged(sourceId, SourceState)` (coarse, only on change), `UserDisconnect(hostId, reason)` (S1 = `Hosts`, notification Disconnect = `Notification`) | 64 | `HubConnectionManager.setState`; `DesktopConnectionSource` (`SourceChanged`); `AppNav` `HostsRoute`, `ConnectionService` `ACTION_DISCONNECT` (`UserDisconnect`) | `DesktopConnectionSource` (`HubConnection`, `UserDisconnect`); `ConnectionKeeper` (`SourceChanged`, `UserDisconnect`); `AttentionNotifier` (`HubConnection`: host id, and `Connected` as the baseline reset) |
 | `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | `ConnectionKeeper`, `AttentionNotifier` |
 | `keeper` (`Topics.Keeper`) | `KeeperChanged(state, hostName)` (Off, Held, Waiting, Probing) | 8 | `ConnectionKeeper` | none yet (the service reads `keeper.model`) |
-| `notifications` (`Topics.Notifications`) | `NotificationEvent.Opened(hostId, workDirId?, sessionId?)` (an attention notification was tapped) | 8 | `MainActivity` (`onCreate` / `onNewIntent` with the notification extras) | `AppNav` (resets the stack to that conversation) |
+| `notifications` (`Topics.Notifications`) | `NotificationEvent.Opened(hostId, workDirId?, sessionId?)` (an attention notification was tapped) | 8 | `MainActivity` (`onCreate` / `onNewIntent` with the notification extras; also used by Share to Dyson, F47, which starts `MainActivity` with the same extras after a send) | `AppNav` (resets the stack to that conversation) |
 
 Every new topic updates this table.
 
@@ -89,6 +89,37 @@ Classic sessions (not the Meta root; S10 agent logs included) show the live tool
 - Rows live in `conversation/ToolLog.kt`. Expansion state (`expandedCalls`, `expandedTurnLogs`) and the loaded details (`toolDetails`) are UI state in the `ConversationViewModel` `StateFlow`; `GetToolCall` is an invocation fetched on first expand and again when the call's status changes.
 - No new bus topic: `TurnUpserted` already reaches the ViewModel through `Topics.session(id)`. The topic table above is unchanged.
 - Copy uses the platform clipboard (`LocalClipboard` + `ClipData`), the app's first clipboard use, with `ClipDescription.EXTRA_IS_SENSITIVE` set so Android 13+ hides the preview.
+
+## Message actions and file viewer (F44–F46, Android)
+
+Plan 464; contract C28–C32 in [docs/remote/README.md](../remote/README.md#c28-c32-message-actions-and-file-viewer); LAYOUT S6.d10 and S13.
+
+- **Action row (S6.d10).** A Meta turn's `actions` render as a `FeedEntry.Actions` item (key `x-<turnId>`) after the turn's own entries, built by the same `feedEntries(...)`. `files/FuncRouter.kt` parses the five phone built-ins (`open_plan:`, `open_scratch:`, `open_file:`, `open_folder:`, `open_url:`) with the desktop's lexical rules. A button runs on the phone only when `runsOn == "phone"` **and** the router accepts the func; everything else (custom funcs, unknown `runsOn`) renders as a disabled `PcOnlyButton` with the PC icon ("Runs on PC only" toast and content description). No PC-only func is ever invoked from the phone.
+- **Routing (`nav/AppNav.kt`, `ConversationRoute`).** `open_plan` opens the S10 panel's plan sheet (`MetaPanelViewModel.openPlanById`), `open_url` an `ACTION_VIEW` intent, the rest go to `files/FilesViewModel.open(route)`; `FilesHost` renders the viewer (S13), directory sheet (S13.dir) and scratch sheet (S13.scratch).
+- **Images.** `GetWorkFile` returns a short-lived `mediaToken`; `files/WorkImageCache.kt` fetches `GET /api/remote/media/{token}` through the pinned client (`HttpClients.forHost`), which the desktop recompresses on every request (long edge ≤ 1080, no desktop cache). The phone keeps a 64 MiB LRU in `cacheDir/work-images` keyed by host, work directory, path and `etag`, plus a small in-memory bitmap cache. `HostStore(onCredentialsLost = …)` wipes it on Forget, revoke and 401 (all end in `clearToken`). Zoom reuses the `ChatImages.kt` viewer (`ZoomableImageContent`).
+- **Audio and video.** Streamed, seekable, no transcoding and no media3: `files/RangeDataSource.kt` is a `MediaDataSource` reading HTTP Range windows over the same pinned client (a 404 refreshes the token once via `GetWorkFile`); `files/MediaPlayerView.kt` drives `MediaPlayer` (video on a `SurfaceView`, paused on ON_STOP, released on dispose). `files/MediaSupport.kt` allow-lists formats and probes with `MediaExtractor`; anything else, or a runtime player error, shows the "Can't play on phone" info card. The debug HTTP log redacts `/api/remote/media/<token>`.
+- No new bus topic: everything is invocation-driven, owned by `FilesViewModel` `StateFlow`. The topic table above is unchanged.
+- iOS: not started (plan 397 on hold); PARITY F44–F46 and the C28–C32 spec bind the future app.
+
+## Share to Dyson (F47, Android)
+
+Plan 465, LAYOUT S14, contract C33. Classes live in `share/`.
+- `ShareActivity` is exported with `SEND` / `SEND_MULTIPLE` filters for `*/*` (text included), `excludeFromRecents`. No new permission: shared content URIs carry a temporary read grant.
+- `ShareIntentReader` (pure) reads `EXTRA_TEXT` (with `EXTRA_SUBJECT` on its own line first), `EXTRA_STREAM` and `clipData` URIs (de-duplicated). Each file is copied right away into `cacheDir/share/` because the grant can end; only `content://` URIs are accepted; the copies are deleted when the share screen's ViewModel is cleared, and on app start (`DysonApp`).
+- `ShareViewModel` holds the state (not paired, picking, uploading, error, done) behind small `ShareHub` / `ShareUpload` seams for tests. Picking a host reuses `HubConnectionManager.setEndpoint`, like the app's host switch (foreground is already handled process-wide by `HubLifecycle`). `ShareUploader` posts each file to `/api/remote/uploads` through the pinned `HttpClients.forHost` client with the bearer token, then `RemoteHub.sendPromptWithUploads` sends the prompt to the work directory's Meta root (`openMetaSession`).
+- After a send it starts `MainActivity` with the notification extras (`hostId`, `workDirId`, `sessionId`), so the existing `NotificationEvent.Opened` path opens the conversation. No new bus topic.
+- Limits are checked on the phone before Send (8 files, 25 MB each); the PC compresses images, the phone does not.
+- Device checks (after install, keep data): share 1 photo from Gallery (the Meta chat opens and shows the image, a thumbnail with desktop storage, else the count chip); share 3 PDFs from Files (the turn lists `.dyson/composer-uploads/…` and the files exist on the PC); share a URL from Chrome (text prefilled, edited send arrives); a file over 25 MB (marked, Send disabled); desktop offline (error with Retry, text kept); 2 paired hosts (picker switches host).
+
+## A2UI surfaces (F48–F52, Android)
+
+Plan 462; contract C34–C37 in [docs/remote/README.md](../remote/README.md); LAYOUT S6.k–S6.k4; per-component status in the `## A2UI component matrix` of [mobile/PARITY.md](../../mobile/PARITY.md); rule [rules/rules_a2ui_mobile_parity.md](../../rules/rules_a2ui_mobile_parity.md).
+
+- **Package `remote/a2ui/`.** `A2uiSurface` (host, parser, local data model reset on a new `surfaceId`/`revision`), `A2uiNode` (prop readers, `@path` bindings, templates, checks, actions), `A2uiContext` (hooks from the app), `A2uiRegistry` (one renderer per catalog component; `A2uiRegistryTest` asserts it equals `a2ui-catalog.json`). Group files: `A2uiLayout`, `A2uiText`, `A2uiOverlay`, `A2uiInputs`, `A2uiData`, `A2uiTables`, `A2uiCharts` (+ `ChartGeometry`, checked against `a2ui-chart-cases.json`), `A2uiMedia`, `A2uiDyson`. Bindings and formats are checked against `a2ui-binding-cases.json`; every entry of `a2ui-component-examples.json` must render.
+- **Feed.** A Meta turn with `a2ui` adds a `FeedEntry.Surface` (key `k-<turnId>`) from the same `feedEntries(...)`; no second split. A turn with `questionEmbedded` hides its own question card because the surface draws it in a `QuestionSlot`.
+- **Actions.** A question-bound Button/Pressable sends `SubmitA2uiAction` with the local model (`ConversationViewModel.onA2uiAction`); "already answered" refetches the turn; an old desktop without the method shows "feature unavailable". Funcs go through `files/FuncRouter` like the message action row; PC-only funcs stay disabled.
+- **Media.** Work-directory images, audio and video reuse the plan 464 path (`A2uiAppMediaHooks` → `WorkImageCache`, `MediaPlayerView`) with the server-issued `@media` token; remote URLs are never loaded. No 3D viewer: `Model3D` is an info card.
+- No new bus topic and no new dependency. iOS: not started (plan 397 on hold); PARITY F48–F52 and the matrix bind the future app.
 
 ## Background connection and notifications (Android)
 

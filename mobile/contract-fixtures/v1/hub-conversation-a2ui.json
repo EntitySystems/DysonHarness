@@ -1,0 +1,75 @@
+{
+  "turns": [
+    {
+      "id": "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+      "kind": "DisplayInfo",
+      "assistantText": "Build report",
+      "startedUtc": "2026-12-07T09:40:00Z",
+      "completedUtc": "2026-12-07T09:40:00Z",
+      "toolCallCount": 0,
+      "a2ui": {
+        "surfaceId": "report",
+        "components": [
+          { "id": "root", "component": "Column", "children": ["img", "audio", "gallery", "video", "run"] },
+          {
+            "id": "img",
+            "component": "Image",
+            "path": "shots/build.png",
+            "@media": {
+              "token": "mt-3f9a1c",
+              "contentType": "image/png",
+              "size": 20480,
+              "kind": "image",
+              "etag": "\"5e1-9a\"",
+              "width": 800,
+              "height": 600
+            }
+          },
+          {
+            "id": "audio",
+            "component": "AudioPlayer",
+            "path": "notes/standup.mp3",
+            "@mediaError": "File not found: notes/standup.mp3"
+          },
+          {
+            "id": "gallery",
+            "component": "ImageGallery",
+            "images": ["shots/build.png", "https://example.com/remote.png", { "path": "shots/missing.png" }],
+            "@media": {
+              "shots/build.png": {
+                "token": "mt-77be02",
+                "contentType": "image/png",
+                "size": 20480,
+                "kind": "image",
+                "etag": "\"5e1-9a\"",
+                "width": 800,
+                "height": 600
+              }
+            },
+            "@mediaError": { "shots/missing.png": "File not found: shots/missing.png" }
+          },
+          {
+            "id": "video",
+            "component": "LocalVideo",
+            "@catalogId": "a2ui://dyson/catalogs/v1/catalog.json",
+            "path": "clips/demo.mp4",
+            "@media": { "token": "mt-c2d41e", "contentType": "video/mp4", "size": 5242880, "kind": "video" }
+          },
+          { "id": "run", "component": "PipelineRun", "@catalogId": "a2ui://dyson/catalogs/v1/catalog.json", "runId": 12 }
+        ],
+        "dataModel": {},
+        "revision": 1
+      }
+    },
+    {
+      "id": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
+      "kind": "DisplayInfo",
+      "assistantText": "Which environment?",
+      "startedUtc": "2026-12-07T09:41:00Z",
+      "completedUtc": "2026-12-07T09:41:00Z",
+      "toolCallCount": 0,
+      "questionEmbedded": true
+    }
+  ],
+  "hasMore": false
+}

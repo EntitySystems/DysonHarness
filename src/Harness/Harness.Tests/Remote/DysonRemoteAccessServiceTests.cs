@@ -27,6 +27,7 @@ internal sealed class DysonRemoteServiceFixture : IDisposable
         services.AddScoped<IDysonWorkDirectoryRepository>(_ => DysonTempDb.WorkDirectories(accessor));
         services.AddScoped<IDysonSessionRepository>(_ => DysonTempDb.Sessions(accessor));
         services.AddScoped<IDysonPlanRepository>(_ => DysonTempDb.Plans(accessor));
+        services.AddScoped<IDysonMetaScratchFileRepository>(_ => DysonTempDb.ScratchFiles(accessor));
         _provider = services.BuildServiceProvider();
         Bus = new DysonMessageBus();
         Clock = new DysonManualClock(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero));

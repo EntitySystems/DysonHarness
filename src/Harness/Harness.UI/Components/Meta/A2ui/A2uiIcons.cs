@@ -66,6 +66,9 @@ public static class A2uiIcons
         ["person"] = User,
     };
 
+    /// <summary>Every built-in icon name (the mobile parity guard checks the Android icon map against this).</summary>
+    public static IReadOnlyCollection<string> Names => Paths.Keys;
+
     /// <summary>SVG path <c>d</c> for a built-in icon name (case-sensitive, ordinal); null when unknown.</summary>
     public static string? Path(string? name) =>
         name is not null && Paths.TryGetValue(name, out var d) ? d : null;

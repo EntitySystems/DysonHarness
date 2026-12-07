@@ -52,6 +52,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 | `DELETE /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `204`. The phone cancels its own request while it is `pending`; the desktop modal closes via the bus event. Later polls return `404`. Returns `404` if the ticket is unknown or already terminal. |
 | `GET /api/remote/me` | bearer | | `200 { deviceId, name, platform, createdUtc }`. `401` if revoked or invalid. |
 | `DELETE /api/remote/me` | bearer | | `204`. The device unpairs itself (revokes its token). |
+| `POST /api/remote/uploads?fileName=` | bearer | Raw file bytes (`application/octet-stream`), streamed, at most 25 MB. `fileName` is the leaf name (the server keeps only the sanitized leaf). | `201 { uploadId, fileName, size }`. `400` `bad_name` / `empty_file`, `413` `too_large`, `429` when rate-limited, `401` without bearer. A 9th staged upload for the same device evicts that device's oldest one. An old desktop answers `404`. See [C33](#c33-share-to-dyson-uploads). |
 
 Poll `status` values:
 - `pending` (with `retryAfterMs: 2000`): poll again after that delay.
@@ -73,6 +74,7 @@ Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
 - Failed bearer auth: 10 per minute.
 - At most 3 pending requests overall.
 - At most 3 hub connections per device.
+- `POST /api/remote/uploads` (C33): 30 per minute per device (partitioned by the `deviceId` claim; authentication runs before the rate limiter).
 
 ### SignalR hub `/hubs/remote` (v1)
 
@@ -99,6 +101,9 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
 - New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
 - New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
+- New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
+- New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
+- New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -131,14 +136,15 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts?, actions? }`.
+- `actions?` (C28) is `[{ label, func, runsOn }]` on root Meta turns that carry message action buttons. See [C28](#c28-c32-message-actions-and-file-viewer).
 - `toolCalls?` and `interimTexts?` (C27) are sent for classic sessions only (not a root Meta session) and omitted when empty. See [C27](#c27-tool-call-log-classic-sessions).
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
 - `images?` (additive, `api` stays 1) is `{ fileName, url? }[]`, one per attached image in `imageCount` order, omitted when there are none. `url` is the presigned HTTPS GET URL (file storage, e.g. an S3 or storage.googleapis.com link) and is omitted when the image has none or it has expired; clients load it directly (not through the pinned host client) and fall back to the `imageCount` chip when it is missing or fails. Image bytes are still never sent over the hub.
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
-- v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
 
 ### Meta panel (additive)
 
@@ -200,7 +206,8 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - `images` is `[{ fileName?, dataBase64 }]`, 1 to 4 entries. `dataBase64` is the raw image bytes in base64 (no `data:` prefix), at most 5 MB decoded. The server re-encodes each image to JPEG (`DysonUserImageFactory.CreateFromBytes`) and attaches it to the turn like a desktop composer image.
 - `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
 - Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
-- The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, because SignalR closes the connection on an oversized message instead of returning an error. So the real per-prompt total is that message cap, not 4 × 5 MB.
+- The hub's maximum receive message size is 50 MB (raised from 256 KB to 8 MB in plan 446, then to 50 MB in plan 465; paired, authenticated devices only). SignalR closes the connection on an oversized message instead of returning an error. Clients still downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, so an old desktop (8 MB cap) keeps working. Files go through C33, not the hub.
+- When file storage (S3) is configured on the desktop, the server also uploads each image like a desktop composer image (plan 465), so `TurnDto.images[].url` is set for phone-sent images too. Without storage, or when the S3 upload fails (logged, the send still succeeds), the images stay inline and only `imageCount` shows.
 - `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show the images from `TurnDto.images[].url` when present, else an attachment chip.
 
 **C24: model and effort**
@@ -247,6 +254,75 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - **Live and reconnect: no new event.** Every tool status change (Queued, Working, terminal) already pushes `TurnUpserted` (250 ms throttle, leading and trailing), so a call's start and result arrive within 250 ms. Catch-up is unchanged: `toolCalls` and `interimTexts` are on every `TurnDto`, so `GetConversation` pages carry the log. Clients refetch an expanded call's detail when its `status` changes.
 - Fixtures: `hub-conversation-tool-calls.json`, `hub-tool-call.json`, `hub-event-turn-upserted-tool-calls.json`.
 
+<a id="c28-c32-message-actions-and-file-viewer"></a>
+**C28-C32: message actions and file viewer (plan 464)**
+
+All additive: `api` stays 1, nulls are omitted, old servers answer the new methods with a `HubException` (clients show `feature_unavailable`) and send no `actions` (no buttons).
+
+*C28: `TurnDto.actions?`*
+- Root Meta turns with conversation actions (`PostConversationMessage` / `PostUserQuestion` / `UpdateUserQuestion` `actions`, at most 8) carry `[{ label, func, runsOn }]`: `label` is the button name, `func` the func key.
+- `runsOn` is `phone` or `pc`, computed by the server from the lexical rule `DysonBuiltInConversationActions.Classify(func)`: the five built-ins with a legal payload (`open_plan:{id}`, `open_scratch:{id}`, `open_file:{path}`, `open_folder:{path}`, `open_url:{http(s) url}`) are `phone`; a reserved prefix with an illegal payload, a registered custom func and any future built-in kind are `pc`.
+- Voice-input turns carry no actions (same rule as the desktop Meta chat).
+- Clients treat an unknown `runsOn` as `pc`, re-validate `phone` funcs lexically (a failure renders the button PC-only) and never invoke a `pc` func: it renders disabled with a PC icon and the accessibility label "Runs on PC only".
+
+*C29: `GetScratchFile(workDirectoryId, scratchId)`* returns `{ id, title, markdown, updatedUtc }` (body at most 131,072 chars). Errors: `unknown_work_directory`, `unknown_scratch`.
+
+*C30: `GetWorkFile(workDirectoryId, relativePath)`* returns `WorkFileDto { relativePath, fileName, kind, contentType?, size, modifiedUtc, text?, textTruncated?, lineCount?, mediaToken?, etag?, width?, height? }`.
+- `relativePath` follows the `open_file:` rules (not rooted, no `..`); the server then requires the real path (links resolved) to sit under the real work root. Errors: `unknown_work_directory`, `invalid_path`, `file_not_found`.
+- `kind`, in the desktop viewer's order: `zip`, `audio` / `video` (desktop audio/video extensions plus the known-unplayable avi, wmv, flv, mpg, mpeg, wma), `pdf`, `image` (desktop image types; SVG stays text; heic/heif only when Magick decodes it natively), `binary`, `markdown` / `text`, and `tooLarge` (an image over 150 MP, an edge over 30,000 px or a file over 64 MiB). Clients render an unknown kind as an info card.
+- Text kinds: `text` is the first 256 KiB of UTF-8, cut on a char boundary; `textTruncated` and `lineCount` describe the inline text.
+- `image`: `mediaToken`, `etag` and the source `width` / `height` (header read, no pixel decode). `audio` / `video`: `mediaToken`.
+- `etag` is `"r1-" + hex(SHA-256(realPath|size|mtimeUtcTicks))[0..32]`; `r1` is the rendition version (bumped when the 1080 px / quality policy changes).
+
+*C31: `ListWorkDirectoryEntries(workDirectoryId, relativePath)`* returns `{ relativePath, parent?, entries: [{ name, relativePath, isDirectory, size?, modifiedUtc? }], truncated }`. `""` or `.` is the work root (`parent` omitted). Folders first, at most 1,000 entries, same containment as C30.
+
+*C32: `GET /api/remote/media/{token}`* (bearer device auth, like the hub).
+- Tokens come from `GetWorkFile`: 32 random bytes base64url, bound to the device, work directory, path and kind; sliding 15 min (renewed on each successful request), absolute 12 h, in memory (lost on a desktop restart). Another device's token, an unknown or expired token, a missing file or a path escape (re-resolved on every request) are all `404`. On a `404` the client calls `GetWorkFile` once for a fresh token.
+- Audio / video: the file as is (no transcoding) with HTTP Range: `200` + `Accept-Ranges: bytes` without `Range`; `206` + `Content-Range` for one satisfiable range (`bytes=a-b`, `bytes=a-`, `bytes=-n`); `416` + `Content-Range: bytes */size` when unsatisfiable; a multi-range request gets the full `200`. `ETag` / `Last-Modified` are sent, so `If-Range` works.
+- Image: recompressed on **every** request (no PC cache): auto-oriented, metadata stripped, long edge at most 1080 px (never upscaled), JPEG q82, or WebP q82 when the image has alpha; animated GIFs show frame 1. `ETag` is the C30 `etag`, `Cache-Control: private, no-cache`; `If-None-Match` equal is `304` without decoding; `Range` is ignored. Over the C30 caps is `413`; a decode failure is `422` (the original is never sent); a busy encoder (2 at a time, 10 s wait) or a 20 s timeout is `503` + `Retry-After: 2`.
+- Clients fetch media only through the pinned client with the bearer header (never hand the URL to a platform player), and never log the token path.
+- Fixtures: `hub-event-turn-upserted-actions.json`, `hub-scratch-file.json`, `hub-work-file-*.json`, `hub-work-directory-entries.json`.
+
+<a id="c33-share-to-dyson-uploads"></a>
+**C33: Share to Dyson (uploads)**
+- Two steps. First, one `POST /api/remote/uploads?fileName=<leaf>` per file (HTTP table above): the body is streamed into a device-bound staging area in the desktop's OS temp folder (never a work directory) and the response is `201 { uploadId, fileName, size }`. Then one hub call `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` builds and queues the turn and returns the same `{ turnId, queued, clientMessageId? }` as `SendPrompt`.
+- Limits: 1 to 8 `uploadIds`, each file at most 25 MB (the desktop composer limits). `text` may be blank or null when at least one upload is sent; otherwise the `SendPrompt` limits apply. A text-only share uses plain `SendPrompt`.
+- Upload ids are random GUIDs, bound to the calling device, and expire 15 minutes after staging. At most 8 staged uploads per device; staging a 9th evicts the device's oldest. The ids are validated all-or-nothing before anything is written: an unknown, foreign or expired id fails the call with `upload_not_found` and queues nothing. Staged files are deleted when the turn is queued; when the call fails after the claim, the ids are released and stay usable for a retry until they expire.
+- Server effect, exactly as the desktop composer:
+  - an image (by file extension, `DysonComposerUploads.LooksLikeImage`) is re-encoded to JPEG and attached as a user image (with an S3 URL when storage is configured; an S3 failure is logged and the image stays inline), so it counts in `imageCount` / `images`;
+  - any other file is written to `<work root>/.dyson/composer-uploads/` (name sanitized and de-duplicated; the work root is the session worktree, else its work directory), and the turn's hidden instruction lists it as `Attached paths:` lines.
+- Other errors are `HubException` messages: `At most 8 uploads per prompt.`, `Prompt text or at least one upload is required.`, `Open this session on the desktop first.` (root Work session without its worktree yet), `Session has no work directory.`, or an image decode message prefixed with the file name.
+- Old desktops: the upload `POST` returns `404` and the hub method is unknown. Clients show "Update Dyson on your PC to share files".
+- Rate limit: 30 upload requests per minute per device.
+
+<a id="c34-c37-a2ui-surfaces"></a>
+**C34-C37: A2UI surfaces (plan 462)**
+
+All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` and answers the new methods with a `HubException` (clients show `feature_unavailable`).
+
+*C34: `TurnDto.a2ui?`* (root Meta turns only; same rules as the desktop Meta chat, via the shared engine `DysonA2uiFeedProjection`)
+- Keys, in order: `surfaceId`, `questionId?` (UUID `D` string; the surface is bound to that question), `components` (`[{ id, component, ...props }]`, the stored component objects, `@path` / `@call` / `@checks` / `@catalogId` kept as stored), `dataModel`, `revision`, `lastError?`, `embeddedQuestions?`.
+- Only a surface with at least one component is sent: a stub (failed create, error only) is omitted. A voice utterance carries none. Only the newest 50 live surfaces are sent; an older turn loses its `a2ui` on its next snapshot. The phone pages all history, so there is no 100-interaction display cut.
+- The surface wins over `actions`: a turn with `a2ui` carries no `actions`.
+- `embeddedQuestions?` lists each `QuestionSlot` question of the surface: `{ id, question, choices, multiSelect, allowCustomAnswer, answer? { selected, customText?, answeredUtc } }` (the `question` object shape), or `{ id, withdrawn: true }` when the question was withdrawn or is unknown. An answered question renders read-only.
+- A deleted surface (`deleteSurface`, a withdrawn or replaced bound question) is a `TurnUpserted` snapshot without `a2ui`: id-replace removes it.
+- *C34b: `TurnDto.questionEmbedded?`*: `true` on a question turn whose card is drawn inside another surface (a `QuestionSlot`). Its `question` is then omitted (no standalone card). When the layout is deleted the turn is re-pushed with `question` and no `questionEmbedded`.
+- Push rule: besides the changed turn, the server re-pushes other turns whose rendering flipped (embedded question set changed, or the newest-50 window moved). All pushes are full snapshots, so clients just id-replace; extra pushes are harmless.
+
+*C35: `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)`* returns `{ ok: true }`.
+- Argument order is exactly that; `localModel` is the surface's local data model object (client state, e.g. text field values). The server reads the event, context and `@checks` from the STORED surface; only the component id and the model are client input. The answer is recorded and the answer turn queued like `AnswerQuestion`.
+- Limits: `localModel` at most 32,768 UTF-8 bytes and depth 32. Fixture: `hub-submit-a2ui-action-args.json` (the positional args array).
+- Errors (`HubException` message): `not_meta_session`, `unknown_session`, `unknown_surface` (surface or turn not found, question unknown), `not_question_bound`, `unknown_component` (no Button / Pressable with that id), `already answered`, `checks_failed: <message>` (the failing `@checks` message), `local_model_too_large`, `local_model_too_deep`, `A2UI: data model is required.`; other `A2UI:` / `PostUserQuestion:` messages pass through.
+
+*C36: `GetPipelineCard(sessionId, turnId, componentId)`* returns `{ message?, groups: [{ run?, jobs: [...], hiddenJobs }], isActive }` for a `PipelineRun` component, resolved on the PC (`gh` runs there). `run` is `{ runId, header, title, meta, stateLabel, stateClass, isRunning, isActive, openFunc? }`; a job is `{ id, name, stateLabel, stateClass, isRunning, isActive, duration?, openFunc?, message? }` (`message` set: a placeholder line such as "Job 7 not found"; `run` is omitted for the trailing not-found group). `message` set at card level replaces `groups` (for example "No GitHub repository for this work directory"). `stateClass` is `neutral`, `success` or `failure`; `openFunc` is an `open_url:` func. `runId` / `jobIds` come from the stored component. While `isActive` the client polls again. Errors: `not_meta_session`, `unknown_session`, `unknown_turn`, `unknown_surface` (turn has no surface), `unknown_component` (not a PipelineRun).
+
+*C37: `@media` / `@mediaError`* (inside `a2ui`, only in `GetConversation` and the live feed of a device-authenticated call, never on stored surfaces).
+- `Image`, `AudioPlayer` and `LocalVideo` with `path` (no `url`) get a sibling `"@media": { token, contentType, size, kind (image|audio|video), etag?, width?, height? }` or `"@mediaError": "<card text>"`. Fetch with the C32 endpoint using `token` (bound to the calling device).
+- `ImageGallery` gets component-level maps keyed by the item's path string: `"@media": { "<path>": {...} }` and `"@mediaError": { "<path>": "<text>" }`; url items (http(s) or other scheme) get neither.
+- `@mediaError` texts: `Invalid file path`, `File not found: <path>`, `Unknown work directory`, `File is too large: <path>` (also over 20 MB image / 500 MB audio), `Not an image: <path>` / `Not an audio file: <path>` / `Not a video file: <path>`, `Too many media files in this view` (more than 60 distinct paths per surface).
+- Tokens expire (C32); on a `404` the client refetches the turn (`GetConversation(sinceTurnId)`) for fresh tokens.
+- Fixtures: `hub-event-turn-upserted-a2ui.json`, `hub-event-turn-upserted-a2ui-question.json`, `hub-event-turn-upserted-a2ui-deleted.json`, `hub-conversation-a2ui.json`, `hub-submit-a2ui-action-args.json`, `hub-pipeline-card.json`.
+
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
 
@@ -265,7 +341,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - Blocking `AskQuestion` / `PromptUserDialog` answers.
 - `RequestSecureData`.
 - Todo lists and scratch.
-- File attachments (images shipped in C23).
+- File attachments in the conversation composer (images shipped in C23; files from the system share sheet shipped in C33, which the composer can reuse).
 - Mode switching (model and effort switching shipped in C24).
 - Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
 - Push notifications. Server-side push (FCM or similar) is not planned; the Android app posts attention notifications itself, only while its process holds a connection and only for sessions it subscribed to (docs/mobile/README.md, "Background connection and notifications"). A host-wide "session needs attention" hub event would need a contract change first.
@@ -319,7 +395,7 @@ App settings (`DysonAppSettingKeys`): `remote_access_enabled` (missing = off), `
 - **TLS + pinning** (the contract above). `DysonRemoteCertificate.LoadOrCreate` makes an ECDSA P-256 self-signed cert (CN `Dyson {installId}`, 10-year validity) stored as PKCS#12 at `{app-data}/remote/remote-cert.pfx`. The PFX password is random and protected with the existing `DysonPluginVariableProtector` key pattern. It is loaded with `X509CertificateLoader.LoadPkcs12FromFile`. Plain HTTP was rejected: the bearer would be sniffable on shared Wi-Fi and it grants prompt execution.
 - **Token storage.** Only the hex SHA-256 of the 32-byte random secret is stored. Validation looks up by `TokenId`, hashes the presented secret, compares with `CryptographicOperations.FixedTimeEquals`, and rejects when `RevokedUtc != null`. SHA-256 rather than a slow KDF because the secret has 256 bits of entropy. Tickets are handled the same way.
 - **Pairing abuse.** Rate limits and pending caps are in the contract. The pairing code is compared by a human. A `deviceName` with control chars or bidi overrides (U+202A–U+202E, U+2066–U+2069) is rejected. Tickets expire in 5 minutes; an accepted token is delivered once, then the row becomes `Collected`.
-- **Surface.** The remote app maps only remote controllers and the hub. No static files, so even with a bug it cannot serve Razor pages, previews or the CLIProxy keys. Request body limit is 64 KB.
+- **Surface.** The remote app maps only remote controllers and the hub. No static files, so even with a bug it cannot serve Razor pages, previews or the CLIProxy keys. Request body limit is 64 KB, except `POST /api/remote/uploads` (25 MB, enforced again while streaming; staging lives in the OS temp folder, and a file reaches a work directory only through C33 into `.dyson/composer-uploads/`).
 - **Privilege.** A paired device can run prompts, which can run tools, which can run shells. The pairing gate is the security boundary.
 - **Logging.** Never log tickets, tokens or secrets. Log `deviceId` and name only.
 - **Bind scope.** `ListenAnyIP` exposes the port on every interface, including public Wi-Fi. Pairing still needs desktop approval and TLS. A follow-up may restrict to private-network addresses.

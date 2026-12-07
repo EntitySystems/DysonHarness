@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace DysonHarness;
 
 /// <summary>
@@ -84,6 +86,21 @@ public static class DysonComposerUploads
 
         var prefix = RelativeDirectory + "/";
         return normalized.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Path block for <see cref="DysonAgentTurn.HiddenInstruction"/>.
+    /// Same lines as OpenAiCompatibleAgentSession.AppendPathsToLastUser.
+    /// Round 0 skips a second append when this block is already in the user text.
+    /// </summary>
+    public static string FormatAttachedPaths(IReadOnlyList<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        var sb = new StringBuilder();
+        sb.AppendLine("Attached paths:");
+        foreach (var path in paths)
+            sb.AppendLine($"- {path}");
+        return sb.ToString().TrimEnd();
     }
 
     /// <summary>
@@ -194,7 +211,7 @@ public static class DysonComposerUploads
         return $"{RelativeDirectory}/{stem}-{Guid.NewGuid():N}{ext}";
     }
 
-    private static string SanitizeFileName(string? fileName)
+    internal static string SanitizeFileName(string? fileName)
     {
         var trimmed = string.IsNullOrWhiteSpace(fileName) ? "file" : Path.GetFileName(fileName.Trim());
         if (string.IsNullOrWhiteSpace(trimmed))

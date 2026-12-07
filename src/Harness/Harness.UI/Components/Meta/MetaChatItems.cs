@@ -115,7 +115,7 @@ public sealed class MetaChatA2uiState
 public static class MetaChatItems
 {
     public static readonly IReadOnlyDictionary<Guid, DysonUserQuestion?> NoEmbeddedQuestions =
-        new Dictionary<Guid, DysonUserQuestion?>();
+        DysonA2uiFeedProjection.NoEmbeddedQuestions;
 
     /// <summary>
     /// Turn id and side of a commentable bubble key: <c>u:{guid}</c> and <c>c:{guid}:{n}</c> are the user,
@@ -156,11 +156,8 @@ public static class MetaChatItems
 
         var start = DysonMetaChatWindow.DisplayStart(turns);
         var items = new List<MetaChatItem>(turns.Count - start + queued.Count);
-        // Surfaces older than the newest MaxRenderedSurfaces are not drawn (their turn text still is). Derived from
-        // the turn order each Build, so live and reloaded sessions agree and nothing is cached.
-        var firstSurface = DysonA2uiSurfaceWindow.FirstRenderedIndex(turns);
-        var embedded = EmbeddedQuestionIds(turns, Math.Max(start, firstSurface));
-        var questions = embedded.Count == 0 ? null : QuestionsById(turns);
+        // Surface window and QuestionSlot embedding: one rule shared with the remote feed (DysonA2uiFeedProjection).
+        var projection = DysonA2uiFeedProjection.Build(turns, start);
         for (var t = start; t < turns.Count; t++)
         {
             var turn = turns[t];
@@ -213,14 +210,10 @@ public static class MetaChatItems
                 var voiceInput = DysonVoiceMode.IsVoiceInputDisplay(turn);
                 // A question placed by a QuestionSlot shows only inside that layout; its own card (and any
                 // surface bound to it) hides here. Derived, so deleting the layout brings the card back.
-                var embeddedHere = turn.UserQuestion is { } own && embedded.Contains(own.Id);
+                var embeddedHere = projection.IsEmbedded(turn);
                 // A surface forwarding that embedded question hides with it; the slot draws the derived card.
                 // An aged-out surface hides too: its question-bound turn then shows the standalone card, which answers.
-                var surface = voiceInput
-                    || t < firstSurface
-                    || (embeddedHere && turn.A2uiSurface?.QuestionId == turn.UserQuestion!.Id)
-                    ? null
-                    : turn.A2uiSurface;
+                var surface = projection.SurfaceFor(turn, t, voiceInput);
                 var rendered = surface is { Components.Count: > 0 };
                 items.Add(new MetaChatItem(
                     voiceInput ? $"u:{turn.Id:D}" : $"a:{turn.Id:D}",
@@ -236,9 +229,7 @@ public static class MetaChatItems
                     UserQuestion = voiceInput || embeddedHere ? null : turn.UserQuestion,
                     SecureDataRequest = voiceInput ? null : turn.SecureDataRequest,
                     A2uiSurface = surface,
-                    EmbeddedQuestions = rendered && questions is not null
-                        ? EmbeddedFor(surface!, questions)
-                        : NoEmbeddedQuestions,
+                    EmbeddedQuestions = rendered ? projection.EmbeddedFor(surface!) : NoEmbeddedQuestions,
                 });
             }
         }
@@ -261,46 +252,6 @@ public static class MetaChatItems
         }
 
         return items;
-    }
-
-    /// <summary>QuestionSlot ids of every rendered surface (display window and newest-50 surface window, from <paramref name="start"/>).</summary>
-    private static HashSet<Guid> EmbeddedQuestionIds(IReadOnlyList<DysonAgentTurn> turns, int start)
-    {
-        var ids = new HashSet<Guid>();
-        for (var t = start; t < turns.Count; t++)
-        {
-            if (turns[t].Kind == DysonAgentTurnKind.DisplayInfo && turns[t].A2uiSurface is { Components.Count: > 0 } surface)
-                ids.UnionWith(DysonA2uiSurfaces.QuestionSlotIds(surface));
-        }
-
-        return ids;
-    }
-
-    /// <summary>All turns, not just the window: an embedded question may be older than the display window.</summary>
-    private static Dictionary<Guid, DysonUserQuestion> QuestionsById(IReadOnlyList<DysonAgentTurn> turns)
-    {
-        var map = new Dictionary<Guid, DysonUserQuestion>();
-        foreach (var turn in turns)
-        {
-            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.UserQuestion is { } question)
-                map[question.Id] = question;
-        }
-
-        return map;
-    }
-
-    private static IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedFor(
-        DysonA2uiSurface surface,
-        Dictionary<Guid, DysonUserQuestion> questions)
-    {
-        var ids = DysonA2uiSurfaces.QuestionSlotIds(surface);
-        if (ids.Count == 0)
-            return NoEmbeddedQuestions;
-
-        var map = new Dictionary<Guid, DysonUserQuestion?>(ids.Count);
-        foreach (var id in ids)
-            map[id] = questions.GetValueOrDefault(id);
-        return map;
     }
 
     /// <summary>

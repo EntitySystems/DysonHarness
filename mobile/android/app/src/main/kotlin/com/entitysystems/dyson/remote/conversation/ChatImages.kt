@@ -113,7 +113,7 @@ internal object ChatImageLoader {
     }
 }
 
-private sealed interface ImageLoad {
+internal sealed interface ImageLoad {
     data object Loading : ImageLoad
     data object Failed : ImageLoad
     class Done(val bitmap: Bitmap) : ImageLoad
@@ -200,8 +200,23 @@ private fun ChatImageViewer(images: List<TurnImageDto>, start: Int, onDismiss: (
 
 @Composable
 private fun ZoomableImage(image: TurnImageDto, onTap: () -> Unit) {
-    val load = rememberImage(image.url)
-    val label = imageLabel(image)
+    ZoomableImageContent(rememberImage(image.url), imageLabel(image), stringResource(R.string.conv_image_one), onTap)
+}
+
+/** Loads [load] once per [key] (null = failed) for [ZoomableImageContent]; the file viewer (S13) passes its WorkImageCache call. */
+@Composable
+internal fun rememberLoadedImage(key: Any?, load: suspend () -> Bitmap?): ImageLoad {
+    var state by remember(key) { mutableStateOf<ImageLoad>(ImageLoad.Loading) }
+    LaunchedEffect(key) { state = load()?.let { ImageLoad.Done(it) } ?: ImageLoad.Failed }
+    return state
+}
+
+/**
+ * The zoomable picture shared by the chat viewer (S6.d2c) and the file viewer (S13): pinch zoom up to 5x, pan while zoomed, a tap at 1x calls
+ * [onTap]. [failedText] is shown when the load failed.
+ */
+@Composable
+internal fun ZoomableImageContent(load: ImageLoad, label: String, failedText: String, onTap: () -> Unit, imageTag: String = "S6.d2c.image") {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
@@ -224,12 +239,12 @@ private fun ZoomableImage(image: TurnImageDto, onTap: () -> Unit) {
     ) {
         when (load) {
             ImageLoad.Loading -> CircularProgressIndicator(color = Color.White)
-            ImageLoad.Failed -> Text(stringResource(R.string.conv_image_one), color = Color.White)
+            ImageLoad.Failed -> Text(failedText, color = Color.White)
             is ImageLoad.Done -> Image(
                 load.bitmap.asImageBitmap(),
                 contentDescription = label,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }.testTag("S6.d2c.image"),
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }.testTag(imageTag),
             )
         }
     }
