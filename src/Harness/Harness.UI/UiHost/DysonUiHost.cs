@@ -5774,63 +5774,37 @@ public sealed class DysonUiHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Rebuilds the parent's <see cref="DysonAgentSession.SubSessions"/> / Wait-Inspect-Stop map from DB children.
-    /// Per-child failures are recorded on <see cref="LastError"/> and skipped.
+    /// Rebuilds the persisted child tree under <paramref name="parent"/> through the Engine-owned
+    /// <see cref="DysonAgentSession.HydratePersistedChildrenAsync"/>. The host only supplies its loader and
+    /// registry hooks. Per-child failures are recorded on <see cref="LastError"/> and skipped.
     /// </summary>
     private async Task HydrateDirectChildrenAsync(
         DysonAgentSession parent,
         CancellationToken cancellationToken)
     {
-        if (parent.PersistenceId == Guid.Empty)
-            return;
-
-        var children = await _sessions
-            .ListChildSessionsAsync(parent.PersistenceId, cancellationToken)
-            .ConfigureAwait(false);
-        if (children.IsError)
-        {
-            LastError = children.Error;
-            return;
-        }
-
-        foreach (var summary in children.Value)
-        {
-            if (summary.RuntimeId < 1)
-                continue;
-
-            try
-            {
-                DysonAgentSession child;
-                if (_sessionsById.TryGetValue(summary.Id, out var live))
+        var hydrated = await parent
+            .HydratePersistedChildrenAsync(
+                async (childId, token) =>
                 {
-                    child = live;
-                }
-                else
-                {
-                    var loaded = await LoadSessionCoreAsync(
-                            summary.Id,
-                            appendResumeLog: false,
-                            cancellationToken)
+                    if (_sessionsById.TryGetValue(childId, out var live))
+                        return Result<DysonAgentSession, string>.AsValue(live);
+
+                    var loaded = await LoadSessionCoreAsync(childId, appendResumeLog: false, token)
                         .ConfigureAwait(false);
-                    if (loaded.IsError)
-                    {
-                        LastError = loaded.Error;
-                        continue;
-                    }
-
-                    child = loaded.Value.Session;
-                }
-
-                parent.RestoreRegisteredSubagent(child);
-                RememberParentId(child, parent.PersistenceId);
-                EnsureRegistered(child);
-                await child.ApplyChildReportWatchAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                LastError = $"Failed to restore subagent '{summary.Title ?? summary.Id.ToString()}': {ex.Message}";
-            }
-        }
+                    return loaded.IsError
+                        ? Result<DysonAgentSession, string>.AsError(loaded.Error)
+                        : Result<DysonAgentSession, string>.AsValue(loaded.Value.Session);
+                },
+                child =>
+                {
+                    RememberParentId(child, child.Parent?.PersistenceId);
+                    EnsureRegistered(child);
+                },
+                runReportWatch: true,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (hydrated.IsError)
+            LastError = hydrated.Error;
     }
 
     private sealed record ResolvedProvider(

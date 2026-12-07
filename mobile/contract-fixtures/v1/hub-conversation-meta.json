@@ -24,7 +24,11 @@
       "completedUtc": "2026-12-06T08:05:09Z",
       "toolCallCount": 0,
       "clientMessageId": "3f6a1c2e-8b4d-4f7a-9e05-c1d2b3a4f5e6",
-      "imageCount": 2
+      "imageCount": 2,
+      "images": [
+        { "fileName": "kitchen.jpg", "url": "https://storage.example.com/dyson/2026/12/0a1b2c3d-kitchen.jpg?X-Amz-Expires=1728000&X-Amz-Signature=abc123" },
+        { "fileName": "garden.png" }
+      ]
     },
     {
       "id": "3d4e5f6a-7b8c-4d9e-9f0a-1b2c3d4e5f6a",

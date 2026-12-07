@@ -1,0 +1,16 @@
+{
+  "callId": "call_r0_b",
+  "name": "ShellExecute",
+  "stage": 1,
+  "round": 0,
+  "status": "Failed",
+  "argumentsJson": "{\"shell\":\"PowerShell\",\"command\":\"dotnet test --filter RetryTests\",\"timeoutMs\":600000,\"stage\":1}",
+  "summary": "dotnet test --filter RetryTests",
+  "resultPreview": "exitCode=1 Failed RetryTests.Backoff [2 s]",
+  "isError": true,
+  "startedUtc": "2026-11-29T10:05:03Z",
+  "completedUtc": "2026-11-29T10:05:14.6Z",
+  "argumentsTruncated": true,
+  "result": "exitCode=1\n--- stdout ---\nFailed RetryTests.Backoff [2 s]\n  Expected: 200\n  Actual:   200000",
+  "resultTruncated": true
+}

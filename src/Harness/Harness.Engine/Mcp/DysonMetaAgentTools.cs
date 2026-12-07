@@ -39,7 +39,6 @@ public static class DysonMetaAgentTools
     [
         "BeginBuildPlan",
         "CanCreateNote",
-        "CompactConversation",
         "CreateMetaScratchFile",
         "CreateNote",
         "CreateTodo",
@@ -746,20 +745,6 @@ public static class DysonMetaAgentTools
                     }
                   },
                   "required": ["data"]
-                }
-                """,
-        };
-
-        yield return new DysonMcpTool
-        {
-            Name = "CompactConversation",
-            Description =
-                "Enqueue a full session summary that replaces earlier turns in later transcripts. " +
-                "Context is summarized automatically when it passes the limit; use this whenever the thread drifts.",
-            InputSchemaJson = """
-                {
-                  "type": "object",
-                  "properties": {}
                 }
                 """,
         };

@@ -17,7 +17,59 @@ data class TurnDto(
     val question: QuestionDto? = null,
     /** C23: images attached to the user's prompt; absent (0) when none. */
     val imageCount: Int = 0,
+    /** C26: user comments injected during a root Meta turn, oldest first; omitted by the server when empty. */
+    val comments: List<String> = emptyList(),
+    /** Additive: one entry per attached image (same order as [imageCount]); [TurnImageDto.url] is a presigned HTTPS URL, absent when none or expired. */
+    val images: List<TurnImageDto> = emptyList(),
+    /** C27: the tool-call log of a classic (non-Meta-root) turn, oldest first, at most the newest 300; [toolCallCount] may be larger. */
+    val toolCalls: List<ToolCallDto> = emptyList(),
+    /** C27: assistant text written before or between tool rounds, by [InterimTextDto.round]. */
+    val interimTexts: List<InterimTextDto> = emptyList(),
 )
+
+/** C27. [status] is the DysonToolCallStatus name (Queued, Working, Completed, Failed); an unknown value renders as raw text. */
+@Serializable
+data class ToolCallDto(
+    val callId: String,
+    val name: String,
+    val stage: Int = 0,
+    val round: Int = 0,
+    val status: String = "",
+    val summary: String? = null,
+    val resultPreview: String? = null,
+    val isError: Boolean = false,
+    val startedUtc: String? = null,
+    val completedUtc: String? = null,
+    /** True when the args and result are withheld by the server. */
+    val redacted: Boolean = false,
+)
+
+@Serializable
+data class InterimTextDto(val round: Int = 0, val text: String = "")
+
+/** C27 `GetToolCall` result: the [ToolCallDto] fields plus the raw arguments and result (each capped at 64 Ki chars by the server). */
+@Serializable
+data class ToolCallDetailDto(
+    val callId: String,
+    val name: String,
+    val stage: Int = 0,
+    val round: Int = 0,
+    val status: String = "",
+    val argumentsJson: String = "",
+    val summary: String? = null,
+    val resultPreview: String? = null,
+    val isError: Boolean = false,
+    val startedUtc: String? = null,
+    val completedUtc: String? = null,
+    val redacted: Boolean = false,
+    val argumentsTruncated: Boolean = false,
+    val result: String? = null,
+    val resultTruncated: Boolean = false,
+    val argumentsError: String? = null,
+)
+
+@Serializable
+data class TurnImageDto(val fileName: String = "", val url: String? = null)
 
 @Serializable
 data class QuestionDto(

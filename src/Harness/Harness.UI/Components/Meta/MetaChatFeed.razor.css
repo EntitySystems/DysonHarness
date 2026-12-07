@@ -206,6 +206,75 @@
   padding: 0;
 }
 
+/* Per-bubble Comment: the keyboard / no-drag path. Hidden until hover or focus, never takes layout. */
+.meta-chat__msg {
+  position: relative;
+}
+
+.meta-chat__comment {
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 1px var(--sp-2);
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease);
+}
+
+.meta-chat__msg:hover > .meta-chat__comment,
+.meta-chat__comment:focus-visible {
+  opacity: 1;
+}
+
+.meta-chat__comment:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.meta-chat__comment:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Floating Comment for a free text selection; anchored in the list (position: relative). */
+.meta-chat-feed__selection-comment {
+  position: absolute;
+  z-index: 3;
+  padding: 3px var(--sp-3);
+  font-size: var(--fs-sm);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+}
+
+.meta-chat-feed__selection-comment:hover {
+  background: var(--accent-soft);
+}
+
+.meta-chat-feed__selection-comment:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), var(--shadow-2);
+}
+
+/* Room for the pending-comments dock bar so the last bubble scrolls clear of it. MetaAgent sets the class. */
+.meta-chat-feed.has-dock .meta-chat-feed__list {
+  padding-bottom: calc(var(--sp-4) + 3rem);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meta-chat__comment {
+    transition: none;
+  }
+}
+
 /* A2UI block (question card + surfaces): feed-owned so the agent indent above reaches it. */
 .meta-chat__a2ui {
   display: flex;

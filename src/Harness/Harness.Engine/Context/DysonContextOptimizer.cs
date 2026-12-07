@@ -16,6 +16,9 @@ public sealed class DysonContextOptimizer
     private const int MaxParamValueChars = 64;
     private const int MaxResultSummaryChars = 120;
 
+    // Posting tools return the DisplayInfo turnId that a user comment resolves against; keep it whole in compact lines.
+    private const int MaxPostResultSummaryChars = 240;
+
     public int MaxTurnsBeforeOptimize { get; init; } = DefaultMaxTurnsBeforeOptimize;
     public int MaxUnoptimizedTokens { get; init; } = DefaultMaxUnoptimizedTokens;
     public int KeepRecentTurns { get; init; } = DefaultKeepRecentTurns;
@@ -74,7 +77,7 @@ public sealed class DysonContextOptimizer
         ArgumentNullException.ThrowIfNull(result);
 
         var paramSummary = FormatParams(call.ArgumentsJson);
-        var resultSummary = FormatResultSummary(result);
+        var resultSummary = FormatResultSummary(result, IsPostingTool(call.ToolName) ? MaxPostResultSummaryChars : MaxResultSummaryChars);
         return $"[compact] {call.ToolName} params: {paramSummary} || result: {resultSummary}";
     }
 
@@ -256,13 +259,16 @@ public sealed class DysonContextOptimizer
         }
     }
 
-    private static string FormatResultSummary(DysonToolCallResult result)
+    private static bool IsPostingTool(string? toolName) =>
+        toolName is "PostConversationMessage" or "PostUserQuestion" or "RenderA2ui";
+
+    private static string FormatResultSummary(DysonToolCallResult result, int maxChars = MaxResultSummaryChars)
     {
         var content = result.Content ?? "";
         if (result.IsError)
         {
             var err = FirstLine(content);
-            return $"error: {Truncate(err, MaxResultSummaryChars)} ({content.Length} chars)";
+            return $"error: {Truncate(err, maxChars)} ({content.Length} chars)";
         }
 
         if (content.Length == 0)
@@ -273,10 +279,10 @@ public sealed class DysonContextOptimizer
         }
 
         var line = FirstLine(content);
-        if (content.Length <= MaxResultSummaryChars && line == content)
+        if (content.Length <= maxChars && line == content)
             return content;
 
-        return $"{Truncate(line, MaxResultSummaryChars)} ({content.Length} chars)";
+        return $"{Truncate(line, maxChars)} ({content.Length} chars)";
     }
 
     private static string FirstLine(string text)

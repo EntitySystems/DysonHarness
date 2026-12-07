@@ -162,6 +162,11 @@ public class DysonPostUserQuestionTests
         var question = bubble.UserQuestion;
         Assert.NotNull(question);
         Assert.Equal(id, question!.Id);
+        Assert.Equal(bubble.Id, Guid.Parse(doc.RootElement.GetProperty("turnId").GetString()!));
+        var compact = DysonContextOptimizer.FormatCompactToolLine(
+            new DysonToolCall { CallId = "q", ToolName = "PostUserQuestion", Stage = 0, ArgumentsJson = "{}" },
+            posted);
+        Assert.Contains(bubble.Id.ToString("D"), compact, StringComparison.Ordinal);
         Assert.Equal("Pick", question.Question);
         Assert.False(question.MultiSelect);
         Assert.True(question.AllowCustomAnswer);

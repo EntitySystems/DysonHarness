@@ -2,11 +2,12 @@
 @using DysonHarness
 @using Harness.UI.Components.Chat
 @using Harness.UI.Components.Meta.A2ui
+@using Harness.UI.Components.Shared
 @using Harness.UI.UiHost
 @using Harness.UI.Markdown
 @inject IJSRuntime Js
 
-<div @ref="_feedEl" class="meta-chat-feed" role="log" aria-label="Meta agent transcript" aria-live="polite">
+<div @ref="_feedEl" class="meta-chat-feed @(DockVisible ? "has-dock" : null)" role="log" aria-label="Meta agent transcript" aria-live="polite">
     @if (_items.Count == 0 && !SessionBusy)
     {
         <div class="empty-state">
@@ -15,9 +16,10 @@
     }
     else
     {
-        <div class="meta-chat-feed__list">
+        <div @ref="_listEl" class="meta-chat-feed__list" @onmouseup="ReadSelectionAsync" @onkeyup="OnListKeyUpAsync">
             @foreach (var item in _items)
             {
+                var commentable = CanComment(item);
                 <div @key="item.Key"
                      class="meta-chat__msg @(item.Role == MetaChatRole.User ? "meta-chat__msg--user" : "meta-chat__msg--agent") @(item.Pending ? "meta-chat__msg--pending" : null) @(_live.Contains(item.Key) ? "meta-chat__msg--live" : null) @(_reveal.Contains(item.Key) ? "meta-chat__msg--reveal" : null)">
                     <div class="meta-chat__msg-bar">
@@ -54,7 +56,17 @@
                     @if (!string.IsNullOrWhiteSpace(item.Text))
                     {
                         <div class="meta-chat__body turn-block__body"
+                             data-comment-key="@(commentable ? item.Key : null)"
                              @ref="_bodies[item.Key]">@MarkdownRenderer.ToHtml(item.Text)</div>
+                    }
+                    @if (commentable)
+                    {
+                        @* Keyboard / no-drag path: quotes the whole bubble. *@
+                        <button type="button"
+                                class="meta-chat__comment"
+                                title="Comment on message"
+                                aria-label="Comment on message"
+                                @onclick="() => CommentWholeAsync(item)">Comment</button>
                     }
                     @{
                         var surface = item.A2uiSurface;
@@ -157,6 +169,16 @@
             }
             @* JS-owned (A2uiModel3D.razor.js): Model3D viewer iframes live here so re-renders never reload them. Keep it empty. *@
             <div class="meta-chat-feed__model3d-layer"></div>
+            @if (_selection is { } selection)
+            {
+                @* Floating Comment for a free text selection (positions come from dysonTextComment.read, list-relative). *@
+                <button type="button"
+                        class="meta-chat-feed__selection-comment"
+                        style="top:@(selection.Top)px;left:@(selection.Left)px"
+                        @onmousedown:preventDefault="true"
+                        @onmouseup:stopPropagation="true"
+                        @onclick="CommentSelectionAsync">Comment</button>
+            }
         </div>
     }
 </div>
@@ -179,6 +201,8 @@
 
     private ElementReference _feedEl;
     private ElementReference _jumpEl;
+    private ElementReference _listEl;
+    private TextCommentSelection? _selection;
     private bool _attached;
     private bool _entryScroll = true;
     private int _renderVersion;
@@ -201,6 +225,44 @@
     [Parameter] public EventCallback<MetaChatA2uiAction> OnA2uiAction { get; set; }
     [Parameter] public EventCallback<MetaChatFuncClick> OnConversationFunc { get; set; }
     [Parameter] public EventCallback<Guid> OnOpenVisualization { get; set; }
+
+    /// <summary>True while the pending-comments dock is visible: adds bottom scroll padding.</summary>
+    [Parameter] public bool DockVisible { get; set; }
+
+    /// <summary>Select-and-comment / per-bubble Comment. No delegate (read-only feeds): no affordances render.</summary>
+    [Parameter] public EventCallback<MetaChatCommentRequest> OnCommentRequested { get; set; }
+
+    private bool CanComment(MetaChatItem item) =>
+        OnCommentRequested.HasDelegate
+        && !item.Pending
+        && !string.IsNullOrWhiteSpace(item.Text)
+        && MetaChatItems.TryParseCommentKey(item.Key, out _, out _);
+
+    // Async JS interop with a 2 s cap (DysonCircuitJs): a slow or lost read just shows no button.
+    private async Task ReadSelectionAsync()
+    {
+        _selection = OnCommentRequested.HasDelegate ? await TextCommentJs.ReadAsync(Js, _listEl) : null;
+    }
+
+    private Task OnListKeyUpAsync(KeyboardEventArgs e) =>
+        e.ShiftKey || e.Key.StartsWith("Arrow", StringComparison.Ordinal) ? ReadSelectionAsync() : Task.CompletedTask;
+
+    private async Task CommentSelectionAsync()
+    {
+        var selected = _selection;
+        _selection = null;
+        if (selected is null || !MetaChatItems.TryParseCommentKey(selected.Key, out var turnId, out var fromAgent))
+            return;
+
+        await TextCommentJs.ClearAsync(Js);
+        await OnCommentRequested.InvokeAsync(new MetaChatCommentRequest(turnId, fromAgent, DysonFileViewerComments.FormatExcerpt(selected.Text)));
+    }
+
+    private async Task CommentWholeAsync(MetaChatItem item)
+    {
+        if (MetaChatItems.TryParseCommentKey(item.Key, out var turnId, out var fromAgent))
+            await OnCommentRequested.InvokeAsync(new MetaChatCommentRequest(turnId, fromAgent, DysonFileViewerComments.FormatExcerpt(item.Text)));
+    }
 
     /// <summary>
     /// Host error for an A2UI surface action (question cards use <c>dyson_question_{id:N}</c>). Empty clears it.

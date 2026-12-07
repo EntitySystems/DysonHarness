@@ -1,0 +1,224 @@
+@namespace Harness.UI.Components.Meta
+@using DysonHarness
+@using Harness.UI.Components.Shared
+@using Harness.UI.UiHost
+@using Microsoft.AspNetCore.Components.Web
+@inject DysonUiHost Host
+
+@* Meta chat comment batch: editor card + shared PendingCommentsDock. Anchored by the host (.meta-chat, position: relative).
+   The batch lives in this component: lost on page reload (ponytail: in-memory, like the file viewer's). *@
+<div class="meta-chat-comments">
+    @if (_draft is { } draft)
+    {
+        <div class="meta-chat-comments__editor" role="dialog" aria-label="Comment on message" @onkeydown="OnEditorKeyDown">
+            <div class="meta-chat-comments__title">@(draft.EditingId is null ? "Comment on message" : "Edit comment")</div>
+            <blockquote class="meta-chat-comments__quote mono">@draft.Excerpt</blockquote>
+            <textarea class="meta-chat-comments__textarea"
+                      @ref="_textarea"
+                      rows="3"
+                      placeholder="Add a comment…"
+                      @bind="draft.Text"
+                      @bind:event="oninput"></textarea>
+            <div class="meta-chat-comments__actions">
+                <button type="button" class="btn btn-ghost" @onclick="CancelDraft">Cancel</button>
+                <button type="button"
+                        class="btn btn-primary"
+                        disabled="@string.IsNullOrWhiteSpace(draft.Text)"
+                        @onclick="SaveDraftAsync">@(draft.EditingId is null ? "Add comment" : "Save")</button>
+            </div>
+        </div>
+    }
+    <PendingCommentsDock Items="Views()"
+                         Sending="_sending"
+                         Error="@_error"
+                         OnEdit="Edit"
+                         OnRemove="RemoveAsync"
+                         OnDiscardAll="DiscardAsync"
+                         OnSend="SendAsync" />
+</div>
+
+@code {
+    private sealed record Item(Guid Id, Guid TurnId, bool FromAgent, string Excerpt, string Text);
+
+    private sealed class Draft
+    {
+        public Guid? EditingId { get; init; }
+        public Guid TurnId { get; init; }
+        public bool FromAgent { get; init; }
+        public string Excerpt { get; init; } = "";
+        public string Text { get; set; } = "";
+    }
+
+    private readonly List<Item> _items = [];
+    private Draft? _draft;
+    private ElementReference _textarea;
+    private bool _focus;
+    private bool _sending;
+    private string? _error;
+    private bool _lastVisible;
+    private Guid _boundSession;
+
+    /// <summary>Meta root session id: the batch is per root, so a different root drops it.</summary>
+    [Parameter] public Guid SessionId { get; set; }
+
+    /// <summary>Raised when the dock becomes visible or hidden (the host pads the feed while visible).</summary>
+    [Parameter] public EventCallback<bool> OnVisibleChanged { get; set; }
+
+    /// <summary>False while the host's active session is not this Meta root: Send would target the wrong session.</summary>
+    [Parameter] public bool CanSend { get; set; } = true;
+
+    /// <summary>Opens the editor for a comment on the quoted bubble text.</summary>
+    public void Begin(MetaChatCommentRequest request)
+    {
+        if (_sending || !string.IsNullOrWhiteSpace(_draft?.Text))
+            return; // keep a draft the user is typing
+
+        _draft = new Draft { TurnId = request.TurnId, FromAgent = request.FromAgent, Excerpt = request.Excerpt };
+        _focus = true;
+        StateHasChanged();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (SessionId == _boundSession)
+            return;
+
+        _boundSession = SessionId;
+        if (_items.Count > 0 || _draft is not null)
+        {
+            _items.Clear();
+            _draft = null;
+            _error = null;
+            _ = NotifyVisibleAsync();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focus)
+            return;
+
+        _focus = false;
+        try { await _textarea.FocusAsync(); }
+        catch { /* editor may already be gone */ }
+    }
+
+    private IReadOnlyList<PendingCommentView> Views() =>
+        _items.Select(i => new PendingCommentView(
+            i.Id,
+            $"{(i.FromAgent ? "Meta Agent" : "You")} · {i.TurnId.ToString("N")[..8]}",
+            i.TurnId.ToString("D"),
+            i.Excerpt,
+            i.Text)).ToArray();
+
+    private async Task NotifyVisibleAsync()
+    {
+        var visible = _items.Count > 0;
+        if (visible == _lastVisible)
+            return;
+
+        _lastVisible = visible;
+        await OnVisibleChanged.InvokeAsync(visible);
+    }
+
+    private void Edit(Guid id)
+    {
+        if (_sending || _items.FirstOrDefault(i => i.Id == id) is not { } item)
+            return;
+
+        _draft = new Draft { EditingId = id, TurnId = item.TurnId, FromAgent = item.FromAgent, Excerpt = item.Excerpt, Text = item.Text };
+        _focus = true;
+    }
+
+    private async Task RemoveAsync(Guid id)
+    {
+        if (_sending)
+            return;
+
+        _items.RemoveAll(i => i.Id == id);
+        if (_draft?.EditingId == id)
+            _draft = null;
+        await NotifyVisibleAsync();
+    }
+
+    private async Task DiscardAsync()
+    {
+        if (_sending)
+            return;
+
+        _items.Clear();
+        _draft = null;
+        _error = null;
+        await NotifyVisibleAsync();
+    }
+
+    private void CancelDraft() => _draft = null;
+
+    private void OnEditorKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            CancelDraft();
+    }
+
+    private async Task SaveDraftAsync()
+    {
+        if (_draft is not { } draft || string.IsNullOrWhiteSpace(draft.Text) || _sending)
+            return;
+
+        var text = draft.Text.Trim();
+        if (draft.EditingId is { } id)
+        {
+            var index = _items.FindIndex(i => i.Id == id);
+            if (index >= 0)
+                _items[index] = _items[index] with { Text = text };
+        }
+        else
+        {
+            _items.Add(new Item(Guid.NewGuid(), draft.TurnId, draft.FromAgent, draft.Excerpt, text));
+        }
+
+        _draft = null;
+        await NotifyVisibleAsync();
+    }
+
+    private async Task SendAsync()
+    {
+        if (_sending || _items.Count == 0 || SessionId == Guid.Empty)
+            return;
+
+        if (!CanSend || Host.Session?.PersistenceId != SessionId)
+        {
+            _error = "Open this Meta chat to send its comments.";
+            return;
+        }
+
+        _sending = true;
+        _error = null;
+        try
+        {
+            var prompt = DysonMetaSessionComments.FormatPrompt(
+                SessionId,
+                _items.Select(i => (i.TurnId, i.FromAgent, i.Excerpt, i.Text)));
+            // Injects into an in-flight Meta turn, else prompts (enqueues while busy). An idle prompt runs the whole
+            // turn before it completes, so a still-running task means the message was accepted (same as the file viewer).
+            var issued = Host.PromptOrInjectAsync(prompt, DysonAgentModes.MetaAgent);
+            if (issued.IsCompleted)
+            {
+                var result = await issued;
+                if (result.IsError)
+                {
+                    _error = result.Error; // items stay: Send retries
+                    return;
+                }
+            }
+
+            _items.Clear();
+            _draft = null;
+            await NotifyVisibleAsync();
+        }
+        finally
+        {
+            _sending = false;
+        }
+    }
+}

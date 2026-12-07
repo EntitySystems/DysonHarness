@@ -716,8 +716,25 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
 
             var adopted = await AdoptFactoryLeaseAsync(loaded.Value, parentId, cancellationToken)
                 .ConfigureAwait(false);
-            if (adopted.IsSuccess)
-                AttachSharedVoice(adopted.Value);
+            if (adopted.IsError)
+                return adopted;
+
+            AttachSharedVoice(adopted.Value);
+            var hydrated = await adopted.Value
+                .HydratePersistedChildrenAsync(
+                    LoadChildUnderGraphGateAsync,
+                    child =>
+                    {
+                        RememberParentId(child, child.Parent?.PersistenceId);
+                        EnsureRegistered(child);
+                    },
+                    // The runtime does not consume InterruptEnqueued; recovery already logged the parent report.
+                    // A UI host that hydrates the same tree afterwards runs the (idempotent) watch.
+                    runReportWatch: false,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (hydrated.IsError)
+                ReportError(hydrated.Error);
             return adopted;
         }
         finally
@@ -1297,6 +1314,25 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Child loader for <see cref="DysonAgentSession.HydratePersistedChildrenAsync"/>. Runs inside
+    /// <c>_graphGate</c>, so it must not call <see cref="LoadSessionAsync"/> (non-reentrant gate).
+    /// </summary>
+    private async Task<Result<DysonAgentSession, string>> LoadChildUnderGraphGateAsync(
+        Guid childId,
+        CancellationToken cancellationToken)
+    {
+        if (_sessionsById.TryGetValue(childId, out var live))
+            return Result<DysonAgentSession, string>.AsValue(live);
+
+        var loaded = await _sessionFactory.LoadAsync(childId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<DysonAgentSession, string>.AsError(loaded.Error);
+
+        return await AdoptFactoryLeaseAsync(loaded.Value, parentSessionId: null, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task<Result<DysonAgentSession, string>> AdoptFactoryLeaseAsync(

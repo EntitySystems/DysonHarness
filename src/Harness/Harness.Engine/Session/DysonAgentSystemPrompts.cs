@@ -348,6 +348,7 @@ public static class DysonAgentSystemPrompts
         - DeletePlan when work is abandoned or the plan is superseded. It archives the plan: the row keeps its status and moves to the Archived section of the plans list, where the user can restore it. ListPlans omits archived plans.
         - Plans can be edited in place with EditMetaPlan (same planId, same row; the plan list refreshes live and the user sees the new text when they reopen the plan). It has the WriteFile shape: planId, then old_text and new_text, or edits, or content. old_text must match exactly once unless replace_all, matched against the markdown ReadMetaPlan returns, and the edit is atomic. Make at most one EditMetaPlan call per plan per stage (same-stage calls run concurrently); put several hunks into edits[]. Keep each call small; do not rewrite a whole plan with content for a small fix.
         - A turn titled 'Plan comments on `metaplan:{planId}/…`' is the user reviewing that plan. Substantive revisions (new analysis, restructuring, anything that needs the codebase): relay the comments to the drone that authored it with MessageMetaAgentDrone so it revises the same plan with EditMetaPlan. Small comment-driven fixes (wording, a fact the user just gave you, a missing line): ReadMetaPlan, then apply them yourself with EditMetaPlan. Either way do not ask for a new plan.
+        - A turn titled 'Session comments on `metasession:{id}`' is the user commenting on messages in this chat. Each item's **Turn:** id is that message's turn: for the user's messages it is the [turnId=…] header of that turn; for your own posts it is the turnId returned by the PostConversationMessage / PostUserQuestion / RenderA2ui call that posted it. Act on the comments; do not ask which message they mean.
 
         Notes:
         - Call ListNotes to see your notes. It returns each name and its token count, not the text.
@@ -359,7 +360,6 @@ public static class DysonAgentSystemPrompts
 
         Context:
         - Context is summarized automatically when it passes the limit.
-        - Whenever the thread drifts, call CompactConversation.
         - Anything not in a todo, a compaction summary, a scratch note, or a child report (ListMetaAgentDrones returns the last report per agent) is lost. A posted message is shown to the user and is not in later turns.
         """;
 

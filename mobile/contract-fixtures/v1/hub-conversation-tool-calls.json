@@ -1,0 +1,121 @@
+{
+  "turns": [
+    {
+      "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+      "kind": "Normal",
+      "instruction": "Find the retry tests",
+      "assistantText": "They live in `RetryTests.cs`.",
+      "title": "Finding retry tests",
+      "startedUtc": "2026-11-29T10:00:00Z",
+      "completedUtc": "2026-11-29T10:00:21.5Z",
+      "toolCallCount": 312,
+      "toolCalls": [
+        {
+          "callId": "call_old_1",
+          "name": "Grep",
+          "stage": 1,
+          "round": 0,
+          "status": "Completed",
+          "summary": "\"RetryTests\" in src",
+          "resultPreview": "src/Tests/RetryTests.cs:12: public class RetryTests",
+          "startedUtc": "2026-11-29T10:00:02Z",
+          "completedUtc": "2026-11-29T10:00:02.4Z"
+        }
+      ]
+    },
+    {
+      "id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+      "kind": "Normal",
+      "instruction": "Fix the backoff test",
+      "assistantText": "Working on it.",
+      "title": "Fixing backoff",
+      "startedUtc": "2026-11-29T10:05:00Z",
+      "toolCallCount": 7,
+      "toolCalls": [
+        {
+          "callId": "call_r0_a",
+          "name": "ReadFile",
+          "stage": 1,
+          "round": 0,
+          "status": "Completed",
+          "summary": "src/Tests/RetryTests.cs",
+          "resultPreview": "1|using Xunit;",
+          "startedUtc": "2026-11-29T10:05:03Z",
+          "completedUtc": "2026-11-29T10:05:03.1200000Z",
+          "futureField": {
+            "ignored": true
+          }
+        },
+        {
+          "callId": "call_r0_b",
+          "name": "ShellExecute",
+          "stage": 1,
+          "round": 0,
+          "status": "Failed",
+          "summary": "dotnet test --filter RetryTests",
+          "resultPreview": "exitCode=1 Failed RetryTests.Backoff [2 s]",
+          "isError": true,
+          "startedUtc": "2026-11-29T10:05:03Z",
+          "completedUtc": "2026-11-29T10:05:14.6Z"
+        },
+        {
+          "callId": "call_r0_c",
+          "name": "ReadFile",
+          "stage": 1,
+          "round": 0,
+          "status": "Completed",
+          "summary": "ReadFile",
+          "startedUtc": "2026-11-29T10:05:03Z",
+          "completedUtc": "2026-11-29T10:05:03.05Z",
+          "redacted": true
+        },
+        {
+          "callId": "call_r1_a",
+          "name": "WriteFile",
+          "stage": 1,
+          "round": 1,
+          "status": "Completed",
+          "summary": "src/Tests/RetryTests.cs",
+          "resultPreview": "Updated src/Tests/RetryTests.cs (1 edit)",
+          "startedUtc": "2026-11-29T10:05:20Z",
+          "completedUtc": "2026-11-29T10:05:20.2Z"
+        },
+        {
+          "callId": "call_r1_b",
+          "name": "ShellExecute",
+          "stage": 2,
+          "round": 1,
+          "status": "Working",
+          "summary": "dotnet test --filter RetryTests",
+          "startedUtc": "2026-11-29T10:05:21Z"
+        },
+        {
+          "callId": "call_r1_c",
+          "name": "Grep",
+          "stage": 3,
+          "round": 1,
+          "status": "Queued",
+          "summary": "\"Backoff\" in src"
+        },
+        {
+          "callId": "call_r1_d",
+          "name": "FutureTool",
+          "stage": 3,
+          "round": 1,
+          "status": "Paused"
+        }
+      ],
+      "interimTexts": [
+        {
+          "round": 0,
+          "text": "Let me read the test and run it first."
+        },
+        {
+          "round": 1,
+          "text": "The delay is computed in **seconds**, not milliseconds. Fixing that."
+        }
+      ]
+    }
+  ],
+  "hasMore": false
+}

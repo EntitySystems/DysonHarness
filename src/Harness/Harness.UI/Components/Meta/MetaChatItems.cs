@@ -52,6 +52,9 @@ public readonly record struct MetaChatItem(
     public IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedQuestions { get; init; } = MetaChatItems.NoEmbeddedQuestions;
 }
 
+/// <summary>Comment requested on one bubble. <see cref="Excerpt"/> is the quoted text, already through <c>FormatExcerpt</c>.</summary>
+public readonly record struct MetaChatCommentRequest(Guid TurnId, bool FromAgent, string Excerpt);
+
 /// <summary>Click on a meta-chat conversation action button. Index is into that turn's actions.</summary>
 public readonly record struct MetaChatActionClick(Guid TurnId, int Index);
 
@@ -114,6 +117,36 @@ public static class MetaChatItems
     public static readonly IReadOnlyDictionary<Guid, DysonUserQuestion?> NoEmbeddedQuestions =
         new Dictionary<Guid, DysonUserQuestion?>();
 
+    /// <summary>
+    /// Turn id and side of a commentable bubble key: <c>u:{guid}</c> and <c>c:{guid}:{n}</c> are the user,
+    /// <c>a:{guid}</c> is the Meta Agent. Queued (<c>q:</c>) and malformed keys are not commentable.
+    /// </summary>
+    public static bool TryParseCommentKey(string? key, out Guid turnId, out bool fromAgent)
+    {
+        turnId = Guid.Empty;
+        fromAgent = false;
+        if (key is null || key.Length < 3 || key[1] != ':')
+            return false;
+
+        var rest = key.AsSpan(2);
+        switch (key[0])
+        {
+            case 'u':
+            case 'a':
+                if (!Guid.TryParseExact(rest, "D", out turnId))
+                    return false;
+                fromAgent = key[0] == 'a';
+                return true;
+            case 'c':
+                var sep = rest.IndexOf(':');
+                if (sep < 0 || !int.TryParse(rest[(sep + 1)..], out var n) || n < 0)
+                    return false;
+                return Guid.TryParseExact(rest[..sep], "D", out turnId);
+            default:
+                return false;
+        }
+    }
+
     public static IReadOnlyList<MetaChatItem> Build(
         IReadOnlyList<DysonAgentTurn> turns,
         IReadOnlyList<QueuedPrompt> queued)
@@ -136,7 +169,7 @@ public static class MetaChatItems
                 continue;
 
             // Automatic CI/CD batches are the model's context, not a user bubble.
-            if (turn.Kind == DysonAgentTurnKind.Normal && !DysonInjectedUserComments.IsPipelineText(turn.Instruction))
+            if (DysonMetaChatWindow.ShowsInstruction(turn))
             {
                 var text = turn.Instruction ?? "";
                 var thumbs = ThumbsFrom(turn);
@@ -161,9 +194,7 @@ public static class MetaChatItems
             var commentIndex = 0;
             foreach (var segment in turn.ReasoningLog)
             {
-                if (segment.Kind != DysonReasoningSegmentKind.UserComment)
-                    continue;
-                if (string.IsNullOrWhiteSpace(segment.Text) || segment.Marker == DysonInjectedUserComments.PipelineMarker)
+                if (!DysonMetaChatWindow.IsChatComment(segment))
                     continue;
 
                 items.Add(new MetaChatItem(

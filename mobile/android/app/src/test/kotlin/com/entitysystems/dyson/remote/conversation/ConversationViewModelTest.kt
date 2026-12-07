@@ -14,12 +14,15 @@ import com.entitysystems.dyson.remote.protocol.QuestionDto
 import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -91,6 +94,11 @@ private class FakeConversationHub : ConversationHub {
         calls += "setModel($slug,$effort)"
         return setModelResult ?: HubResult.Ok(sessionModel(slug, effort))
     }
+    var toolCallResult: HubResult<ToolCallDetailDto>? = null
+    override suspend fun getToolCall(sessionId: String, turnId: String, callId: String): HubResult<ToolCallDetailDto> {
+        calls += "getToolCall($turnId,$callId)"
+        return toolCallResult ?: HubResult.Ok(ToolCallDetailDto(callId, "ShellExecute", status = "Working", argumentsJson = """{"command":"ls"}"""))
+    }
     override suspend fun cancelPrompt(sessionId: String): HubResult<Unit> { calls += "cancel"; return HubResult.Ok(Unit) }
     override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit> {
         calls += "answer($questionId,$selected,$customText)"
@@ -111,10 +119,17 @@ class ConversationViewModelTest {
     @After fun resetMain() = Dispatchers.resetMain()
 
     private fun TestScope.vm(): ConversationViewModel {
-        val v = ConversationViewModel("s1", hub, events, conn, epoch, this, newId = { "c${++ids}" }, agentStarts = starts)
+        val v = ConversationViewModel(
+            "s1", hub, events, conn, epoch, this, newId = { "c${++ids}" }, agentStarts = starts,
+            workDispatcher = StandardTestDispatcher(testScheduler),
+        )
         runCurrent()
         return v
     }
+
+    private fun call(id: String, status: String) = ToolCallDto(callId = id, name = "ShellExecute", stage = 1, status = status)
+    private fun withCalls(n: Int, vararg calls: ToolCallDto) = turn(n, done = false).copy(toolCalls = calls.toList(), toolCallCount = calls.size)
+    private fun detailCalls() = hub.calls.filter { it.startsWith("getToolCall") }
 
     private fun started(n: Int) = MetaAgentsEvent.Started("s1", AgentNodeDto(id = "d$n", subagentId = n, agentMode = "Drone", title = "job $n", status = "Active"))
 
@@ -243,6 +258,40 @@ class ConversationViewModelTest {
         assertEquals(listOf("c2"), v.state.value.pending.map { it.clientMessageId })
         assertFalse(v.state.value.pending.single().failed)
         assertEquals("", v.state.value.draft)
+    }
+
+    @Test
+    fun sendMessageSuccessReturnsTrueShowsTheBubbleAndReconcilesItWithoutTouchingTheComposer() = runTest {
+        hub.sendResult = HubResult.Ok(SendPromptResult("t3", queued = true))
+        val v = vm()
+        v.onDraftChange("half-typed")
+        var result: Boolean? = null
+        backgroundScope.launch { result = v.sendMessage("plan comments") }
+        runCurrent()
+        assertEquals(true, result)
+        assertEquals(listOf("plan comments"), hub.sent.map { it.second })
+        assertEquals("c1", hub.sent.single().third)
+        assertEquals("t3", v.state.value.pending.single().turnId) // bubble shown until the echo arrives
+        events.emit(HubEvent.TurnUpserted("s1", turn(3, cmid = "c1")))
+        runCurrent()
+        assertTrue(v.state.value.pending.isEmpty())
+        assertEquals("half-typed", v.state.value.draft)
+    }
+
+    @Test
+    fun sendMessageFailureReturnsFalseRemovesTheBubbleAndLeavesTheComposerAlone() = runTest {
+        hub.sendResult = HubResult.Failed("boom")
+        val v = vm()
+        v.onDraftChange("half-typed")
+        v.onImages(batch(1))
+        var result: Boolean? = null
+        backgroundScope.launch { result = v.sendMessage("plan comments") }
+        runCurrent()
+        assertEquals(false, result)
+        assertTrue(v.state.value.pending.isEmpty())
+        assertEquals("half-typed", v.state.value.draft)
+        assertEquals(1, v.state.value.attachments.size)
+        assertFalse(v.state.value.sendError)
     }
 
     @Test
@@ -455,6 +504,140 @@ class ConversationViewModelTest {
         hub.modelResult = HubResult.Failed("model_switch_unsupported")
         val v = vm()
         assertFalse(v.state.value.model.supported)
+    }
+
+    @Test
+    fun pushedTurnsCarryTheToolCallsAndTheirStatusProgression() = runTest {
+        val v = vm()
+        for (status in listOf("Queued", "Working", "Completed")) {
+            events.emit(HubEvent.TurnUpserted("s1", withCalls(3, call("a", status))))
+            runCurrent()
+            assertEquals(status, v.state.value.turns.last().toolCalls.single().status)
+        }
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(3, call("a", "Completed"), call("b", "Queued"))))
+        runCurrent()
+        assertEquals(listOf("a", "b"), v.state.value.turns.last().toolCalls.map { it.callId })
+        assertEquals(listOf("t1", "t2", "t3"), v.ids()) // replaced by id, never duplicated
+    }
+
+    @Test
+    fun expandingACallFetchesItsDetailOnceAndPrettyPrintsTheArgs() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        assertTrue("t1/a" in v.state.value.expandedCalls)
+        assertEquals(DetailState.Loading, v.state.value.toolDetails["t1/a"])
+        runCurrent()
+        val loaded = v.state.value.toolDetails["t1/a"] as DetailState.Loaded
+        assertEquals("Working", loaded.forStatus)
+        assertTrue(loaded.prettyArgs.contains("\n")) // pretty-printed
+        assertTrue(loaded.prettyArgs.contains("\"command\": \"ls\""))
+        v.onToggleCall("t1", "a") // collapse
+        v.onToggleCall("t1", "a") // expand again at the same status: no second fetch
+        runCurrent()
+        assertTrue("t1/a" in v.state.value.expandedCalls)
+        assertEquals(1, detailCalls().size)
+    }
+
+    @Test
+    fun expandingARedactedCallFetchesNothing() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Completed").copy(redacted = true))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        assertTrue("t1/a" in v.state.value.expandedCalls)
+        assertTrue(detailCalls().isEmpty())
+        assertEquals(null, v.state.value.toolDetails["t1/a"])
+    }
+
+    @Test
+    fun unparsableArgsStayRaw() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        hub.toolCallResult = HubResult.Ok(ToolCallDetailDto("a", "ShellExecute", status = "Working", argumentsJson = "{not json"))
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        assertEquals("{not json", (v.state.value.toolDetails["t1/a"] as DetailState.Loaded).prettyArgs)
+    }
+
+    @Test
+    fun aStatusChangeOfAnExpandedCallRefetchesOnce() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(1, call("a", "Working")))) // same status: nothing
+        runCurrent()
+        assertEquals(1, detailCalls().size)
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(1, call("a", "Completed"))))
+        runCurrent()
+        assertEquals(2, detailCalls().size)
+        assertEquals("Completed", (v.state.value.toolDetails["t1/a"] as DetailState.Loaded).forStatus)
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(1, call("a", "Completed"))))
+        runCurrent()
+        assertEquals(2, detailCalls().size)
+    }
+
+    @Test
+    fun aCollapsedCallIsNotRefetchedByAStatusChangeButIsOnTheNextExpand() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        v.onToggleCall("t1", "a") // collapse
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(1, call("a", "Completed"))))
+        runCurrent()
+        assertEquals(1, detailCalls().size)
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        assertEquals(2, detailCalls().size)
+    }
+
+    @Test
+    fun aHubErrorMakesTheDetailUnavailableAndAnotherExpandRetries() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        hub.toolCallResult = HubResult.Failed("Method does not exist")
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        assertEquals(DetailState.Unavailable, v.state.value.toolDetails["t1/a"])
+        hub.toolCallResult = null
+        v.onToggleCall("t1", "a") // collapse
+        v.onToggleCall("t1", "a") // expand: retries
+        runCurrent()
+        assertTrue(v.state.value.toolDetails["t1/a"] is DetailState.Loaded)
+        hub.toolCallResult = HubResult.NotConnected
+        events.emit(HubEvent.TurnUpserted("s1", withCalls(1, call("a", "Completed"))))
+        runCurrent()
+        assertTrue(v.state.value.toolDetails["t1/a"] is DetailState.Unavailable)
+    }
+
+    @Test
+    fun resyncKeepsTheExpandedCallsAndTurnLogs() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        v.onToggleTurnLog("t1")
+        runCurrent()
+        epoch.value = 2
+        runCurrent()
+        assertEquals(setOf("t1/a"), v.state.value.expandedCalls)
+        assertEquals(setOf("t1"), v.state.value.expandedTurnLogs)
+        v.onToggleTurnLog("t1")
+        assertTrue(v.state.value.expandedTurnLogs.isEmpty())
+    }
+
+    @Test
+    fun aResyncThatChangesAnExpandedCallsStatusRefetchesIt() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        hub.since["t1"] = HubResult.Ok(ConversationDto(listOf(withCalls(1, call("a", "Failed"))), hasMore = false))
+        epoch.value = 2
+        runCurrent()
+        assertEquals(2, detailCalls().size)
+        assertEquals("Failed", (v.state.value.toolDetails["t1/a"] as DetailState.Loaded).forStatus)
     }
 
     @Test

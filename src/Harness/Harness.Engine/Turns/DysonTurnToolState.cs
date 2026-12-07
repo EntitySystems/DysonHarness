@@ -29,6 +29,9 @@ public sealed class DysonPersistedTrackedToolCall
     public required string CallId { get; init; }
     public DysonToolCallStatus Status { get; init; }
     public DysonToolCallResult? Result { get; init; }
+
+    /// <summary>UTC time the call went Working. Null on older rows.</summary>
+    public DateTime? StartedUtc { get; init; }
 }
 
 public static class DysonTurnToolStateSerializer
@@ -73,6 +76,7 @@ public static class DysonTurnToolStateSerializer
                 {
                     CallId = t.Call.CallId,
                     Status = t.Status,
+                    StartedUtc = t.StartedUtc,
                     Result = t.Result is null
                         ? null
                         : stripAttachments
@@ -132,6 +136,7 @@ public static class DysonTurnToolStateSerializer
             {
                 CallId = tracked.CallId,
                 Status = tracked.Status,
+                StartedUtc = tracked.StartedUtc,
                 Result = tracked.Result is null ? null : SanitizeResult(tracked.Result),
             }),
         ];

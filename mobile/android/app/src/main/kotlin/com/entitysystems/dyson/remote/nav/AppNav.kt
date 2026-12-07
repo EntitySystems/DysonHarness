@@ -318,6 +318,8 @@ private fun ConversationRoute(
                         connectedEpoch = container.hubManager.connectedEpoch,
                         appScope = container.appScope,
                         publishStarted = { container.bus.publish(Topics.metaAgents(sessionId), it) },
+                        // Plan comments go out as one ordinary chat message on this root (no write call of their own).
+                        sendMessage = if (!readOnly) vm::sendMessage else null,
                     )
                 }
             },

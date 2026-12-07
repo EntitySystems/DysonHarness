@@ -131,6 +131,39 @@ public class DysonChildReportGateTests
         }
     }
 
+    [Fact]
+    public async Task InterimText_AfterANonToolRound_IsTaggedWithTheToolRoundOrdinal()
+    {
+        var workDir = CreateWorkDir();
+        try
+        {
+            // Loop round 0 is a nudged text-only reply; the tool round is loop round 1 but tool round 0.
+            const string words = """{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":"interim words"}}]}""";
+            var handler = new ScriptedHandler(
+            [
+                () => Sse(Text("thinking out loud", "stop")),
+                () => Sse(words, ToolCall("call_1", "GetDateTime", "{}")),
+                () => Sse(ToolCall("call_2", "SubmitSubagentReport", """{\"summary\":\"all done\"}""")),
+            ]);
+            using var http = new HttpClient(handler);
+            var (_, child) = CreateChild(http, workDir);
+
+            var result = await child.PromptAsync("# Task\n\ndo it");
+
+            Assert.True(result.IsSuccess, result.IsError ? result.Error : "");
+            var turn = Assert.Single(child.Turns);
+            var interim = Assert.Single(turn.ReasoningLog, s => s.Kind == DysonReasoningSegmentKind.InterimText);
+            Assert.Equal(0, interim.RoundIndex);
+            var (calls, texts) = DysonRemoteToolCalls.Project(turn);
+            Assert.Equal(0, calls![0].Round);
+            Assert.Equal(0, Assert.Single(texts!).Round);
+        }
+        finally
+        {
+            TryDelete(workDir);
+        }
+    }
+
     [Theory]
     [InlineData("stop", "stop")]
     [InlineData("length", "length")]

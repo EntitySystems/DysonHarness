@@ -213,6 +213,38 @@ public class DysonRemoteSessionFacadeTests
         Assert.Equal("raw model output", DysonRemoteSessionFacade.ToTurnDto(normal).AssistantText);
     }
 
+    [Fact]
+    public void Meta_transcript_drops_harness_prompts_and_keeps_user_messages_comments_and_posts()
+    {
+        var user = DysonAgentSession.CreateNormalTurn("plan it");
+        var report = Hidden();
+        report.Instruction = DysonSubagentReportPrompt.BuildContinuationPrompt(
+            new DysonAgentInterrupt { Kind = DysonAgentInterruptKind.SubagentCompleted, SubagentId = 16, Summary = "done" },
+            "drone");
+        var steered = Hidden();
+        steered.Instruction = report.Instruction;
+        Assert.True(steered.EnqueueUserComment("steer now").IsSuccess);
+        var pipeline = DysonAgentSession.CreateNormalTurn(DysonInjectedUserComments.PipelineMarker + " run 1 failed");
+        var post = Display("Dispatched a drone.");
+        List<DysonAgentTurn> turns = [user, report, steered, pipeline, post];
+
+        var window = DysonRemoteSessionFacade.SelectWindow(turns, null, null, 50, DysonRemoteSessionFacade.IsRemoteVisible).Value;
+        var dtos = window.Turns.Select(t => DysonRemoteSessionFacade.ToTurnDto(t, metaRoot: true)).ToList();
+
+        Assert.Equal([user.Id, steered.Id, post.Id], dtos.Select(d => d.Id));
+        Assert.Equal("plan it", dtos[0].Instruction);
+        Assert.Null(dtos[0].Comments);
+        // A report turn the user commented on shows only the comment, never the harness prompt.
+        Assert.Null(dtos[1].Instruction);
+        Assert.Null(dtos[1].AssistantText);
+        Assert.Equal(["steer now"], dtos[1].Comments!);
+        Assert.Equal("Dispatched a drone.", dtos[2].AssistantText);
+        Assert.DoesNotContain(dtos, d => d.Instruction?.Contains("Subagent report", StringComparison.Ordinal) == true);
+        // Other sessions keep the raw turn and send no comments.
+        Assert.Equal(report.Instruction, DysonRemoteSessionFacade.ToTurnDto(steered).Instruction);
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(steered).Comments);
+    }
+
     // ---- C23 images -------------------------------------------------------------------------
 
     private static string TinyPngBase64()
@@ -234,6 +266,28 @@ public class DysonRemoteSessionFacadeTests
             turn.AddUserImage(image);
 
         Assert.Equal(2, DysonRemoteSessionFacade.ToTurnDto(turn).ImageCount);
+    }
+
+    [Fact]
+    public void ToTurnDto_lists_image_names_and_only_valid_presigned_urls()
+    {
+        var turn = DysonAgentSession.CreateNormalTurn("look");
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(turn).Images);
+
+        turn.AddUserImage(Image("a.png", "https://storage.example/a.png?sig=1", DateTime.UtcNow.AddDays(1)));
+        turn.AddUserImage(Image("b.png", "https://storage.example/b.png?sig=2", DateTime.UtcNow.AddDays(-1))); // expired
+        turn.AddUserImage(Image("c.png", null, null)); // no file storage
+
+        var images = DysonRemoteSessionFacade.ToTurnDto(turn).Images!;
+        Assert.Equal(["a.png", "b.png", "c.png"], images.Select(i => i.FileName));
+        Assert.Equal("https://storage.example/a.png?sig=1", images[0].Url);
+        Assert.Null(images[1].Url);
+        Assert.Null(images[2].Url);
+
+        static DysonBinaryAttachment Image(string name, string? url, DateTime? expires) => new()
+        {
+            FileName = name, Extension = ".png", MimeType = "image/png", Base64Data = "AAAA", RemoteUrl = url, RemoteUrlExpiresUtc = expires,
+        };
     }
 
     [Fact]

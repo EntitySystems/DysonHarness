@@ -11,6 +11,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -23,6 +27,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -36,17 +42,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.protocol.ToolCallDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
 import com.entitysystems.dyson.remote.ui.common.ConnectionBanner
@@ -64,10 +74,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** "Near the bottom": the last item's end is within this distance of the viewport end. */
 internal const val NEAR_BOTTOM_DP = 48
 private const val SCROLL_TO_END_PX = 1_000_000f
+/** Frames the end must hold (nothing left to scroll) before a jump to the end is done; bounded by [SCROLL_SETTLE_MAX_FRAMES]. */
+private const val SCROLL_SETTLE_FRAMES = 3
+private const val SCROLL_SETTLE_MAX_FRAMES = 40
 private const val OLDER_KEY = "older"
 private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
 private fun chipKey(c: AgentChip) = "agent:" + c.id
+private fun tailKey(t: TurnDto) = "a-" + t.id
 
 /** Chips by the turn they render after, and those whose anchor is null or not in [turns] (rendered before the pending bubbles). */
 internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<String, List<AgentChip>>, List<AgentChip>> {
@@ -81,24 +95,109 @@ internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<
  * Pure so the primary-action rule can be tested without a layout.
  */
 internal fun lowestVisibleOpenQuestion(visibleKeys: List<Any>, turns: List<TurnDto>, submitting: Set<String>): String? {
-    val openByKey = turns
-        .filter { it.question != null && it.question.isOpen() && it.question.id !in submitting }
-        .associate { turnKey(it) to it.question!!.id }
+    val open = turns.filter { it.question != null && it.question.isOpen() && it.question.id !in submitting }
+    // The card sits in the single turn item, or in the tail item ("a-<id>") of a split classic turn.
+    val openByKey = open.associate { turnKey(it) to it.question!!.id } + open.associate { tailKey(it) to it.question!!.id }
     return visibleKeys.mapNotNull { openByKey[it] }.lastOrNull()
 }
 
 /** Data-side identity of the feed (what the LazyColumn will show); first/last are item keys without the older-history loader. */
 internal data class FeedKeys(val first: Any?, val last: Any?, val count: Int, val expectedItems: Int)
 
-internal fun feedKeys(state: ConversationUiState, chips: List<AgentChip> = emptyList()): FeedKeys {
-    val shown = if (state.turns.isEmpty() && state.pending.isEmpty()) emptyList() else chips // an empty feed shows only the empty text
-    val (byTurn, orphans) = splitChips(state.turns, shown)
-    val first = state.turns.firstOrNull()?.let(::turnKey) ?: state.pending.firstOrNull()?.let { pendingKey(it.clientMessageId) }
-    val last = state.pending.lastOrNull()?.let { pendingKey(it.clientMessageId) }
-        ?: orphans.lastOrNull()?.let(::chipKey)
-        ?: state.turns.lastOrNull()?.let { t -> byTurn[t.id]?.lastOrNull()?.let(::chipKey) ?: turnKey(t) }
-    val count = state.turns.size + shown.size + state.pending.size
-    return FeedKeys(first, last, count, count + if (state.hasMore) 1 else 0)
+internal fun feedKeys(state: ConversationUiState, chips: List<AgentChip> = emptyList(), showToolLog: Boolean = false): FeedKeys {
+    val entries = feedEntries(state, chips, showToolLog)
+    return FeedKeys(entries.firstOrNull()?.key, entries.lastOrNull()?.key, entries.size, entries.size + if (state.hasMore) 1 else 0)
+}
+
+/** One LazyColumn item of the feed (the older-history loader is not one). [key] is the item key, [type] its contentType. */
+internal sealed interface FeedEntry {
+    val key: String
+    val type: String
+
+    /** The user bubble and comments; with [withTail] (no tool log: Meta root) also the agent message and question card, as one item. */
+    data class TurnHead(val turn: TurnDto, val withTail: Boolean) : FeedEntry {
+        override val key get() = turnKey(turn)
+        override val type get() = if (withTail) "turn" else "head"
+    }
+
+    /** S6.d9i: assistant text of [round] (several texts of one round are joined). */
+    data class Interim(val turn: TurnDto, val round: Int, val text: String) : FeedEntry {
+        override val key get() = "i-${turn.id}-$round"
+        override val type get() = "interim"
+    }
+
+    /** S6.d9a (+ S6.d9b when expanded). */
+    data class Call(val turn: TurnDto, val call: ToolCallDto) : FeedEntry {
+        override val key get() = "c-${turn.id}-${call.callId}"
+        override val type get() = "call"
+    }
+
+    /** S6.d9h: [toggleable] on a completed turn that is not the newest; also carries the omitted-calls note. */
+    data class LogHeader(val turn: TurnDto, val count: Int, val omitted: Int, val expanded: Boolean, val toggleable: Boolean) : FeedEntry {
+        override val key get() = "h-" + turn.id
+        override val type get() = "header"
+    }
+
+    /** S6.d3 + S6.d4 of a split turn. */
+    data class TurnTail(val turn: TurnDto) : FeedEntry {
+        override val key get() = tailKey(turn)
+        override val type get() = "tail"
+    }
+
+    data class Chip(val chip: AgentChip) : FeedEntry {
+        override val key get() = chipKey(chip)
+        override val type get() = "chip"
+    }
+
+    data class Pending(val send: PendingSend) : FeedEntry {
+        override val key get() = pendingKey(send.clientMessageId)
+        override val type get() = "pending"
+    }
+}
+
+/**
+ * The feed as a list of items, in order. Both the LazyColumn and [feedKeys] read this, so the count and the last key cannot drift.
+ * [showToolLog] false (Meta root): exactly one item per turn, as before C27. True: the turn is split into head, per round the interim
+ * text then its calls (or only the S6.d9h header for an older completed turn that is not in [expandedTurnLogs]), then the tail.
+ */
+internal fun feedEntries(
+    state: ConversationUiState,
+    chips: List<AgentChip> = emptyList(),
+    showToolLog: Boolean = false,
+    expandedTurnLogs: Set<String> = state.expandedTurnLogs,
+): List<FeedEntry> {
+    if (state.turns.isEmpty() && state.pending.isEmpty()) return emptyList() // an empty feed shows only the empty text
+    val (byTurn, orphans) = splitChips(state.turns, chips)
+    val newest = state.turns.lastOrNull()?.id
+    val out = ArrayList<FeedEntry>()
+    for (turn in state.turns) {
+        // An old server sends no toolCalls/interimTexts: such a turn keeps the single item (and its conv_tool_calls chip).
+        if (!showToolLog || (turn.toolCalls.isEmpty() && turn.interimTexts.none { it.text.isNotBlank() })) {
+            out += FeedEntry.TurnHead(turn, withTail = true)
+        } else {
+            out += FeedEntry.TurnHead(turn, withTail = false)
+            val interim = turn.interimTexts.filter { it.text.isNotBlank() }.groupBy({ it.round }, { it.text })
+            val count = maxOf(turn.toolCallCount, turn.toolCalls.size)
+            if (count > 0 || interim.isNotEmpty()) {
+                val toggleable = count > 0 && turn.completedUtc != null && turn.id != newest
+                val expanded = !toggleable || turn.id in expandedTurnLogs
+                val omitted = (turn.toolCallCount - turn.toolCalls.size).coerceAtLeast(0)
+                if (toggleable || omitted > 0) out += FeedEntry.LogHeader(turn, count, omitted, expanded, toggleable)
+                if (expanded) {
+                    val callsByRound = turn.toolCalls.groupBy { it.round }
+                    for (round in (interim.keys + callsByRound.keys).toSortedSet()) {
+                        interim[round]?.let { out += FeedEntry.Interim(turn, round, it.joinToString("\n\n")) }
+                        callsByRound[round]?.forEach { out += FeedEntry.Call(turn, it) }
+                    }
+                }
+            }
+            if (!turn.assistantText.isNullOrBlank() || turn.question != null) out += FeedEntry.TurnTail(turn)
+        }
+        byTurn[turn.id]?.forEach { out += FeedEntry.Chip(it) }
+    }
+    orphans.forEach { out += FeedEntry.Chip(it) }
+    state.pending.forEach { out += FeedEntry.Pending(it) }
+    return out
 }
 
 /** One observation of the feed: [lastSize] is -1 when the last item is not laid out. */
@@ -110,6 +209,8 @@ internal data class FeedSig(
     val nearBottom: Boolean,
     val viewportEnd: Int,
     val expectedItems: Int = count,
+    /** Changes when a tool row or log header is expanded or collapsed, or a detail lands: that growth is the user's tap, not new content. */
+    val toggleStamp: Int = 0,
 )
 
 /** Pure: true when the last laid-out item is the list's last and its bottom is within [thresholdPx] of the viewport end. */
@@ -128,6 +229,7 @@ internal class FollowTracker(var following: Boolean = true) {
     fun onSig(prev: FeedSig?, next: FeedSig): Boolean {
         if (prev == null) return false
         if (next.firstKey != prev.firstKey) return false // prepend (older page) or reload: never scroll
+        if (next.toggleStamp != prev.toggleStamp) return false // a tap on a row or header (or its detail landing) never scrolls
         val appended = next.lastKey != prev.lastKey
         val grew = !appended && prev.lastSize >= 0 && next.lastSize > prev.lastSize
         if (appended || grew) return following
@@ -135,6 +237,43 @@ internal class FollowTracker(var following: Boolean = true) {
         if (next.viewportEnd == prev.viewportEnd) following = next.nearBottom
         return false
     }
+}
+
+private const val ChatCommentMenuKey = "dyson.chat.comment"
+
+/**
+ * S6.d8: the text renderer of one bubble becomes selectable (its own SelectionContainer, so a selection never spans two turns) with a
+ * Comment item after Copy / Select all. The selection is cleared right away (many containers exist). Null [onComment] = plain text.
+ */
+@Composable
+private fun commentWrapper(turnId: String, fromAgent: Boolean, onComment: ((String, Boolean, String) -> Unit)?): TextWrapper {
+    if (onComment == null) return { it() }
+    val label = stringResource(R.string.plan_comment_action)
+    return { content ->
+        val selection = rememberSelectionState()
+        SelectionContainer(
+            state = selection,
+            modifier = Modifier.appendTextContextMenuComponents {
+                if (selection.selectedTexts.any { it.text.isNotBlank() }) {
+                    separator()
+                    item(key = ChatCommentMenuKey, label = label) {
+                        onComment(turnId, fromAgent, selection.selectedTexts.joinToString("\n") { it.text })
+                        selection.clear()
+                        close()
+                    }
+                }
+            },
+        ) { content() }
+    }
+}
+
+/** The no-gesture path (TalkBack Actions, Switch Access): a Comment action that quotes the whole bubble. */
+@Composable
+private fun commentAction(turnId: String, fromAgent: Boolean, text: String, onComment: ((String, Boolean, String) -> Unit)?): Modifier {
+    if (onComment == null || text.isBlank()) return Modifier
+    val label = stringResource(R.string.plan_comment_action)
+    // Merged so the bubble is one TalkBack stop that lists the action (the actions of an unmerged parent are not reachable).
+    return Modifier.semantics(mergeDescendants = true) { customActions = listOf(CustomAccessibilityAction(label) { onComment(turnId, fromAgent, text); true }) }
 }
 
 /** Waits (briefly) until the LazyColumn has composed [expected] items, so a scroll target exists. */
@@ -174,6 +313,10 @@ fun ConversationScreen(
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
     val pickScope = rememberCoroutineScope()
+    val chatSnackbar = remember { SnackbarHostState() }
+    // Only a Meta root with a send path, and never the read-only agent log, can comment on bubbles.
+    val onComment: ((String, Boolean, String) -> Unit)? =
+        if (meta != null && meta.state.commentsEnabled && !readOnly) { turnId, fromAgent, text -> meta.actions.onCommentStart(CommentTarget.Session, text, turnId, fromAgent) } else null
     val busy = state.isBusy
     // The first load lands at the newest turn; later growth follows only while the user is at the bottom.
     val openCardId by remember(state.turns, state.submitting) {
@@ -229,9 +372,11 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null) }
                     }
                 }
+                // S6.i / S6.j: floats at the feed's bottom-left, above the composer (this box ends where the composer starts, so it follows the keyboard).
+                if (meta != null && !readOnly) ChatCommentsBubble(meta)
             }
             if (!readOnly) Composer(
                 text = state.draft,
@@ -259,6 +404,7 @@ fun ConversationScreen(
             if (!readOnly && state.model.sheetOpen) {
                 ModelSheet(state.model, actions.onModelSelect, actions.onModelEffort, actions.onModelApply, actions.onModelDismiss)
             }
+            if (meta != null && !readOnly) ChatComments(meta, chatSnackbar)
         }
     } }
     // Movable: the S6 subtree keeps its state (composer cursor, scroll) when meta flips null -> non-null or the host switches layout.
@@ -277,10 +423,21 @@ private fun Feed(
     onAnswer: (String, List<String>, String?) -> Unit,
     readOnly: Boolean = false,
     onAgentChip: ((String) -> Unit)? = null,
+    /** Non-null only on a Meta root that can send: (turnId, fromAgent, quoted text). */
+    onComment: ((String, Boolean, String) -> Unit)? = null,
+    snackbar: SnackbarHostState? = null,
+    actions: ConversationActions = ConversationActions.None,
+    /** F43: classic sessions (no Meta panel) draw the tool log; the Meta root keeps one item per turn. */
+    showToolLog: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val chips = if (onAgentChip != null) state.agentChips else emptyList()
-    val (chipsByTurn, orphanChips) = splitChips(state.turns, chips)
+    val entries = feedEntries(state, chips, showToolLog)
+    val copiedMessage = stringResource(R.string.tool_copied)
+    // One clock for every Working row; it does not run while nothing is Working.
+    val anyWorking = remember(state.turns, showToolLog) { showToolLog && state.turns.any { t -> t.toolCalls.any { it.status == "Working" } } }
+    val ticker = rememberToolTicker(anyWorking)
+    val now = remember(ticker) { { ticker.value } }
     val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
     val newestCompleted = state.turns.lastOrNull { it.completedUtc != null }?.id
     val lastId = state.turns.lastOrNull()?.id
@@ -290,22 +447,32 @@ private fun Feed(
     val reduceMotion = remember(context) {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    // Scrolls so the end of the last item is in view (also for an item taller than the viewport).
+    // Scrolls so the end of the last item is in view (also for an item taller than the viewport). Markdown bubbles parse after they
+    // compose, so items that just scrolled in grow after the scroll: keep pushing to the end until it holds for a few frames.
     suspend fun scrollToEnd(animate: Boolean) {
         val last = listState.layoutInfo.totalItemsCount - 1
         if (last < 0) return
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == last }
         if (!visible) { if (animate && !reduceMotion) listState.animateScrollToItem(last) else listState.scrollToItem(last) }
-        if (listState.canScrollForward) listState.scrollBy(SCROLL_TO_END_PX)
+        var held = 0
+        var frames = 0
+        while (held < SCROLL_SETTLE_FRAMES && frames++ < SCROLL_SETTLE_MAX_FRAMES) {
+            if (listState.canScrollForward) { listState.scrollBy(SCROLL_TO_END_PX); held = 0 } else held++
+            withFrameNanos { }
+        }
     }
+    // Shared with the jump button: tapping it pins the feed to the end again so streaming text keeps following.
+    val tracker = remember { FollowTracker() }
 
     // S6.d/S6.e follow rule: land at the newest turn once, then follow an append or growth of the last item only when the
     // user was near the bottom BEFORE the change (FollowTracker); never on a prepend (older page). ponytail: the near-bottom
     // latch is a heuristic from layout snapshots; ceiling: a fling that ends near the bottom within one frame of a push.
     val nearBottomPx = with(LocalDensity.current) { NEAR_BOTTOM_DP.dp.roundToPx() }
-    val keys = rememberUpdatedState(feedKeys(state, chips))
+    val keys = rememberUpdatedState(feedKeys(state, chips, showToolLog))
+    val toggleStamp = rememberUpdatedState(
+        listOf(state.expandedCalls, state.expandedTurnLogs, state.toolDetails).hashCode(),
+    )
     LaunchedEffect(listState, nearBottomPx) {
-        val tracker = FollowTracker()
         var landed = false
         var prev: FeedSig? = null
         snapshotFlow {
@@ -314,7 +481,7 @@ private fun Feed(
             val last = info.visibleItemsInfo.lastOrNull()
             val end = info.viewportEndOffset - info.afterContentPadding
             val near = isNearBottom(info.totalItemsCount, last?.index, last?.let { it.offset + it.size }, end, nearBottomPx)
-            FeedSig(k.first, k.last, k.count, info.visibleItemsInfo.firstOrNull { it.key == k.last }?.size ?: -1, near, end, k.expectedItems)
+            FeedSig(k.first, k.last, k.count, info.visibleItemsInfo.firstOrNull { it.key == k.last }?.size ?: -1, near, end, k.expectedItems, toggleStamp.value)
         }.collect { sig ->
             try {
                 if (!landed) {
@@ -359,14 +526,30 @@ private fun Feed(
                         }
                     }
                 }
-                for (turn in state.turns) {
-                    item(key = turnKey(turn)) {
-                        Column {
+                items(entries, key = { it.key }, contentType = { it.type }) { e ->
+                    @Composable
+                    fun HeadParts(turn: TurnDto) {
                             if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
-                                UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
+                                val text = turn.instruction.orEmpty()
+                                UserBubble(
+                                    text, Modifier.testTag("S6.d2").then(commentAction(turn.id, false, text, onComment)), null, turn.imageCount,
+                                    commentWrapper(turn.id, false, onComment), turn.images,
+                                )
                             }
+                            turn.comments.filter { it.isNotBlank() }.forEach {
+                                UserBubble(it, Modifier.testTag("S6.d2").then(commentAction(turn.id, false, it, onComment)), null, 0, commentWrapper(turn.id, false, onComment))
+                            }
+                    }
+
+                    @Composable
+                    fun TailParts(turn: TurnDto, legacy: Boolean = false) {
                             turn.assistantText?.takeIf { it.isNotBlank() }?.let {
-                                AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
+                                AgentMessage(
+                                    turn, it, announce = turn.id == newestCompleted && turn.id == lastId,
+                                    modifier = Modifier.testTag("S6.d3").then(commentAction(turn.id, true, it, onComment)),
+                                    textWrapper = commentWrapper(turn.id, true, onComment),
+                                    toolChip = !showToolLog || legacy,
+                                )
                             }
                             turn.question?.let { q ->
                                 Box(Modifier.testTag("S6.d4")) {
@@ -380,20 +563,35 @@ private fun Feed(
                                     )
                                 }
                             }
+                    }
+
+                    when (e) {
+                        is FeedEntry.TurnHead -> Column { HeadParts(e.turn); if (e.withTail) TailParts(e.turn, legacy = true) }
+                        is FeedEntry.TurnTail -> Column { TailParts(e.turn) }
+                        is FeedEntry.Interim -> Column(Modifier.testTag("S6.d9")) { InterimText(e.text) }
+                        is FeedEntry.LogHeader -> Column(Modifier.testTag("S6.d9")) {
+                            ToolLogHeader(e.count, e.omitted, e.expanded, e.toggleable, onToggle = { actions.onToggleTurnLog(e.turn.id) })
+                        }
+                        is FeedEntry.Call -> Column(Modifier.testTag("S6.d9")) {
+                            val id = toolCallKey(e.turn.id, e.call.callId)
+                            val open = id in state.expandedCalls
+                            ToolCallRow(e.call, open, now, onToggle = { actions.onToggleCall(e.turn.id, e.call.callId) })
+                            if (open) ToolCallDetail(e.call, state.toolDetails[id], onCopied = { if (snackbar != null) scope.launch { snackbar.showSnackbar(copiedMessage) } })
+                        }
+                        is FeedEntry.Chip -> AgentStartedChip(e.chip, onOpen = { onAgentChip?.invoke(e.chip.id) })
+                        is FeedEntry.Pending -> {
+                            val p = e.send
+                            if (p.failed) FailedBubble(p.text, onRetry = { onRetrySend(p.clientMessageId) }, imageCount = p.images.size)
+                            else PendingBubble(p.text, p.queued, imageCount = p.images.size)
                         }
                     }
-                    chipsByTurn[turn.id]?.forEach { c -> item(key = chipKey(c)) { AgentStartedChip(c, onOpen = { onAgentChip?.invoke(c.id) }) } }
-                }
-                items(orphanChips, key = { chipKey(it) }) { c -> AgentStartedChip(c, onOpen = { onAgentChip?.invoke(c.id) }) }
-                items(state.pending, key = { pendingKey(it.clientMessageId) }) { p ->
-                    if (p.failed) FailedBubble(p.text, onRetry = { onRetrySend(p.clientMessageId) }, imageCount = p.images.size)
-                    else PendingBubble(p.text, p.queued, imageCount = p.images.size)
                 }
             }
         }
+        if (snackbar != null) SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(8.dp))
         if (!atBottom && (state.turns.isNotEmpty() || state.pending.isNotEmpty())) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { scrollToEnd(animate = true) } },
+                onClick = { tracker.following = true; scope.launch { scrollToEnd(animate = true) } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("S6.e"),
             ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.conv_new_messages))

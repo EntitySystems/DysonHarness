@@ -465,17 +465,17 @@ public sealed partial class DysonWorkspaceToolExecutor
             if (visualizationId.Value is Guid id && FindSessionVisualization(id) is null)
                 return Error(call, "PostConversationMessage: unknown visualizationId.");
 
-            _session.AppendDisplayInfoTurn(
+            // turnId lets the agent resolve a user comment on this post (cache-stable: the result is written once).
+            var posted = _session.AppendDisplayInfoTurn(
                 messageResult.Value,
                 actions.Value.Count == 0 ? null : actions.Value,
                 visualizationId.Value);
+            return Ok(call, "{\"ok\":true,\"turnId\":\"" + posted.Id.ToString("D") + "\"}");
         }
         catch (JsonException)
         {
             return Error(call, "PostConversationMessage: invalid JSON arguments.");
         }
-
-        return Ok(call, """{"ok":true}""");
     }
 
     private async Task<DysonToolCallResult> ListWorkdirsAsync(
@@ -594,12 +594,12 @@ public sealed partial class DysonWorkspaceToolExecutor
                 multiSelect.Value,
                 allowCustom.Value,
                 Answer: null);
-            _session.AppendDisplayInfoTurn(
+            var posted = _session.AppendDisplayInfoTurn(
                 message.Value,
                 actions.Value.Count == 0 ? null : actions.Value,
                 visualizationId: null,
                 userQuestion);
-            return Ok(call, "{\"ok\":true,\"questionId\":\"" + id.ToString("D") + "\"}");
+            return Ok(call, "{\"ok\":true,\"questionId\":\"" + id.ToString("D") + "\",\"turnId\":\"" + posted.Id.ToString("D") + "\"}");
         }
         catch (JsonException)
         {
@@ -943,21 +943,6 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         return null;
-    }
-
-    private DysonToolCallResult CompactConversation(DysonToolCall call)
-    {
-        var turn = DysonFullSummarizeFlow.CreateTurn();
-        _session.EnqueuePendingTurn(turn);
-        return Ok(
-            call,
-            JsonSerializer.Serialize(new
-            {
-                ok = true,
-                queued = true,
-                nextTurnKind = DysonAgentTurnKind.FullSummarize.ToString(),
-            }),
-            endsCurrentTurn: true);
     }
 
     private async Task<DysonToolCallResult> RemoveTodosAsync(

@@ -2,10 +2,12 @@
 @using DysonHarness
 @using Harness.UI.UiHost
 @using Harness.UI.Markdown
+@using Harness.UI.Components.Shared
 @using Microsoft.AspNetCore.Components.Web
 @implements IDisposable
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
+@inject IJSRuntime Js
 
 <DysonTransition TItem="DysonFileViewerState" Item="Host.FileViewer" ExitMs="140" RestoreFocus="true" OnEntered="FocusBackdropAsync" Context="ctx">
     @{ var viewer = ctx.Item; }
@@ -42,41 +44,21 @@
             </div>
 
             <div class="file-viewer-modal__body">
-                @if (_comments.Count > 0)
-                {
-                    <div class="file-viewer-comments">
-                        <div class="file-viewer-comments__heading">Comments (@_comments.Count)</div>
-                        <ul class="file-viewer-comments__list">
-                            @foreach (var comment in _comments)
-                            {
-                                <li class="file-viewer-comments__row">
-                                    <div class="file-viewer-comments__excerpt mono">@comment.Excerpt</div>
-                                    <div class="file-viewer-comments__text">@comment.Text</div>
-                                    <div class="file-viewer-comments__actions">
-                                        <button type="button"
-                                                class="file-viewer-comments__edit"
-                                                title="Edit comment"
-                                                aria-label="Edit comment"
-                                                @onclick="@(() => { if (!ctx.IsExiting) OpenEdit(comment); })">✎</button>
-                                        <button type="button"
-                                                class="file-viewer-comments__delete"
-                                                title="Delete comment"
-                                                aria-label="Delete comment"
-                                                @onclick="@(() => { if (!ctx.IsExiting) DeleteComment(comment); })">×</button>
-                                    </div>
-                                </li>
-                            }
-                        </ul>
-                        <button type="button"
-                                class="btn btn-primary file-viewer-comments__submit"
-                                disabled="@(_submitting || _comments.Count == 0)"
-                                @onclick="() => ctx.IsExiting ? Task.CompletedTask : SubmitCommentsAsync()">
-                            Submit comments
-                        </button>
-                    </div>
-                }
+                @* Shared dock, bottom-left of the content area. Hidden (inert) at zero comments. *@
+                <div class="file-viewer-dock">
+                    <PendingCommentsDock Items="PendingViews()"
+                                         Sending="_submitting"
+                                         Error="@_submitError"
+                                         OnEdit="OpenEditById"
+                                         OnRemove="DeleteCommentById"
+                                         OnDiscardAll="DiscardAll"
+                                         OnSend="@(() => ctx.IsExiting ? Task.CompletedTask : SubmitCommentsAsync())" />
+                </div>
 
-                <div class="file-viewer-modal__content @(viewer.IsPdf || viewer.IsTextPreview ? "file-viewer-modal__content--pdf" : viewer.IsImage || viewer.IsVideo ? "file-viewer-modal__content--image" : null)">
+                <div @ref="_contentEl"
+                     @onmouseup="ReadSelectionAsync"
+                     @onkeyup="OnContentKeyUpAsync"
+                     class="file-viewer-modal__content @(viewer.IsPdf || viewer.IsTextPreview ? "file-viewer-modal__content--pdf" : viewer.IsImage || viewer.IsVideo ? "file-viewer-modal__content--image" : null) @(_comments.Count > 0 ? "has-dock" : null)">
                     @if (!string.IsNullOrEmpty(viewer.Error))
                     {
                         <div class="error-banner">@viewer.Error</div>
@@ -175,13 +157,14 @@
                                 var deletionTo = blockOrdinal == markdownBlocks.Count - 1 ? markdownLastLine : block.EndLine;
                                 var gutterClass = MarkdownGutterCssClass(markdownGutters, block.StartLine, block.EndLine, deletionFrom, deletionTo);
                                 <div class="file-viewer-block @(selected ? "is-selected" : null) @(drafting ? "is-drafting" : null) @gutterClass"
+                                     data-comment-key="file" data-start-line="@block.StartLine" data-end-line="@block.EndLine"
                                      @onclick="@(() => SelectBlock(block.Index))"
                                      @onclick:stopPropagation="true">
                                     @block.Html
                                     <button type="button"
                                             class="file-viewer-comment"
                                             title="Comment on this block"
-                                            @onclick="@(() => OpenDraft(block.Index, block.Source))"
+                                            @onclick="@(() => OpenDraft(block.Index, block.Source, block.StartLine, block.EndLine))"
                                             @onclick:stopPropagation="true">
                                         Comment
                                     </button>
@@ -201,13 +184,14 @@
                             highlightedLines = null;
 
                         var codeGutters = BuildGitDiffGutters(viewer.GitDiffAnnotations, codeLines.Length);
-                        <pre class="file-viewer-modal__code mono">@foreach (var (index, sourceLine, line) in codeLines)
+                        <pre class="file-viewer-modal__code mono" data-comment-key="file">@foreach (var (index, sourceLine, line) in codeLines)
 {
     var selected = _selectedBlock == index;
     var drafting = _draft is { } d && d.BlockIndex == index;
     var gutterClass = LineGutterCssClass(codeGutters, sourceLine);
     var highlightedLine = highlightedLines?[index];
     <code class="file-viewer-line @(selected ? "is-selected" : null) @(drafting ? "is-drafting" : null) @gutterClass"
+          data-line="@sourceLine"
           @onclick="@(() => SelectBlock(index))"
           @onclick:stopPropagation="true"><span class="file-viewer-line__content">@if (highlightedLine is not null)
 {
@@ -220,7 +204,7 @@ else
 <button type="button"
         class="file-viewer-comment"
         title="Comment on this line"
-        @onclick="@(() => OpenDraft(index, line))"
+        @onclick="@(() => OpenDraft(index, line, sourceLine, sourceLine))"
         @onclick:stopPropagation="true">Comment</button>
 @if (drafting)
 {
@@ -229,7 +213,27 @@ else
 </code>
 }</pre>
                     }
+                    @if (_selection is { } selection)
+                    {
+                        @* Floating Comment for a free text selection. mousedown is swallowed so the selection survives the click. *@
+                        <button type="button"
+                                class="file-viewer-selection-comment"
+                                style="top:@(selection.Top)px;left:@(selection.Left)px"
+                                @onmousedown:preventDefault="true"
+                                @onmousedown:stopPropagation="true"
+                                @onmouseup:stopPropagation="true"
+                                @onclick="CommentSelection"
+                                @onclick:stopPropagation="true">Comment</button>
+                    }
                 </div>
+
+                @if (_draft is { BlockIndex: < 0 } selectionDraft)
+                {
+                    @* Selection comments have no block to hang the popup on, so it floats bottom-left of the body (above the dock). *@
+                    <div class="file-viewer-selection-popup">
+                        @RenderCommentPopup(selectionDraft)
+                    </div>
+                }
             </div>
 
             @if (viewer.Actions.Count > 0)
@@ -258,6 +262,9 @@ else
 @code {
     private int? _selectedBlock;
     private ElementReference _backdropEl;
+    private ElementReference _contentEl;
+    private TextCommentSelection? _selection;
+    private string? _submitError;
     private readonly List<FileComment> _comments = [];
     private CommentDraft? _draft;
     private ElementReference _draftTextarea;
@@ -276,8 +283,11 @@ else
     private sealed class FileComment
     {
         public Guid Id { get; init; }
+        /// <summary>Block or line index; -1 for a free text selection.</summary>
         public int BlockIndex { get; init; }
         public string Excerpt { get; init; } = "";
+        public int? StartLine { get; init; }
+        public int? EndLine { get; init; }
         public string Text { get; set; } = "";
     }
 
@@ -286,6 +296,8 @@ else
         public Guid? EditingId { get; init; }
         public int BlockIndex { get; init; }
         public string Excerpt { get; init; } = "";
+        public int? StartLine { get; init; }
+        public int? EndLine { get; init; }
         public string Text { get; set; } = "";
     }
 
@@ -358,6 +370,8 @@ else
     {
         _selectedBlock = null;
         _comments.Clear();
+        _selection = null;
+        _submitError = null;
         _draft = null;
         _focusDraft = false;
         _submitting = false;
@@ -461,13 +475,16 @@ else
         _selectedBlock = index;
     }
 
-    private void OpenDraft(int blockIndex, string blockOrLine)
+    private void OpenDraft(int blockIndex, string blockOrLine, int? startLine, int? endLine)
     {
-        _selectedBlock = blockIndex;
+        _selectedBlock = blockIndex < 0 ? null : blockIndex;
+        _selection = null;
         _draft = new CommentDraft
         {
             BlockIndex = blockIndex,
             Excerpt = DysonFileViewerComments.FormatExcerpt(blockOrLine),
+            StartLine = startLine,
+            EndLine = endLine,
             Text = "",
         };
         _focusDraft = true;
@@ -475,15 +492,69 @@ else
 
     private void OpenEdit(FileComment comment)
     {
-        _selectedBlock = comment.BlockIndex;
+        _selectedBlock = comment.BlockIndex < 0 ? null : comment.BlockIndex;
         _draft = new CommentDraft
         {
             EditingId = comment.Id,
             BlockIndex = comment.BlockIndex,
             Excerpt = comment.Excerpt,
+            StartLine = comment.StartLine,
+            EndLine = comment.EndLine,
             Text = comment.Text,
         };
         _focusDraft = true;
+    }
+
+    private IReadOnlyList<PendingCommentView> PendingViews() =>
+        _comments.Select(c => new PendingCommentView(c.Id, LineLabel(c), null, c.Excerpt, c.Text)).ToArray();
+
+    private static string LineLabel(FileComment c) => c.StartLine is { } a
+        ? (c.EndLine is { } b && b != a ? $"Lines {a}-{b}" : $"Line {a}")
+        : "Block";
+
+    private void OpenEditById(Guid id)
+    {
+        if (_submitting)
+            return;
+
+        var comment = _comments.FirstOrDefault(c => c.Id == id);
+        if (comment is not null)
+            OpenEdit(comment);
+    }
+
+    private void DeleteCommentById(Guid id)
+    {
+        if (_submitting)
+            return;
+
+        var comment = _comments.FirstOrDefault(c => c.Id == id);
+        if (comment is not null)
+            DeleteComment(comment);
+    }
+
+    private void DiscardAll()
+    {
+        if (_submitting)
+            return;
+
+        _comments.Clear();
+        _submitError = null;
+        CancelDraft();
+    }
+
+    // Selection reads are async JS interop with a 2 s cap (DysonCircuitJs): a slow or lost call just shows no button.
+    private async Task ReadSelectionAsync()
+    {
+        _selection = await TextCommentJs.ReadAsync(Js, _contentEl);
+    }
+
+    private Task OnContentKeyUpAsync(KeyboardEventArgs e) =>
+        e.ShiftKey || e.Key.StartsWith("Arrow", StringComparison.Ordinal) ? ReadSelectionAsync() : Task.CompletedTask;
+
+    private void CommentSelection()
+    {
+        if (_selection is { } s)
+            OpenDraft(-1, s.Text, s.StartLine, s.EndLine);
     }
 
     private void DeleteComment(FileComment comment)
@@ -518,6 +589,8 @@ else
                 Id = Guid.NewGuid(),
                 BlockIndex = _draft.BlockIndex,
                 Excerpt = _draft.Excerpt,
+                StartLine = _draft.StartLine,
+                EndLine = _draft.EndLine,
                 Text = text,
             });
         }
@@ -531,11 +604,12 @@ else
             return;
 
         _submitting = true;
+        _submitError = null;
         try
         {
             var prompt = DysonFileViewerComments.FormatPrompt(
                 viewer.RelativePath,
-                _comments.Select(c => (c.Excerpt, c.Text)));
+                _comments.Select(c => (c.Excerpt, c.Text, c.StartLine, c.EndLine)));
 
             // Inject when a turn is in flight; otherwise PromptAsync (enqueues when busy).
             // Close once issued — do not keep the modal open through generation.
@@ -544,7 +618,10 @@ else
             {
                 var result = await issued;
                 if (result.IsError)
+                {
+                    _submitError = result.Error;
                     return;
+                }
             }
 
             Close();

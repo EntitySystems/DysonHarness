@@ -98,10 +98,24 @@ Client to server (invocations; results are DTOs or a `HubException` message):
   - An unknown cursor id is a `HubException` `unknown_turn`; the client then reloads with no cursor.
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
 - New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
+- New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
   - `ponytail:` echo is in-memory in the desktop process (bounded map, last 1,000). After a desktop restart, `GetConversation` returns that turn without `clientMessageId`. Clients also match by `turnId` from the `SendPrompt` result.
+  - **Session comment messages (F40).** The mobile Meta chat sends comments on chat bubbles as a plain `SendPrompt` to the Meta root (same rules as F39: no new method, DTO or endpoint, `api` stays 1, one message per batch, LF line endings, a busy root queues it, 20,000-char limit for the whole message). The canonical formatter is `DysonMetaSessionComments.FormatPrompt`; the desktop Meta chat uses it too:
+    - A heading line ``# Session comments on `metasession:{sessionId}` `` (`sessionId` is the Meta root id, lowercase `D` GUID), a blank line, then the fixed note `DysonMetaSessionComments.Note`.
+    - For each comment, in the order added (not regrouped by turn): a blank line, ``**Turn:** `{turnId}` · {from}``, a blank line, `**On:** {excerpt}`, a blank line, the comment text; each item after the first is preceded by a blank line and a `---` line. The message ends with a newline.
+    - `turnId` is the `TurnDto.id` of the bubble. `from` is `user` for an `instruction` or `comments[]` bubble and `Meta Agent` for an `assistantText` bubble. `excerpt` and the comment text follow the F39 rules.
+    - The agent resolves a user turn through the `[turnId=…]` header in its history, and its own post through the `turnId` returned by the `PostConversationMessage` / `PostUserQuestion` / `RenderA2ui` call that posted it.
+    - Fixture: [`mobile/contract-fixtures/v1/session-comment-message.json`](../../mobile/contract-fixtures/v1/session-comment-message.json). The Harness test `FormatPrompt_matches_mobile_session_comment_fixture` checks it against the C# formatter; both apps check it against their port.
+  - **Plan comment messages (F39).** The mobile plan sheet sends comments on a Meta plan as a plain `SendPrompt` to the Meta root. There is no new method, DTO or endpoint, and `api` stays 1. One message per batch, in the order the comments were added, built exactly like the desktop `DysonFileViewerComments.FormatPrompt` (with LF line endings; the desktop uses the OS newline):
+    - A heading line ``# Plan comments on `metaplan:{planId}/{slug}.md` ``. `slug` is the plan title lowercased, keeping ASCII letters and digits, with each run of space, `-`, `_` or `.` as one `-` (none leading or trailing), other characters dropped, and `plan` when empty.
+    - A blank line, then `Plan {planId} can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.`
+    - For each comment: a blank line, `**On:** {excerpt}`, a blank line, the comment text, each comment after the first preceded by a blank line and a `---` line. The message ends with a newline.
+    - `excerpt` is the selected text trimmed, `\r\n` and `\n` folded to a space, cut to 120 UTF-16 chars. The comment text is trimmed (inner newlines kept).
+    - A busy Meta root queues the message like any prompt; the batch is handled after the current turn. The 20,000-char limit applies to the whole message.
+    - Fixture: [`mobile/contract-fixtures/v1/plan-comment-message.json`](../../mobile/contract-fixtures/v1/plan-comment-message.json). The Harness test `FormatPrompt_matches_mobile_plan_comment_fixture` checks it against the C# formatter; both apps check it against their port.
 - `CancelPrompt(sessionId)`.
 - `AnswerQuestion(sessionId, questionId, selected: string[], customText?)` answers a Meta `PostUserQuestion` card.
 
@@ -117,8 +131,11 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts? }`.
+- `toolCalls?` and `interimTexts?` (C27) are sent for classic sessions only (not a root Meta session) and omitted when empty. See [C27](#c27-tool-call-log-classic-sessions).
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
+- `images?` (additive, `api` stays 1) is `{ fileName, url? }[]`, one per attached image in `imageCount` order, omitted when there are none. `url` is the presigned HTTPS GET URL (file storage, e.g. an S3 or storage.googleapis.com link) and is omitted when the image has none or it has expired; clients load it directly (not through the pinned host client) and fall back to the `imageCount` chip when it is missing or fails. Image bytes are still never sent over the hub.
+- `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
 - v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
@@ -150,7 +167,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - Archived plans are included. They have `archivedUtc`.
   - Order: `updatedUtc` descending, then `id` descending.
   - An unknown work directory returns `[]`.
-- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is no write call: mobile never edits a plan.
+- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) under `SendPrompt`).
 - `PlanDto` is `{ id, title, status, updatedUtc, archivedUtc?, buildAgentId? }`:
   - `id`: a JSON number (a 64-bit integer).
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
@@ -184,7 +201,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
 - Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
 - The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, because SignalR closes the connection on an oversized message instead of returning an error. So the real per-prompt total is that message cap, not 4 × 5 MB.
-- `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show an attachment chip.
+- `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show the images from `TurnDto.images[].url` when present, else an attachment chip.
 
 **C24: model and effort**
 - `GetSessionModel(sessionId)` returns `{ current, models }`:
@@ -201,10 +218,34 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - For a **root Meta session** only (`agentMode` Meta Agent, no parent), `GetConversation` and `TurnUpserted` show the same transcript as the desktop Meta chat. Every other session is unchanged.
 - A turn is **visible** when it makes at least one desktop chat bubble: a `Normal` turn with instruction text, images or a hidden attachment block that is not a pipeline status batch; a non-blank injected user comment; a `DisplayInfo` turn with text. Everything else (`SubagentReportProcessing`, other harness kinds, pipeline text) is hidden. Mobile also hides `DisplayInfo` text starting with `[spoken] ` (the desktop keeps it).
 - Like the desktop, only a `DisplayInfo` turn carries `assistantText` in a root Meta session: a visible `Normal` turn sends its user `instruction` only (no `assistantText`, no streaming preview), and a pipeline batch instruction is omitted.
+- `instruction` is sent only when it is the user's words: a `Normal` turn that is not a pipeline batch. Every other kind's instruction is a harness prompt (`SubagentReportProcessing`, `ParentEvent`, `ReportSummary`, resume and compaction prompts…) and is omitted. Such a turn is visible only through its injected user comments.
+- `TurnDto.comments?` (additive, root Meta session only, omitted when empty): the non-blank user comments injected while that turn ran (`[User comment during turn]` and voice messages; never `[Pipeline status event]`), oldest first, plain text without the marker. Each is one user bubble, drawn after the turn's `instruction` bubble. Clients ignore an unknown field, so `api` stays 1.
 - `[voice input] ` `DisplayInfo` turns keep `kind` `DisplayInfo`, but `instruction` is the text without the prefix and `assistantText` is omitted, so a client draws a user bubble.
 - Paging counts visible turns: `limit` is a number of visible turns and `hasMore` is true when more visible turns exist in that direction.
 - **Cursors** (`beforeTurnId`, `sinceTurnId`) resolve against the full turn list, so an id the client never received (a hidden turn) is still a valid cursor. Only an id absent from the session is `unknown_turn`.
 - The live feed never pushes a hidden turn for a root Meta session.
+
+<a id="c27-tool-call-log-classic-sessions"></a>
+**C27: tool-call log (classic sessions)**
+- For every session that is **not** a root Meta session (drones, planners, explores, Work roots, S10 agent logs), `TurnDto` carries the turn's tool calls and the assistant text written between tool rounds. Root Meta turns are unchanged (C26 hides tool calls). Additive: `api` stays 1, nulls are omitted.
+- `toolCalls?` is `[ToolCallDto]` in the engine's order (round, then call order), omitted when the turn has none. Before the engine tracks a round, its calls appear as `Queued`.
+  - `ToolCallDto` is `{ callId, name, stage, round, status, summary?, resultPreview?, isError?, startedUtc?, completedUtc?, redacted? }`.
+  - `callId`: the provider call id, unique within the turn. `name`: the catalog tool name (`ReadFile`, `ShellExecute`, ...). `stage`: the harness stage.
+  - `round`: the 0-based model round in the turn.
+  - `status`: `Queued`, `Working`, `Completed` or `Failed`. Clients render an unknown value as raw text.
+  - `summary?`: one line, at most 120 chars (`…` when cut), the desktop collapsed summary of the row.
+  - `resultPreview?`: terminal calls only; the first line of the result, at most 160 chars.
+  - `isError?`: true only when the result is an error. `redacted?`: true only when args and result are withheld (below).
+  - `startedUtc?`: when the call went `Working`. `completedUtc?`: when it ended. Clients compute the duration (`completedUtc - startedUtc`, or now minus `startedUtc` while `Working`).
+  - At most the **300** newest calls per turn are sent. A client shows `toolCallCount - toolCalls.length` older calls as "{1} earlier tool calls not shown".
+- `interimTexts?` is `[{ round, text }]`: the assistant's words before or between tool rounds, each capped at 4,000 chars (`…` when cut). A client draws, per round, the interim text, then that round's calls, and the final `assistantText` last. The engine commits an interim text after its round's tools finish, so live it appears above its calls once the round ends.
+- `GetToolCall(sessionId, turnId, callId)` returns `ToolCallDetailDto`: the `ToolCallDto` fields plus `argumentsJson` (raw, at most 65,536 UTF-16 chars, `argumentsTruncated?`), `result?` (at most 65,536 chars, `resultTruncated?`) and `argumentsError?`. Binary attachments, HTML visualizations and generated images are never sent. Works for any session (a root Meta session too). Errors (`HubException`): `unknown_session`, `unknown_turn`, `unknown_tool_call`. An old server answers "method does not exist"; clients show "details unavailable" and keep the previews.
+- **Redaction** (server side, before any field is built):
+  - Secure-data tools (`RequestSecureData`, `ListSecureDataKeys`, `WriteSecureDataToFile`, `DeleteSecureData`) are `redacted`: no previews, `summary` is the tool name only, and `GetToolCall` returns `argumentsJson` `{}` and `result` `[content not logged]`.
+  - A call whose `path` argument is a secret-looking file (the file-change rule `DysonFileChangeDiff.ShouldRedact`: `.env*`, `*.pem`, `*.key`, `secrets.*`, ...) is redacted the same way.
+  - Not masked (as on the desktop): a secret the model pasted into free-form arguments such as `ShellExecute.command`. A paired device is already trusted with the transcript.
+- **Live and reconnect: no new event.** Every tool status change (Queued, Working, terminal) already pushes `TurnUpserted` (250 ms throttle, leading and trailing), so a call's start and result arrive within 250 ms. Catch-up is unchanged: `toolCalls` and `interimTexts` are on every `TurnDto`, so `GetConversation` pages carry the log. Clients refetch an expanded call's detail when its `status` changes.
+- Fixtures: `hub-conversation-tool-calls.json`, `hub-tool-call.json`, `hub-event-turn-upserted-tool-calls.json`.
 
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
@@ -223,7 +264,6 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 **Follow-ups (not v1):**
 - Blocking `AskQuestion` / `PromptUserDialog` answers.
 - `RequestSecureData`.
-- Tool-call detail.
 - Todo lists and scratch.
 - File attachments (images shipped in C23).
 - Mode switching (model and effort switching shipped in C24).
