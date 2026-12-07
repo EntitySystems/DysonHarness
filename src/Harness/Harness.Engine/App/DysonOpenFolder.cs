@@ -34,7 +34,7 @@ public static class DysonOpenFolder
             return Result<string, string>.AsError("Work directory is required.");
 
         var relative = relativePath?.Trim() ?? "";
-        if (Path.IsPathRooted(relative) || relative.Split('/', '\\').Contains(".."))
+        if (DysonBuiltInConversationActions.EscapesWorkDirectory(relative))
             return Result<string, string>.AsError($"Path escapes work directory: {relative}");
 
         try

@@ -74,6 +74,21 @@ public sealed class DysonOpenFolderTests : IDisposable
         Assert.True(noRoot!.IsError);
     }
 
+    [Theory]
+    [InlineData("C:\\Windows")]
+    [InlineData("C:/Windows")]
+    [InlineData("C:Windows")]
+    [InlineData("\\Windows")]
+    [InlineData("\\\\server\\share")]
+    [InlineData("//server/share")]
+    public void ResolveReal_rejects_windows_rooted_forms_on_every_os(string path)
+    {
+        var resolved = DysonOpenFolder.ResolveReal(path, _root);
+
+        Assert.True(resolved.IsError);
+        Assert.Contains("escapes", resolved.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Open_launches_the_real_absolute_folder()
     {

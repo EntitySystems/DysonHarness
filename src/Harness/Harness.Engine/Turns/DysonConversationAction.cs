@@ -122,7 +122,7 @@ public static class DysonBuiltInConversationActions
                 var folder = kind == DysonBuiltInConversationKind.OpenFolder;
                 if (payload.Length == 0)
                     return folder ? "Folder path is required." : "File path is required.";
-                if (Path.IsPathRooted(payload) || HasDotDotSegment(payload))
+                if (EscapesWorkDirectory(payload))
                     return $"Path escapes work directory: {payload}";
                 // A file key naming the work root itself (".") has no file.
                 return !folder && payload.Split(['/', '\\']).All(s => s.Length == 0 || s == ".") ? "File path is required." : null;
@@ -214,15 +214,19 @@ public static class DysonBuiltInConversationActions
         return true;
     }
 
-    private static bool HasDotDotSegment(string payload)
+    /// <summary>
+    /// The one OS-independent "leaves the work directory" check for work-relative paths (lexical, no file system):
+    /// a <c>..</c> segment, a Unix-rooted path, a backslash-rooted or UNC path (<c>\foo</c>, <c>\\server\share</c>, <c>//server</c>),
+    /// or a drive prefix (<c>C:\x</c>, drive-relative <c>C:x</c>). <see cref="Path.IsPathRooted(string)"/> alone is not enough:
+    /// on Linux and macOS it is false for the Windows forms, which would then be treated as an ordinary relative name.
+    /// </summary>
+    public static bool EscapesWorkDirectory(string path)
     {
-        foreach (var segment in payload.Split(['/', '\\']))
-        {
-            if (segment == "..")
-                return true;
-        }
+        // ponytail: a Unix work-root file literally named "a:b" (single ASCII letter + colon) is refused too; the ceiling is that one odd name.
+        if (path.Length > 0 && (path[0] is '/' or '\\' || (path.Length > 1 && path[1] == ':' && char.IsAsciiLetter(path[0]))))
+            return true;
 
-        return false;
+        return Path.IsPathRooted(path) || path.Split(['/', '\\']).Contains("..");
     }
 }
 
