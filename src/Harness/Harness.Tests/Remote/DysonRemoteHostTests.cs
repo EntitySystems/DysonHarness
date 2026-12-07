@@ -401,6 +401,26 @@ public class DysonRemoteHostTests
     }
 
     [Fact]
+    public async Task GetToolCall_hub_method_answers_and_errors_for_an_unknown_call()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true);
+        var (token, _) = await host.PairAsync();
+        await using var hub = await HubClient.ConnectAsync(host, token);
+        var sent = await hub.InvokeAsync("SendPrompt", host.SessionId, "with tool call", null);
+        var turnId = sent.GetProperty("result").GetProperty("turnId").GetGuid();
+        var turn = await hub.WaitForTurnAsync(host.SessionId, turnId);
+        Assert.Equal("hub1", turn.GetProperty("toolCalls")[0].GetProperty("callId").GetString());
+
+        var detail = (await hub.InvokeAsync("GetToolCall", host.SessionId, turnId, "hub1")).GetProperty("result");
+        Assert.Equal("file body", detail.GetProperty("result").GetString());
+        Assert.Equal("Completed", detail.GetProperty("status").GetString());
+        var missing = await hub.InvokeAsync("GetToolCall", host.SessionId, turnId, "nope");
+        Assert.Contains(DysonRemoteSessionFacade.UnknownToolCallError, missing.GetProperty("error").GetString());
+        var badTurn = await hub.InvokeAsync("GetToolCall", host.SessionId, Guid.NewGuid(), "nope");
+        Assert.Contains(DysonRemoteSessionFacade.UnknownTurnError, badTurn.GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task Meta_root_subscribe_pushes_PlansChanged_and_panel_methods_answer()
     {
         await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
@@ -714,6 +734,15 @@ public class DysonRemoteHostTests
         {
             turn.AssistantText = "ok";
             turn.CompletedUtc = DateTime.UtcNow;
+            if (turn.Instruction == "with tool call")
+            {
+                var call = new DysonToolCall { CallId = "hub1", ToolName = "ReadFile", Stage = 1, ArgumentsJson = """{"path":"a.txt"}""" };
+                turn.ToolCalls.Add(call);
+                turn.PrepareAdditionalTrackedCalls();
+                turn.TrackedToolCalls[0].SetWorking();
+                turn.TrackedToolCalls[0].SetCompleted(new DysonToolCallResult { CallId = "hub1", ToolName = "ReadFile", Stage = 1, Content = "file body" });
+            }
+
             AddTurn(turn);
             return Task.FromResult(VoidResult<string>.Success);
         }

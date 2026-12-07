@@ -86,7 +86,7 @@ fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modif
     AgentMessage(turn, text, announce, modifier, PlainText)
 
 @Composable
-internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier, textWrapper: TextWrapper) {
+internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier, textWrapper: TextWrapper, toolChip: Boolean = true) {
     Column(
         modifier
             .fillMaxWidth()
@@ -95,9 +95,11 @@ internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifi
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         textWrapper { if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge) }
-        if (turn.toolCallCount > 0 || turn.completedUtc == null) {
+        // toolChip false (classic sessions): the S6.d9h header of the tool log carries the count.
+        val chip = toolChip && turn.toolCallCount > 0
+        if (chip || turn.completedUtc == null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (turn.toolCallCount > 0) {
+                if (chip) {
                     AssistChip(onClick = {}, enabled = false, label = { Text(stringResource(R.string.conv_tool_calls, turn.toolCallCount)) })
                 }
                 if (turn.completedUtc == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)

@@ -50,6 +50,9 @@ public sealed class DysonRemoteHub(
         int limit = DysonRemoteSessionFacade.DefaultConversationLimit) =>
         Unwrap(await facade.GetConversationAsync(sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted));
 
+    public async Task<ToolCallDetailDto> GetToolCall(Guid sessionId, Guid turnId, string callId) =>
+        Unwrap(await facade.GetToolCallAsync(sessionId, turnId, callId, Context.ConnectionAborted));
+
     public async Task<MetaAgentsDto> ListMetaAgents(Guid sessionId) =>
         Unwrap(await facade.ListMetaAgentsAsync(sessionId, Context.ConnectionAborted));
 

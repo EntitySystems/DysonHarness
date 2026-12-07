@@ -18,6 +18,7 @@ import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import com.entitysystems.dyson.remote.protocol.checkContract
@@ -83,6 +84,12 @@ class ProtocolFixturesTest {
             a[3].jsonArray.map { DysonJson.decodeFromString<ImageUploadDto>(it.toString()) }
         },
         "hub-conversation-meta.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-event-turn-upserted-tool-calls.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+        },
+        "hub-conversation-tool-calls.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-tool-call.json" to { s -> DysonJson.decodeFromString<ToolCallDetailDto>(s) },
         "hub-event-meta-agents-changed.json" to { s ->
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<MetaAgentsDto>(a[1].toString())
@@ -186,6 +193,47 @@ class ProtocolFixturesTest {
         assertNull(DysonJson.decodeFromString<WorkDirectoryDto>("""{"id":"a","name":"n","path":"p"}""").lastOpenedUtc)
         val q = DysonJson.decodeFromString<TurnDto>("""{"id":"a","kind":"Normal","startedUtc":"2026-11-29T09:00:00Z","question":{"id":"q","question":"?"}}""").question!!
         assertTrue(q.choices.isEmpty()); assertFalse(q.multiSelect); assertNull(q.answer)
+    }
+
+    @Test
+    fun toolCallFixturesKeepStatusesFlagsAndIgnoreFutureFields() {
+        val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-tool-calls.json")).turns
+        val old = turns[0]
+        assertTrue(old.toolCallCount > old.toolCalls.size) // older calls were cut by the server's window
+        val live = turns[1]
+        assertEquals(7, live.toolCalls.size)
+        assertEquals(listOf("Completed", "Failed", "Completed", "Completed", "Working", "Queued", "Paused"), live.toolCalls.map { it.status })
+        assertEquals(listOf(0, 0, 0, 1, 1, 1, 1), live.toolCalls.map { it.round })
+        assertEquals("Paused", live.toolCalls.last().status) // unknown status survives as raw text
+        assertNull(live.toolCalls.last().summary)
+        assertTrue(live.toolCalls[1].isError)
+        assertFalse(live.toolCalls[0].isError)
+        assertTrue(live.toolCalls[2].redacted)
+        assertFalse(live.toolCalls[0].redacted)
+        assertNull(live.toolCalls[2].resultPreview)
+        assertNull(live.toolCalls[4].completedUtc)
+        live.toolCalls.mapNotNull { it.startedUtc }.forEach { assertNotNull(it, parseUtc(it)) }
+        assertEquals(listOf(0, 1), live.interimTexts.map { it.round })
+        assertTrue(live.interimTexts[1].text.contains("seconds"))
+        assertTrue(old.interimTexts.isEmpty())
+        // a turn without the C27 fields (old server, Meta root) decodes with empty defaults
+        val plain = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-page.json")).turns
+        assertTrue(plain.all { it.toolCalls.isEmpty() && it.interimTexts.isEmpty() })
+
+        val detail = DysonJson.decodeFromString<ToolCallDetailDto>(Fixtures.text("hub-tool-call.json"))
+        assertEquals("Failed", detail.status)
+        assertTrue(detail.argumentsTruncated)
+        assertTrue(detail.resultTruncated)
+        assertTrue(detail.isError)
+        assertFalse(detail.redacted)
+        assertTrue(detail.argumentsJson.startsWith("{"))
+        assertTrue(detail.result!!.contains("Expected: 200"))
+        assertNull(detail.argumentsError)
+
+        val pushed = DysonJson.decodeFromString<List<kotlinx.serialization.json.JsonElement>>(Fixtures.text("hub-event-turn-upserted-tool-calls.json"))
+        val pushedTurn = DysonJson.decodeFromString<TurnDto>(pushed[1].toString())
+        assertEquals("Working", pushedTurn.toolCalls.single().status)
+        assertNull(pushedTurn.completedUtc)
     }
 
     @Test

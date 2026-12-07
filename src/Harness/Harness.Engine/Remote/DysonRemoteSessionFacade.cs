@@ -19,6 +19,8 @@ public sealed class DysonRemoteSessionFacade
     public const int MetaPanelPushIntervalMs = 500;
     public const int MaxRememberedClientMessageIds = 1000;
     public const string UnknownTurnError = "unknown_turn";
+    public const string UnknownSessionError = "unknown_session";
+    public const string UnknownToolCallError = "unknown_tool_call";
     public const string OpenOnDesktopError = "Open this session on the desktop first.";
     public const string NotMetaSessionError = "not_meta_session";
     public const string UnknownPlanError = "unknown_plan";
@@ -142,6 +144,30 @@ public sealed class DysonRemoteSessionFacade
         var metaRoot = IsMetaRoot(session);
         var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot)).ToList();
         return Result<ConversationDto, string>.AsValue(new ConversationDto(dtos, window.Value.HasMore));
+    }
+
+    /// <summary>
+    /// Full arguments and result of one tool call (C27), any session. Errors <see cref="UnknownSessionError"/>,
+    /// <see cref="UnknownTurnError"/>, <see cref="UnknownToolCallError"/>.
+    /// </summary>
+    public async Task<Result<ToolCallDetailDto, string>> GetToolCallAsync(
+        Guid sessionId,
+        Guid turnId,
+        string callId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<ToolCallDetailDto, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+
+        var turn = loaded.Value.Session.Turns.ToArray().FirstOrDefault(t => t.Id == turnId);
+        if (turn is null)
+            return Result<ToolCallDetailDto, string>.AsError(UnknownTurnError);
+
+        var detail = DysonRemoteToolCalls.Detail(turn, callId);
+        return detail is null
+            ? Result<ToolCallDetailDto, string>.AsError(UnknownToolCallError)
+            : Result<ToolCallDetailDto, string>.AsValue(detail);
     }
 
     /// <summary>
@@ -678,6 +704,7 @@ public sealed class DysonRemoteSessionFacade
     /// <paramref name="metaRoot"/> (C26) the turn is projected like the desktop Meta chat: only a DisplayInfo turn carries
     /// assistant text, only a user's Normal turn carries its instruction (never a harness prompt such as a subagent
     /// report or a pipeline batch), and comments injected during the turn travel as <see cref="TurnDto.Comments"/>.
+    /// Without it (C27) the turn also carries its tool-call log and interim texts.
     /// </summary>
     public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null, bool metaRoot = false)
     {
@@ -694,6 +721,22 @@ public sealed class DysonRemoteSessionFacade
 
         // A voice utterance is the user's side: show it as the instruction so clients draw a user bubble (C26).
         var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
+        IReadOnlyList<ToolCallDto>? toolCalls = null;
+        IReadOnlyList<InterimTextDto>? interimTexts = null;
+        if (!metaRoot)
+        {
+            // ponytail: the projection reads engine lists written on other threads; a failure drops the log (not the turn) so it never
+            // reaches the engine thread or fails GetConversation. Upgrade path: lock the engine lists.
+            try
+            {
+                (toolCalls, interimTexts) = DysonRemoteToolCalls.Project(turn);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Remote tool-call projection failed: {ex.Message}");
+            }
+        }
+
         return new TurnDto(
             turn.Id,
             turn.Kind.ToString(),
@@ -711,7 +754,9 @@ public sealed class DysonRemoteSessionFacade
             metaRoot ? MetaComments(turn) : null,
             turn.UserImages.Count > 0
                 ? turn.UserImages.Select(i => new TurnImageDto(i.FileName, DysonS3FileStorage.HasValidRemoteUrl(i) ? i.RemoteUrl!.Trim() : null)).ToList()
-                : null);
+                : null,
+            toolCalls,
+            interimTexts);
     }
 
     /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>

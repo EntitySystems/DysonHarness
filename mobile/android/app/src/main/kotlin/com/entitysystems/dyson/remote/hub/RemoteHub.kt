@@ -10,6 +10,7 @@ import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.protocol.SessionModelDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,6 +38,10 @@ class RemoteHub(private val manager: HubConnectionManager) {
 
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
         call(ConversationDto.serializer(), "GetConversation", sessionId, beforeTurnId, sinceTurnId, limit)
+
+    /** C27: full args and result of one tool call. An old server answers with a "method does not exist" [HubResult.Failed]. */
+    suspend fun getToolCall(sessionId: String, turnId: String, callId: String) =
+        call(ToolCallDetailDto.serializer(), "GetToolCall", sessionId, turnId, callId)
 
     // Subscribe/Unsubscribe are serialized and refcounted per session by owner: a closing screen's late Unsubscribe must not
     // cancel the subscription a new screen for the same session just made (the server holds one flag per connection).
