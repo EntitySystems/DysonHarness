@@ -5,6 +5,8 @@ Native remote-control apps for the Dyson desktop. They find a desktop on the LAN
 - Android: Kotlin + Jetpack Compose, `mobile/android` (this page).
 - iOS: SwiftUI, `mobile/ios` (parity twin; see [mobile/README.md](../../mobile/README.md)).
 
+Meta chat: the server projects a root Meta transcript like the desktop (C26), so both apps show only user messages, comments injected during a turn (`TurnDto.comments`, one user bubble each) and the agent's posted messages and question cards. Harness prompts (subagent reports, parent events, pipeline batches, resume prompts) never reach the apps.
+
 Contract and shared artifacts:
 
 - Server contract (source of truth): [docs/remote/README.md](../remote/README.md)

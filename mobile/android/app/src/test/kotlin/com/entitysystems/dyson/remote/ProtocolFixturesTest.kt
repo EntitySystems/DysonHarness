@@ -185,6 +185,15 @@ class ProtocolFixturesTest {
     }
 
     @Test
+    fun turnCommentsDecodeAndDefaultToEmpty() {
+        val harness = DysonJson.decodeFromString<TurnDto>("""{"id":"h","kind":"SubagentReportProcessing","startedUtc":"2026-12-07T09:00:00Z","toolCallCount":0,"comments":["steer"]}""")
+        assertEquals(listOf("steer"), harness.comments)
+        assertNull(harness.instruction)
+        val old = DysonJson.decodeFromString<TurnDto>("""{"id":"o","kind":"Normal","startedUtc":"2026-12-07T09:00:00Z"}""")
+        assertTrue(old.comments.isEmpty())
+    }
+
+    @Test
     fun problemTitleIsTheStableKeyWhateverTypeSays() {
         fun title(f: String) = DysonJson.decodeFromString<ProblemDetails>(Fixtures.text(f)).title
         assertEquals("invalid_token", title("problem-invalid-token.json"))

@@ -136,7 +136,7 @@ public static class MetaChatItems
                 continue;
 
             // Automatic CI/CD batches are the model's context, not a user bubble.
-            if (turn.Kind == DysonAgentTurnKind.Normal && !DysonInjectedUserComments.IsPipelineText(turn.Instruction))
+            if (DysonMetaChatWindow.ShowsInstruction(turn))
             {
                 var text = turn.Instruction ?? "";
                 var thumbs = ThumbsFrom(turn);
@@ -161,9 +161,7 @@ public static class MetaChatItems
             var commentIndex = 0;
             foreach (var segment in turn.ReasoningLog)
             {
-                if (segment.Kind != DysonReasoningSegmentKind.UserComment)
-                    continue;
-                if (string.IsNullOrWhiteSpace(segment.Text) || segment.Marker == DysonInjectedUserComments.PipelineMarker)
+                if (!DysonMetaChatWindow.IsChatComment(segment))
                     continue;
 
                 items.Add(new MetaChatItem(

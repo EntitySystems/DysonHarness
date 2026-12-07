@@ -365,6 +365,7 @@ private fun Feed(
                             if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
                                 UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
                             }
+                            turn.comments.filter { it.isNotBlank() }.forEach { UserBubble(it, Modifier.testTag("S6.d2")) }
                             turn.assistantText?.takeIf { it.isNotBlank() }?.let {
                                 AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
                             }

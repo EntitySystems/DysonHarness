@@ -676,7 +676,8 @@ public sealed class DysonRemoteSessionFacade
     /// <summary>
     /// Pure turn mapping. <paramref name="clientMessageId"/> resolves the echoed id for a turn id. With
     /// <paramref name="metaRoot"/> (C26) the turn is projected like the desktop Meta chat: only a DisplayInfo turn carries
-    /// assistant text, and a CI/CD pipeline instruction is never a user bubble.
+    /// assistant text, only a user's Normal turn carries its instruction (never a harness prompt such as a subagent
+    /// report or a pipeline batch), and comments injected during the turn travel as <see cref="TurnDto.Comments"/>.
     /// </summary>
     public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null, bool metaRoot = false)
     {
@@ -697,7 +698,7 @@ public sealed class DysonRemoteSessionFacade
             turn.Id,
             turn.Kind.ToString(),
             voice ? turn.AssistantText![DysonVoiceMode.InputPrefix.Length..]
-                : metaRoot && DysonInjectedUserComments.IsPipelineText(turn.Instruction) ? null
+                : metaRoot && !DysonMetaChatWindow.ShowsInstruction(turn) ? null
                 : turn.Instruction,
             voice || (metaRoot && turn.Kind != DysonAgentTurnKind.DisplayInfo) ? null : turn.AssistantText ?? turn.StreamingPreview,
             turn.AgentTitle,
@@ -706,7 +707,21 @@ public sealed class DysonRemoteSessionFacade
             turn.ToolCalls.Count,
             clientMessageId?.Invoke(turn.Id),
             question,
-            turn.UserImages.Count > 0 ? turn.UserImages.Count : null);
+            turn.UserImages.Count > 0 ? turn.UserImages.Count : null,
+            metaRoot ? MetaComments(turn) : null);
+    }
+
+    /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>
+    private static IReadOnlyList<string>? MetaComments(DysonAgentTurn turn)
+    {
+        List<string>? comments = null;
+        foreach (var segment in turn.ReasoningLog)
+        {
+            if (DysonMetaChatWindow.IsChatComment(segment))
+                (comments ??= []).Add(segment.Text);
+        }
+
+        return comments;
     }
 
     // ---- Internals -------------------------------------------------------------------------

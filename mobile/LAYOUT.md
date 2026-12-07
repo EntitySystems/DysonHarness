@@ -118,7 +118,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S6.d Feed**, oldest at the top, newest at the bottom:
   - **S6.d1** Older-history loader at the top while `hasMore` (`conv_load_older`; it also loads automatically on scroll).
   - Then for each turn, in this order:
-    - **S6.d2** User bubble from `instruction`, trailing-aligned, accent. When the turn has `imageCount` > 0 the bubble also shows a text chip (`conv_image_one` / `conv_images`, tag `S6.d2a`); the images themselves are not sent back. A blank `instruction` with images shows only the chip.
+    - **S6.d2** User bubble from `instruction`, trailing-aligned, accent. When the turn has `imageCount` > 0 the bubble also shows a text chip (`conv_image_one` / `conv_images`, tag `S6.d2a`); the images themselves are not sent back. A blank `instruction` with images shows only the chip. S6.d2 also renders one bubble per non-blank `comments[]` entry (user comments injected during a Meta turn), after the instruction bubble and before the assistant text; same on Android and iOS.
     - **S6.d3** Agent message from `assistantText` as markdown, leading-aligned, with the chip `conv_tool_calls` ("{1} tool calls") and progress while not complete.
     - **S6.d4** The question card (S7), when present.
   - **S6.d5** Optimistic bubble, showing `conv_sending` and then `conv_queued_bubble` when queued.

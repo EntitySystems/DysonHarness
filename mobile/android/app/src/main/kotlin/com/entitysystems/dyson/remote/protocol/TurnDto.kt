@@ -17,6 +17,8 @@ data class TurnDto(
     val question: QuestionDto? = null,
     /** C23: images attached to the user's prompt; absent (0) when none. */
     val imageCount: Int = 0,
+    /** C26: user comments injected during a root Meta turn, oldest first; omitted by the server when empty. */
+    val comments: List<String> = emptyList(),
 )
 
 @Serializable

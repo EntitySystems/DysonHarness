@@ -52,7 +52,8 @@ public sealed record TurnDto(
     int ToolCallCount,
     string? ClientMessageId,
     QuestionDto? Question,
-    int? ImageCount = null);
+    int? ImageCount = null,
+    IReadOnlyList<string>? Comments = null);
 
 public sealed record QuestionDto(
     Guid Id,
