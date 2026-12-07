@@ -408,6 +408,19 @@ public sealed class DysonRemoteWorkFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task GetWorkFile_rejects_a_drive_relative_leaf_on_windows()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // ":" is a legal file name character elsewhere
+        var wf = await StartAsync();
+        Directory.CreateDirectory(Path.Combine(_root, "sub"));
+
+        var r = await wf.GetWorkFileAsync(Device, _wd, "sub/C:x.txt");
+
+        Assert.Equal(DysonRemoteWorkFiles.InvalidPathError, r.Error);
+    }
+
+    [Fact]
     public async Task GetWorkFile_reports_a_missing_file_and_an_unknown_work_directory()
     {
         var wf = await StartAsync();

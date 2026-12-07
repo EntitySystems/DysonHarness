@@ -22,7 +22,7 @@ object MediaSupport {
     const val PROBE_TIMEOUT_MS = 5_000L
 
     private val VIDEO_EXT = setOf("mp4", "m4v", "3gp", "webm", "mkv")
-    private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "amr")
+    private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "amr", "weba")
 
     private val PLAYABLE_MIME = setOf(
         "video/mp4", "video/3gpp", "video/webm", "video/x-matroska",

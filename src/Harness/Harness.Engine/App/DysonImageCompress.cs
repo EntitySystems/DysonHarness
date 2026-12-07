@@ -103,17 +103,23 @@ public static class DysonImageCompress
             if (new FileInfo(path).Length > MaxSourceBytes)
                 return Result<CompressedImage, string>.AsError(TooLargeError);
 
-            var header = new MagickImageInfo(path);
+            // The decoder follows the extension, never content sniffing: an x.png holding SVG/MVG must not reach a script-capable coder.
+            var format = Enum.TryParse<MagickFormat>(Path.GetExtension(path).TrimStart('.'), ignoreCase: true, out var f) ? f : MagickFormat.Unknown;
+            var header = new MagickImageInfo(path, new MagickReadSettings { Format = format });
             if (ExceedsCaps(header.Width, header.Height))
                 return Result<CompressedImage, string>.AsError(TooLargeError);
 
             ct.ThrowIfCancellationRequested();
-            var settings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
+            var settings = new MagickReadSettings { Format = format, FrameIndex = 0, FrameCount = 1 };
             settings.SetDefine(MagickFormat.Jpeg, "size", "2160x2160");
             using var image = new MagickImage(path, settings);
 
             ct.ThrowIfCancellationRequested();
             image.AutoOrient();
+            // Phones decode sRGB only: an embedded profile (Display P3, CMYK) is converted before Strip drops it; CMYK without one too.
+            image.TransformColorSpace(ColorProfiles.SRGB);
+            if (image.ColorSpace == ColorSpace.CMYK)
+                image.ColorSpace = ColorSpace.sRGB;
             image.Strip();
             image.Resize(new MagickGeometry((uint)maxEdge, (uint)maxEdge) { IgnoreAspectRatio = false, Greater = true });
 

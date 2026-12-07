@@ -28,6 +28,7 @@ private class MediaServer : FakeDysonServer() {
 
     override fun dispatchOther(request: RecordedRequest): MockResponse? {
         if (!request.url.encodedPath.startsWith("/api/remote/media/")) return null
+        if (status == 503) return MockResponse.Builder().code(503).addHeader("Retry-After", "1").build()
         if (status != 200) return MockResponse.Builder().code(status).build()
         return MockResponse.Builder().code(200).addHeader("Content-Type", contentType).body(Buffer().write(ByteArray(size) { 7 })).build()
     }
@@ -155,6 +156,14 @@ class WorkImageCacheTest {
         server.status = 500
         assertEquals(WorkImage.Failed, c.load("wd", "a.jpg", "e", "tok"))
         assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun a503IsRetriedOnceAfterRetryAfter() = runBlocking {
+        val c = cache()
+        server.status = 503
+        assertEquals(WorkImage.Failed, c.load("wd", "a.jpg", "e", "tok"))
+        assertEquals(2, server.mediaRequests().size) // one retry, then give up
     }
 
     @Test

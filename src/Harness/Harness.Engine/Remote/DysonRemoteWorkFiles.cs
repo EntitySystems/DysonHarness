@@ -447,6 +447,9 @@ public sealed class DysonRemoteWorkFiles
         var slash = normalizedRelative.LastIndexOf('/');
         var parent = slash < 0 ? "" : normalizedRelative[..slash];
         var name = normalizedRelative[(slash + 1)..];
+        // A drive-relative leaf ("sub/C:x.txt") is rooted for Path.Combine and would leave the work root.
+        if (name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Path.IsPathRooted(name))
+            return Result<FileInfo, string>.AsError(InvalidPathError);
 
         var real = DysonOpenFolder.ResolveReal(parent, workRoot, forLaunch: false);
         if (real.IsError)
@@ -458,6 +461,8 @@ public sealed class DysonRemoteWorkFiles
         try
         {
             var info = new FileInfo(Path.Combine(real.Value, name));
+            if (!DysonOpenFolder.IsUnder(real.Value, info.FullName))
+                return Result<FileInfo, string>.AsError(InvalidPathError);
             if (!info.Exists)
                 return Result<FileInfo, string>.AsError(FileNotFoundError);
 

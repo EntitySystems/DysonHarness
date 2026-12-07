@@ -10,7 +10,9 @@ import com.entitysystems.dyson.remote.net.sha256Hex
 import com.entitysystems.dyson.remote.storage.HostStore
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 
@@ -70,8 +72,18 @@ class WorkImageCache(
         } catch (_: IllegalArgumentException) {
             return WorkImage.Failed
         }
+        // The desktop may queue (10 s) and then render (20 s) a rendition: the default 10 s read timeout would fire first.
+        val client = clients.forHost(ep.id, ep.fingerprint).newBuilder().readTimeout(RENDITION_TIMEOUT_S, TimeUnit.SECONDS).build()
         return try {
-            clients.forHost(ep.id, ep.fingerprint).newCall(request).execute().use { r ->
+            val first = client.newCall(request).execute()
+            // 503 + Retry-After: busy or timed out; one retry after the advertised delay (capped).
+            val response = if (first.code == 503) {
+                val wait = first.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 5) ?: 2
+                first.close()
+                delay(wait * 1000)
+                client.newCall(request).execute()
+            } else first
+            response.use { r ->
                 when {
                     r.code == 404 -> WorkImage.Expired
                     !r.isSuccessful -> WorkImage.Failed
@@ -140,6 +152,7 @@ class WorkImageCache(
         const val DIR_NAME = "work-images"
         const val DEFAULT_CAP_BYTES = 64L * 1024 * 1024
         private const val MAX_BYTES = 8L * 1024 * 1024
+        private const val RENDITION_TIMEOUT_S = 35L
 
         private val mem = object : LruCache<String, Bitmap>(maxOf(1, (Runtime.getRuntime().maxMemory() / 16).toInt())) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
