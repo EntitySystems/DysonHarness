@@ -108,6 +108,19 @@ public sealed class DysonRemoteHub(
     public async Task AnswerQuestion(Guid sessionId, Guid questionId, string[] selected, string? customText) =>
         Unwrap(await facade.AnswerQuestionAsync(sessionId, questionId, selected, customText, Context.ConnectionAborted));
 
+    /// <summary>Share to Dyson: prompt carrying files staged through <c>POST /api/remote/uploads</c> (1 to 8 ids, or text alone).</summary>
+    public async Task<SendPromptResultDto> SendPromptWithUploads(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        Guid[] uploadIds)
+    {
+        if (!Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var deviceId))
+            throw new HubException("A valid device token is required.");
+        return Unwrap(await facade.SendPromptWithUploadsAsync(
+            deviceId, sessionId, text, clientMessageId, uploadIds, Context.ConnectionAborted));
+    }
+
     // OnConnectedAsync already aborted a connection without a usable claim, so this never sees an empty id in practice.
     private Guid CallerDeviceId() =>
         Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var id) ? id : throw new HubException("unauthorized");

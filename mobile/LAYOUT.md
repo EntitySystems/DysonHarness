@@ -242,7 +242,19 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S13.scratch Scratch sheet** (`open_scratch:`, C29): a bottom sheet with the title (`scratch_title` when blank) and the markdown body.
 - States: loading spinner; errors S0.b (`file_not_found` / `invalid_path` text from the server, `feature_unavailable` for an old server).
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S14 Share to Dyson** (F47). A separate entry point: the system share sheet opens it over whatever app shared (Android `ShareActivity`, excluded from recents; iOS: a Share Extension, todo). Contract: C33 in [docs/remote/README.md](../docs/remote/README.md#c33-share-to-dyson-uploads), plus C25 and C11.
+- **S14.a Top bar.** Title "Share to Dyson", leading Close (cancel; deletes the local copies).
+- S0.a directly under the top bar while a host is selected.
+- **S14.b Not paired.** When no host is paired: "Pair Dyson with a PC first" and a button that opens the app on S1. Nothing else is shown.
+- **S14.c Host picker.** Shown only with 2 or more paired hosts; defaults to the last used host. Choosing one connects to it (one connection at a time, as in the app).
+- **S14.d Work directory picker.** From `ListWorkDirectories`, most recently opened first, the first preselected.
+- **S14.e Text.** Multiline field prefilled with the shared text (subject on its own line first when it differs), at most 20,000 chars with a counter.
+- **S14.f Attachments.** One row per shared file: file icon, name, size, remove ✕ (S14.f.remove). A file over 25 MB is marked "Too large", files beyond 8 "Over 8 files", a file the phone could not read "Can't read this file", and an empty file "Empty file"; Send stays disabled until they are removed. Accessibility: each row reads "Attachment {name}, {size}, remove".
+- **S14.g Send** (primary). `OpenMetaSession`, then one upload per file ("Uploading {i} of {n}…" with an overall progress bar, S14.g.progress; inputs disabled), then `SendPromptWithUploads` (or `SendPrompt` for text only). On success the app opens that Meta conversation (S6) and the share screen closes.
+- **S14.h Error.** Inline S0.b with Retry; the text and attachments are kept. Messages: host unreachable; `401` "This phone was unpaired"; `404` or unknown method "Update Dyson on your PC to share files"; `400` "The PC rejected this file"; `413` too large; `429` rate-limited; the server's message otherwise. A retry does not re-upload files that already uploaded (unless the server says `upload_not_found`).
+- Native rendering: Android `Scaffold` + `TopAppBar`, `ExposedDropdownMenuBox` pickers, `OutlinedTextField`, `LazyColumn` rows, `LinearProgressIndicator`; iOS (todo) a Share Extension `UIHostingController` with a SwiftUI `Form` (`Picker`s, `TextField(axis: .vertical)`, `List`, `ProgressView`).
+
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46 · S14 F47. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 

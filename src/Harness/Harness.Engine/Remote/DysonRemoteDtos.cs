@@ -193,3 +193,6 @@ public sealed record PlanDetailDto(
     DateTime? ArchivedUtc,
     Guid? BuildAgentId,
     string Markdown);
+
+/// <summary>Answer of <c>POST /api/remote/uploads</c>: the id to pass to <c>SendPromptWithUploads</c>.</summary>
+public sealed record RemoteUploadDto(Guid UploadId, string FileName, long Size);

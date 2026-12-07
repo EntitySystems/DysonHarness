@@ -29,11 +29,14 @@ public sealed class DysonRemoteSessionFacade
     public const string UnknownEffortError = "unknown_effort";
     public const int MaxPromptImages = 4;
     public const int MaxPromptImageBytes = 5 * 1024 * 1024;
+    public const int MaxPromptUploads = DysonComposerUploads.MaxPendingFiles;
+    public const string NoWorkDirectoryError = "Session has no work directory.";
     private const string SpokenPrefix = "[spoken] ";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DysonSessionRuntimeRegistry _registry;
     private readonly DysonMessageBus? _bus;
+    private readonly DysonRemoteUploadStaging? _uploads;
 
     // ponytail: in-memory echo map, lost on restart; clients also match by turnId from the SendPrompt result.
     private readonly ConcurrentDictionary<Guid, string> _clientMessageIds = new();
@@ -44,16 +47,19 @@ public sealed class DysonRemoteSessionFacade
     private readonly Dictionary<Guid, MetaPanelFeed> _metaFeeds = [];
 
     /// <param name="bus">Optional. Without it the Meta panel lists work and no live pushes are sent.</param>
+    /// <param name="uploads">Optional. Without it <see cref="SendPromptWithUploadsAsync"/> fails with a clear error.</param>
     /// <param name="workFiles">Optional (C29 to C32 reads and media tokens). Defaults to one over <paramref name="scopeFactory"/>.</param>
     public DysonRemoteSessionFacade(
         IServiceScopeFactory scopeFactory,
         DysonSessionRuntimeRegistry registry,
         DysonMessageBus? bus = null,
+        DysonRemoteUploadStaging? uploads = null,
         DysonRemoteWorkFiles? workFiles = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _bus = bus;
+        _uploads = uploads;
         WorkFiles = workFiles ?? new DysonRemoteWorkFiles(scopeFactory);
     }
 
@@ -308,35 +314,258 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return Result<SendPromptResultDto, string>.AsError(loaded.Error);
 
-        var session = loaded.Value.Session;
-        // Mirrors DysonUiHost.EnsureSessionWorktreeIfNeededAsync: the worktree fork needs the desktop host.
-        if (session.Parent is null
-            && string.Equals(session.Mode, DysonAgentModes.Work, StringComparison.OrdinalIgnoreCase)
-            && session.WorktreeEnabled
-            && string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath))
+        var sendable = CheckSendable(loaded.Value.Session);
+        if (sendable.IsError)
+            return Result<SendPromptResultDto, string>.AsError(sendable.Error);
+
+        // S5: with file storage configured phone images get RemoteUrl/ObjectKey like desktop composer images.
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
+
+        return await QueueNewTurnAsync(loaded.Value, text, clientMessageId, images, [], cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Share to Dyson: sends a prompt carrying files that a device staged through <c>POST /api/remote/uploads</c>.
+    /// Images become user images (like a desktop composer image); other files are written under the session work
+    /// root's composer uploads and listed in the turn's hidden instruction (like a desktop composer attachment).
+    /// 1 to <see cref="MaxPromptUploads"/> ids (text may then be blank), or text alone. Unknown, foreign or expired ids
+    /// give <see cref="DysonRemoteUploadStaging.NotFound"/> and nothing is queued. Staged files are deleted after a
+    /// successful send; a failed send releases them so the same ids can be retried (until they expire).
+    /// </summary>
+    public async Task<Result<SendPromptResultDto, string>> SendPromptWithUploadsAsync(
+        Guid deviceId,
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<Guid>? uploadIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = uploadIds ?? [];
+        var valid = ValidatePrompt(text, clientMessageId, allowBlank: true);
+        if (valid.IsError)
+            return Result<SendPromptResultDto, string>.AsError(valid.Error);
+        if (ids.Count > MaxPromptUploads)
+            return Result<SendPromptResultDto, string>.AsError($"At most {MaxPromptUploads} uploads per prompt.");
+        if (ids.Count == 0 && string.IsNullOrWhiteSpace(text))
+            return Result<SendPromptResultDto, string>.AsError("Prompt text or at least one upload is required.");
+        if (ids.Count > 0 && _uploads is null)
+            return Result<SendPromptResultDto, string>.AsError("Uploads are not available on this host.");
+
+        IReadOnlyList<StagedUpload> staged = [];
+        if (ids.Count > 0)
         {
-            return Result<SendPromptResultDto, string>.AsError(OpenOnDesktopError);
+            var claimed = _uploads!.Claim(deviceId, ids);
+            if (claimed.IsError)
+                return Result<SendPromptResultDto, string>.AsError(claimed.Error);
+            staged = claimed.Value;
         }
 
+        var sent = false;
+        try
+        {
+            var result = await SendUploadsCoreAsync(sessionId, text, clientMessageId, staged, cancellationToken)
+                .ConfigureAwait(false);
+            sent = result.IsSuccess;
+            return result;
+        }
+        finally
+        {
+            if (sent)
+            {
+                foreach (var upload in staged)
+                    _uploads!.Delete(upload);
+            }
+            else if (staged.Count > 0)
+            {
+                _uploads!.Release(staged);
+            }
+        }
+    }
+
+    private async Task<Result<SendPromptResultDto, string>> SendUploadsCoreAsync(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<StagedUpload> staged,
+        CancellationToken cancellationToken)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<SendPromptResultDto, string>.AsError(loaded.Error);
+
+        var session = loaded.Value.Session;
+        var sendable = CheckSendable(session);
+        if (sendable.IsError)
+            return Result<SendPromptResultDto, string>.AsError(sendable.Error);
+
+        // Decode every image first so a bad image fails before any file is written.
+        var images = new List<DysonBinaryAttachment>();
+        var files = new List<StagedUpload>();
+        foreach (var upload in staged)
+        {
+            if (!DysonComposerUploads.LooksLikeImage(null, upload.FileName))
+            {
+                files.Add(upload);
+                continue;
+            }
+
+            var bytes = await ReadStagedAsync(upload, cancellationToken).ConfigureAwait(false);
+            if (bytes.IsError)
+                return Result<SendPromptResultDto, string>.AsError(bytes.Error);
+            var created = DysonUserImageFactory.CreateFromBytes(upload.FileName, bytes.Value);
+            if (created.IsError)
+                return Result<SendPromptResultDto, string>.AsError($"{upload.FileName}: {created.Error}");
+            images.Add(created.Value);
+        }
+
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
+
+        var paths = new List<string>(files.Count);
+        if (files.Count > 0)
+        {
+            var root = await ResolveSessionWorkRootAsync(session, cancellationToken).ConfigureAwait(false);
+            if (root.IsError)
+                return Result<SendPromptResultDto, string>.AsError(root.Error);
+            var fs = await DysonWorkspaceFileSystems.CreateLocalAsync(root.Value, cancellationToken).ConfigureAwait(false);
+            if (fs.IsError)
+                return Result<SendPromptResultDto, string>.AsError(fs.Error);
+
+            foreach (var upload in files)
+            {
+                var bytes = await ReadStagedAsync(upload, cancellationToken).ConfigureAwait(false);
+                if (bytes.IsError)
+                    return Result<SendPromptResultDto, string>.AsError(bytes.Error);
+                var written = await DysonComposerUploads.WriteAsync(fs.Value, upload.FileName, bytes.Value, cancellationToken)
+                    .ConfigureAwait(false);
+                if (written.IsError)
+                    return Result<SendPromptResultDto, string>.AsError($"{upload.FileName}: {written.Error}");
+                paths.Add(written.Value);
+            }
+        }
+
+        return await QueueNewTurnAsync(loaded.Value, text, clientMessageId, images, paths, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<Result<SendPromptResultDto, string>> QueueNewTurnAsync(
+        Loaded loaded,
+        string? text,
+        string? clientMessageId,
+        IReadOnlyList<DysonBinaryAttachment> images,
+        IReadOnlyList<string> attachedPaths,
+        CancellationToken cancellationToken)
+    {
         var echo = string.IsNullOrEmpty(clientMessageId) ? null : clientMessageId;
-        var turn = images.Count == 0
-            ? DysonAgentSession.CreateNormalTurn(text!)
-            : new DysonAgentTurn
+        // Blank text is the desktop's empty-instruction turn (attachments carry the prompt).
+        var turn = string.IsNullOrWhiteSpace(text)
+            ? new DysonAgentTurn
             {
                 Kind = DysonAgentTurnKind.Normal,
-                Instruction = text?.Trim() ?? string.Empty,
+                Instruction = string.Empty,
                 StartedUtc = DateTime.UtcNow,
-            };
+            }
+            : DysonAgentSession.CreateNormalTurn(text);
         foreach (var image in images)
             turn.AddUserImage(image);
+        if (attachedPaths.Count > 0)
+            turn.HiddenInstruction = DysonComposerUploads.FormatAttachedPaths(attachedPaths);
         if (echo is not null)
             RememberClientMessageId(turn.Id, echo);
 
-        var queued = await QueueTurnAsync(loaded.Value, turn, cancellationToken).ConfigureAwait(false);
+        var queued = await QueueTurnAsync(loaded, turn, cancellationToken).ConfigureAwait(false);
         if (queued.IsError)
             return Result<SendPromptResultDto, string>.AsError(queued.Error);
 
         return Result<SendPromptResultDto, string>.AsValue(new SendPromptResultDto(turn.Id, queued.Value, echo));
+    }
+
+    /// <summary>Mirrors DysonUiHost.EnsureSessionWorktreeIfNeededAsync: the worktree fork needs the desktop host.</summary>
+    private static VoidResult<string> CheckSendable(DysonAgentSession session) =>
+        session.Parent is null
+        && string.Equals(session.Mode, DysonAgentModes.Work, StringComparison.OrdinalIgnoreCase)
+        && session.WorktreeEnabled
+        && string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath)
+            ? VoidResult<string>.AsError(OpenOnDesktopError)
+            : VoidResult<string>.Success;
+
+    /// <summary>The desktop's active work root: the session worktree when it has one, else its work directory.</summary>
+    private async Task<Result<string, string>> ResolveSessionWorkRootAsync(
+        DysonAgentSession session,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(session.WorktreeAbsolutePath))
+            return Result<string, string>.AsValue(session.WorktreeAbsolutePath);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+        var full = await sessions.GetFullSessionAsync(session.PersistenceId, cancellationToken).ConfigureAwait(false);
+        if (full.IsError)
+            return Result<string, string>.AsError(full.Error);
+        if (full.Value.Session.WorkDirectoryId is not { } workDirectoryId)
+            return Result<string, string>.AsError(NoWorkDirectoryError);
+
+        var workDirectories = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
+        var wd = await workDirectories.GetAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        return wd.IsError || string.IsNullOrWhiteSpace(wd.Value.AbsolutePath)
+            ? Result<string, string>.AsError(NoWorkDirectoryError)
+            : Result<string, string>.AsValue(wd.Value.AbsolutePath);
+    }
+
+    /// <summary>
+    /// Uploads images to the configured S3 storage (desktop composer behaviour). No storage, or no settings source in
+    /// this host: a no-op, the images stay inline base64. A storage setting or upload error is logged and never fails
+    /// the send (the image stays inline), like the desktop session's vision step.
+    /// </summary>
+    private async Task EnsureRemoteUrlsAsync(
+        IReadOnlyList<DysonBinaryAttachment> images,
+        CancellationToken cancellationToken)
+    {
+        if (images.Count == 0)
+            return;
+
+        DysonS3FileStorage? storage;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var settings = scope.ServiceProvider.GetService<IDysonSubjectSettingsRepository>();
+            if (settings is null)
+                return;
+            var resolved = await DysonS3FileStorage.ResolveAsync(settings, cancellationToken).ConfigureAwait(false);
+            if (resolved.IsError)
+            {
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {resolved.Error}");
+                return;
+            }
+
+            storage = resolved.Value;
+        }
+
+        if (storage is null)
+            return;
+
+        foreach (var image in images)
+        {
+            var uploaded = await storage.EnsureRemoteUrlAsync(image, cancellationToken).ConfigureAwait(false);
+            if (uploaded.IsError)
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {uploaded.Error}");
+        }
+    }
+
+    private static async Task<Result<byte[], string>> ReadStagedAsync(StagedUpload upload, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Result<byte[], string>.AsValue(
+                await File.ReadAllBytesAsync(upload.Path, cancellationToken).ConfigureAwait(false));
+        }
+        catch (IOException)
+        {
+            return Result<byte[], string>.AsError(DysonRemoteUploadStaging.NotFound);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Result<byte[], string>.AsError(DysonRemoteUploadStaging.NotFound);
+        }
     }
 
     /// <summary>Cancels the running and waiting prompts of the session (queued turns stay queued).</summary>
