@@ -9,6 +9,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -30,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
 import com.entitysystems.dyson.remote.protocol.QuestionDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
+import com.entitysystems.dyson.remote.protocol.TurnImageDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
 import com.entitysystems.dyson.remote.ui.theme.DysonTheme
 import org.junit.Assert.assertEquals
@@ -270,6 +272,56 @@ class ConversationUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("later", substring = true).assertDoesNotExist() // scrolled up: no jump
         compose.onNodeWithTag("S6.e").assertExists()
+    }
+
+    @Test
+    fun jumpToLatestLandsAtTheTrueEndEvenWhenTheLastItemIsTallerThanTheViewport() {
+        val tall = manyTurns(3).last().copy(assistantText = (1..120).joinToString("\n") { "line $it" })
+        val state = ConversationUiState(loading = false, turns = manyTurns(2) + tall)
+        screen(state)
+        compose.waitForIdle()
+        repeat(6) { listState().performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.e").assertExists()
+        compose.onNodeWithTag("S6.e").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.e").assertDoesNotExist()
+        compose.onNodeWithText("line 120", substring = true).assertIsDisplayed()
+        val range = listState().fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(range.maxValue(), range.value(), 0.5f) // canScrollForward is false
+    }
+
+    @Test
+    fun jumpToLatestKeepsHoldingTheEndWhileTheLastBubbleGrowsAfterTheScroll() {
+        // Like the markdown renderer: the bubble first composes a one-line placeholder, then the real (tall) body lands later.
+        val tall = (1..120).joinToString("\n") { "line $it" }
+        val state = ConversationUiState(loading = false, turns = manyTurns(2) + manyTurns(3).last().copy(assistantText = tall))
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalMarkdownRenderer provides { text, mod ->
+                    val shown by androidx.compose.runtime.produceState(if (text.startsWith("line")) "…" else text, text) {
+                        if (text.startsWith("line")) { kotlinx.coroutines.delay(1500); value = text }
+                    }
+                    Text(shown, mod)
+                },
+            ) {
+                DysonTheme {
+                    ConversationScreen(
+                        title = "Session", state = state, banner = BannerState.Hidden, connected = true,
+                        onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                        onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        repeat(6) { listState().performTouchInput { swipeDown() } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.e").performClick()
+        compose.mainClock.advanceTimeBy(5000)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.e").assertDoesNotExist()
+        compose.onNodeWithText("line 120", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -523,20 +575,103 @@ class ConversationUiTest {
     }
 
     @Test
-    fun theBadgeShowsOnlyWithPendingCommentsAndTogglesTheSheet() {
+    fun theBubbleShowsOnlyWithPendingComments() {
         val turn = TurnDto("turn-1", "Normal", instruction = "ask", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
         commentScreen(turn)
         compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
     }
 
     @Test
-    fun theBadgeShowsTheCountAndOpensThePendingSheet() {
+    fun theBubbleShowsTheCountAboveTheComposerAndTogglesTheList() {
         val turn = TurnDto("turn-1", "Normal", instruction = "ask", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
         commentScreen(turn, drafts = listOf(PlanCommentItem("i1", "q", "c", "turn-1"), PlanCommentItem("i2", "q2", "c2", "turn-1", true)))
         compose.onNodeWithTag("S6.i").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Comments (2)").assertExists()
+        compose.onNodeWithContentDescription("Comments (2), expand").assertExists()
+        val bubble = compose.onNodeWithTag("S6.i").fetchSemanticsNode().boundsInRoot
+        val composer = compose.onNodeWithTag("S6.f").fetchSemanticsNode().boundsInRoot
+        assertTrue("bubble sits above the composer", bubble.bottom <= composer.top + 0.5f)
         compose.onNodeWithTag("S6.i").performClick()
         assertEquals(listOf("ptoggle:Session"), commentCalls)
+    }
+
+    @Test
+    fun theTopBarHasNoCommentsBadgeAnymore() {
+        val turn = TurnDto("turn-1", "Normal", instruction = "ask", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
+        commentScreen(turn, drafts = listOf(PlanCommentItem("i1", "q", "c", "turn-1")))
+        compose.onAllNodesWithTag("S6.a").assertCountEquals(1)
+        compose.onNodeWithTag("S6.a").assertIsDisplayed()
+        val bar = compose.onNodeWithTag("S6.a").fetchSemanticsNode().boundsInRoot
+        val bubble = compose.onNodeWithTag("S6.i").fetchSemanticsNode().boundsInRoot
+        assertTrue(bubble.top >= bar.bottom)
+    }
+
+    // ---- images in the user bubble (S6.d2b, S6.d2c) ----
+
+    private fun bitmap(color: Int) = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888).also { it.eraseColor(color) }
+
+    private fun imageScreen(images: List<TurnImageDto>, load: suspend (String) -> android.graphics.Bitmap?) {
+        val turn = TurnDto("turn-1", "Normal", instruction = "look", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z", imageCount = images.size, images = images)
+        compose.setContent {
+            CompositionLocalProvider(LocalMarkdownRenderer provides { text, mod -> Text(text, mod) }, LocalChatImageLoader provides load) {
+                DysonTheme {
+                    ConversationScreen(
+                        title = "Session", state = ConversationUiState(loading = false, turns = listOf(turn)), banner = BannerState.Hidden, connected = true,
+                        onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                        onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun anImageMessageShowsThumbnailsWithTheFileNameAndOpensAPagingViewer() {
+        imageScreen(listOf(TurnImageDto("kitchen.jpg", "https://x/a"), TurnImageDto("garden.png", "https://x/b"))) { bitmap(android.graphics.Color.RED) }
+        compose.onAllNodesWithTag("S6.d2b.thumb").assertCountEquals(2)
+        compose.onNodeWithContentDescription("kitchen.jpg").assertExists()
+        compose.onAllNodesWithTag("S6.d2a").assertCountEquals(0) // the count chip is replaced by the pictures
+        compose.onAllNodesWithTag("S6.d2c").assertCountEquals(0)
+        compose.onAllNodesWithTag("S6.d2b.thumb")[1].performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.d2c").assertIsDisplayed()
+        compose.onNodeWithText("2 / 2", useUnmergedTree = true).assertExists() // opened on the tapped image
+        compose.onNodeWithTag("S6.d2c.close").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.d2c").assertCountEquals(0)
+    }
+
+    @Test
+    fun theViewerCloseButtonDismissesIt() {
+        val turn = TurnDto("turn-1", "Normal", instruction = "look", startedUtc = "2026-01-01T00:00:00Z", imageCount = 1, images = listOf(TurnImageDto("a.png", "https://x/a")))
+        compose.setContent {
+            CompositionLocalProvider(LocalChatImageLoader provides { bitmap(android.graphics.Color.BLUE) }) {
+                DysonTheme { ChatImages(turn.images) }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.d2b.thumb").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.d2c").assertIsDisplayed()
+        compose.onNodeWithTag("S6.d2c.close").performClick() // Back / outside tap go through the same onDismissRequest (a Dialog window owns Back)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.d2c").assertCountEquals(0)
+    }
+
+    @Test
+    fun aFailedOrExpiredImageKeepsTheImageCaption() {
+        imageScreen(listOf(TurnImageDto("gone.png", "https://x/expired"), TurnImageDto("none.png", null))) { null }
+        compose.onAllNodesWithTag("S6.d2b.failed", useUnmergedTree = true).assertCountEquals(2)
+        compose.onAllNodesWithText("1 image", useUnmergedTree = true).assertCountEquals(2)
+        compose.onAllNodesWithTag("S6.d2b.thumb")[0].performClick() // nothing to expand
+        compose.onAllNodesWithTag("S6.d2c").assertCountEquals(0)
+    }
+
+    @Test
+    fun withoutUrlsTheCountChipStays() {
+        imageScreen(listOf(TurnImageDto("a.png", null), TurnImageDto("b.png", null))) { null }
+        compose.onAllNodesWithTag("S6.d2b").assertCountEquals(0)
+        compose.onNodeWithTag("S6.d2a").assertExists()
     }
 
     @Test

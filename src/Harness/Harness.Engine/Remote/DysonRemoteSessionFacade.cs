@@ -708,7 +708,10 @@ public sealed class DysonRemoteSessionFacade
             clientMessageId?.Invoke(turn.Id),
             question,
             turn.UserImages.Count > 0 ? turn.UserImages.Count : null,
-            metaRoot ? MetaComments(turn) : null);
+            metaRoot ? MetaComments(turn) : null,
+            turn.UserImages.Count > 0
+                ? turn.UserImages.Select(i => new TurnImageDto(i.FileName, DysonS3FileStorage.HasValidRemoteUrl(i) ? i.RemoteUrl!.Trim() : null)).ToList()
+                : null);
     }
 
     /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>

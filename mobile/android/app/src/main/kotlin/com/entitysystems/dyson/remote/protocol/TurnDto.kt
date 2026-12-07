@@ -19,7 +19,12 @@ data class TurnDto(
     val imageCount: Int = 0,
     /** C26: user comments injected during a root Meta turn, oldest first; omitted by the server when empty. */
     val comments: List<String> = emptyList(),
+    /** Additive: one entry per attached image (same order as [imageCount]); [TurnImageDto.url] is a presigned HTTPS URL, absent when none or expired. */
+    val images: List<TurnImageDto> = emptyList(),
 )
+
+@Serializable
+data class TurnImageDto(val fileName: String = "", val url: String? = null)
 
 @Serializable
 data class QuestionDto(

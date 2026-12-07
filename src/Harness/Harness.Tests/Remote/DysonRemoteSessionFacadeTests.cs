@@ -269,6 +269,28 @@ public class DysonRemoteSessionFacadeTests
     }
 
     [Fact]
+    public void ToTurnDto_lists_image_names_and_only_valid_presigned_urls()
+    {
+        var turn = DysonAgentSession.CreateNormalTurn("look");
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(turn).Images);
+
+        turn.AddUserImage(Image("a.png", "https://storage.example/a.png?sig=1", DateTime.UtcNow.AddDays(1)));
+        turn.AddUserImage(Image("b.png", "https://storage.example/b.png?sig=2", DateTime.UtcNow.AddDays(-1))); // expired
+        turn.AddUserImage(Image("c.png", null, null)); // no file storage
+
+        var images = DysonRemoteSessionFacade.ToTurnDto(turn).Images!;
+        Assert.Equal(["a.png", "b.png", "c.png"], images.Select(i => i.FileName));
+        Assert.Equal("https://storage.example/a.png?sig=1", images[0].Url);
+        Assert.Null(images[1].Url);
+        Assert.Null(images[2].Url);
+
+        static DysonBinaryAttachment Image(string name, string? url, DateTime? expires) => new()
+        {
+            FileName = name, Extension = ".png", MimeType = "image/png", Base64Data = "AAAA", RemoteUrl = url, RemoteUrlExpiresUtc = expires,
+        };
+    }
+
+    [Fact]
     public void DecodeImages_validates_count_base64_and_size()
     {
         var png = TinyPngBase64();

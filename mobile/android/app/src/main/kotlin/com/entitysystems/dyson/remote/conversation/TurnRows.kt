@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.protocol.TurnDto
+import com.entitysystems.dyson.remote.protocol.TurnImageDto
 import com.entitysystems.dyson.remote.ui.common.Markdown
 
 /** Kinds whose assistantText is markdown. Anything else (a kind newer than this app) is shown as plain text. */
@@ -57,7 +58,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = n
     UserBubble(text, modifier, caption, imageCount, PlainText)
 
 @Composable
-internal fun UserBubble(text: String, modifier: Modifier, caption: String?, imageCount: Int, textWrapper: TextWrapper) {
+internal fun UserBubble(text: String, modifier: Modifier, caption: String?, imageCount: Int, textWrapper: TextWrapper, images: List<TurnImageDto> = emptyList()) {
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
@@ -67,7 +68,9 @@ internal fun UserBubble(text: String, modifier: Modifier, caption: String?, imag
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (text.isNotBlank()) textWrapper { Text(text, style = MaterialTheme.typography.bodyLarge) }
-                if (imageCount > 0) {
+                // S6.d2b: the pictures when the server sent any URL; otherwise (and for an old server) the count chip below.
+                if (images.any { it.url != null }) ChatImages(images)
+                else if (imageCount > 0) {
                     // Text chip (no icon: Image lives in material-icons-extended, which the app does not ship).
                     Text(imageCountLabel(imageCount), Modifier.testTag("S6.d2a"), style = MaterialTheme.typography.labelMedium)
                 }

@@ -14,9 +14,11 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
@@ -439,7 +441,7 @@ class MetaPanelUiTest {
         compose.onNodeWithTag("S10.f.send").assertIsNotEnabled()
     }
 
-    // ---- Meta chat comments (S6.i badge, S6.j pending sheet) ----
+    // ---- Meta chat comments (S6.i collapsed bubble, S6.j expanded card; the editor and discard dialog live in ChatComments) ----
 
     private val chatItems = listOf(
         PlanCommentItem("i1", "user quote", "user comment", "turn-1", fromAgent = false),
@@ -453,43 +455,134 @@ class MetaPanelUiTest {
         )
     }
 
+    /** The floating bubble over a fixed state; [state] holds the live state when a test wants the actions to change it. */
+    private fun bubble(
+        ui: CommentUi,
+        drafts: List<PlanCommentItem> = chatItems,
+        state: androidx.compose.runtime.MutableState<MetaPanelUiState> = androidx.compose.runtime.mutableStateOf(
+            MetaPanelUiState(commentsEnabled = true, chatComments = ui, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(CommentTarget.Session to drafts)),
+        ),
+        actions: MetaPanelActions = rec.actions,
+        onBack: ((androidx.activity.OnBackPressedDispatcher) -> Unit)? = null,
+    ) = setUi {
+        onBack?.invoke(androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher)
+        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) { ChatCommentsBubble(MetaPanelUi(state.value, actions)) }
+    }
+
     @Test
-    fun theChatSheetShowsRowsWithFromLabelsAndTheSendCount() {
-        chat(CommentUi(showPending = true))
+    fun theBubbleIsAbsentAtZeroCommentsAndNeverShowsZero() {
+        bubble(CommentUi(), drafts = emptyList())
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
+        compose.onAllNodesWithText("0").assertCountEquals(0)
+    }
+
+    @Test
+    fun theCollapsedBubbleShowsTheCountAndSendsTheBatchWithoutExpanding() {
+        bubble(CommentUi())
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.i").assertIsDisplayed()
+        // The visible count is cleared from semantics on purpose: the pill's own description already says "(2)", so TalkBack does not read it twice.
+        compose.onNodeWithContentDescription("Comments (2), expand").assertExists()
+        compose.onAllNodesWithTag("S6.j").assertCountEquals(0)
+        compose.onNodeWithTag("S6.i.send").assertIsEnabled().performClick()
+        assertEquals(listOf("csend"), rec.calls)
+    }
+
+    @Test
+    fun tappingTheBubbleTogglesIt() {
+        bubble(CommentUi())
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.i").performClick()
+        assertEquals(listOf("ptoggle"), rec.calls)
+    }
+
+    @Test
+    fun theCollapsedSendIsDisabledWhileSending() {
+        bubble(CommentUi(sending = true))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.i.send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun backCollapsesTheExpandedBubble() {
+        var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        bubble(CommentUi(showPending = true), onBack = { dispatcher = it })
+        compose.waitForIdle()
+        compose.runOnUiThread { dispatcher!!.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(listOf("ptoggle"), rec.calls)
+    }
+
+    @Test
+    fun aTapOutsideTheExpandedCardCollapsesIt() {
+        bubble(CommentUi(showPending = true))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.j").assertIsDisplayed()
+        compose.onNodeWithTag("S6.j").performTouchInput { click(Offset(centerX, -40f)) } // above the card: the scrim
+        compose.waitForIdle()
+        assertEquals(listOf("ptoggle"), rec.calls)
+    }
+
+    @Test
+    fun theBubbleFadesOutAfterASuccessfulSend() {
+        val state = androidx.compose.runtime.mutableStateOf(
+            MetaPanelUiState(commentsEnabled = true, commentDrafts = mapOf(CommentTarget.Session to chatItems)),
+        )
+        bubble(CommentUi(), state = state)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.i").assertIsDisplayed()
+        state.value = state.value.copy(commentDrafts = emptyMap()) // what the ViewModel does after a successful send
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBubbleIsAbsentWithoutASendPath() {
+        setUi { ChatCommentsBubble(MetaPanelUi(MetaPanelUiState(commentsEnabled = false, commentDrafts = mapOf(CommentTarget.Session to chatItems)), rec.actions)) }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
+    }
+
+    @Test
+    fun theExpandedBubbleShowsRowsWithFromLabelsAndTheSendCount() {
+        bubble(CommentUi(showPending = true))
         compose.waitForIdle()
         compose.onNodeWithTag("S6.j").assertExists()
+        compose.onNodeWithContentDescription("Comments (2), collapse").assertExists()
         compose.onAllNodesWithTag("S10.f3.row").assertCountEquals(2)
         compose.onNodeWithText("user quote").assertIsDisplayed()
-        compose.onNodeWithText("agent comment").assertIsDisplayed()
+        // The list scrolls inside a card capped at half the (small) test window, so the second row may be below the fold.
+        compose.onNodeWithText("agent comment").assertExists()
         val from = compose.onAllNodesWithTag("S10.f3.from")
         from.assertCountEquals(2)
         compose.onNodeWithText("You").assertIsDisplayed()
-        compose.onNodeWithText("Meta Agent").assertIsDisplayed()
+        compose.onNodeWithText("Meta Agent").assertExists()
         compose.onNodeWithText("Send comments (2)").assertIsDisplayed()
         compose.onNodeWithTag("S6.j.send").performClick()
         compose.onAllNodesWithTag("S10.f3.edit")[1].performClick()
         compose.onAllNodesWithTag("S10.f3.remove")[0].performClick()
-        compose.onNodeWithTag("S10.f3.discard").performClick()
+        compose.onNodeWithTag("S10.f3.discard").performScrollTo().performClick()
         assertEquals(listOf("csend", "cedit:i2", "cremove:i1", "drequest"), rec.calls)
     }
 
     @Test
-    fun theChatSheetIsHiddenUntilOpened() {
-        chat(CommentUi(showPending = false))
+    fun theChatListIsHiddenUntilExpanded() {
+        bubble(CommentUi(showPending = false))
         compose.waitForIdle()
         compose.onAllNodesWithTag("S6.j").assertCountEquals(0)
     }
 
     @Test
-    fun theChatSheetShowsTheSendErrorAndDisablesSendWhileSending() {
-        chat(CommentUi(showPending = true, sendError = true))
+    fun theExpandedBubbleShowsTheSendError() {
+        bubble(CommentUi(showPending = true, sendError = true))
         compose.waitForIdle()
         compose.onNodeWithText("Couldn't send the comments. Check the connection and try again.").assertIsDisplayed()
     }
 
     @Test
-    fun theChatSendButtonIsDisabledWhileSending() {
-        chat(CommentUi(showPending = true, sending = true))
+    fun theExpandedSendButtonIsDisabledWhileSending() {
+        bubble(CommentUi(showPending = true, sending = true))
         compose.waitForIdle()
         compose.onNodeWithTag("S6.j.send").assertIsNotEnabled()
     }

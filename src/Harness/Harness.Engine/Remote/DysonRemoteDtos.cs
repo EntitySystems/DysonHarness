@@ -53,7 +53,11 @@ public sealed record TurnDto(
     string? ClientMessageId,
     QuestionDto? Question,
     int? ImageCount = null,
-    IReadOnlyList<string>? Comments = null);
+    IReadOnlyList<string>? Comments = null,
+    IReadOnlyList<TurnImageDto>? Images = null);
+
+/// <summary>One image attached to a user turn. <see cref="Url"/> is the presigned HTTPS GET URL while it is valid; null when the image has none (no file storage, or expired).</summary>
+public sealed record TurnImageDto(string FileName, string? Url);
 
 public sealed record QuestionDto(
     Guid Id,

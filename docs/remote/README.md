@@ -130,8 +130,9 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images? }`.
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
+- `images?` (additive, `api` stays 1) is `{ fileName, url? }[]`, one per attached image in `imageCount` order, omitted when there are none. `url` is the presigned HTTPS GET URL (file storage, e.g. an S3 or storage.googleapis.com link) and is omitted when the image has none or it has expired; clients load it directly (not through the pinned host client) and fall back to the `imageCount` chip when it is missing or fails. Image bytes are still never sent over the hub.
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
@@ -198,7 +199,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
 - Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
 - The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, because SignalR closes the connection on an oversized message instead of returning an error. So the real per-prompt total is that message cap, not 4 × 5 MB.
-- `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show an attachment chip.
+- `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show the images from `TurnDto.images[].url` when present, else an attachment chip.
 
 **C24: model and effort**
 - `GetSessionModel(sessionId)` returns `{ current, models }`:

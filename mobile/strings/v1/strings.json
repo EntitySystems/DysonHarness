@@ -21,6 +21,8 @@
   "blocked_update_app_title": "Update the app",
   "blocked_update_desktop_body": "Update Dyson on the desktop.",
   "blocked_update_desktop_title": "Update Dyson on the desktop",
+  "chat_comment_bubble_collapse": "Comments ({1}), collapse",
+  "chat_comment_bubble_expand": "Comments ({1}), expand",
   "chat_comment_from_agent": "Meta Agent",
   "chat_comment_from_user": "You",
   "chat_comment_title": "Comment on message",

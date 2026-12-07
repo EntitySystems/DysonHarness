@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -72,6 +73,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** "Near the bottom": the last item's end is within this distance of the viewport end. */
 internal const val NEAR_BOTTOM_DP = 48
 private const val SCROLL_TO_END_PX = 1_000_000f
+/** Frames the end must hold (nothing left to scroll) before a jump to the end is done; bounded by [SCROLL_SETTLE_MAX_FRAMES]. */
+private const val SCROLL_SETTLE_FRAMES = 3
+private const val SCROLL_SETTLE_MAX_FRAMES = 40
 private const val OLDER_KEY = "older"
 private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
@@ -256,7 +260,6 @@ fun ConversationScreen(
                 },
                 actions = {
                     if (meta != null) {
-                        if (!readOnly) ChatCommentsBadge(meta)
                         val state = stringResource(if (meta.state.panelOpen) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
                         IconButton(
                             onClick = meta.actions.onToggle,
@@ -282,6 +285,8 @@ fun ConversationScreen(
                         Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar) }
                     }
                 }
+                // S6.i / S6.j: floats at the feed's bottom-left, above the composer (this box ends where the composer starts, so it follows the keyboard).
+                if (meta != null && !readOnly) ChatCommentsBubble(meta)
             }
             if (!readOnly) Composer(
                 text = state.draft,
@@ -344,14 +349,22 @@ private fun Feed(
     val reduceMotion = remember(context) {
         android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    // Scrolls so the end of the last item is in view (also for an item taller than the viewport).
+    // Scrolls so the end of the last item is in view (also for an item taller than the viewport). Markdown bubbles parse after they
+    // compose, so items that just scrolled in grow after the scroll: keep pushing to the end until it holds for a few frames.
     suspend fun scrollToEnd(animate: Boolean) {
         val last = listState.layoutInfo.totalItemsCount - 1
         if (last < 0) return
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == last }
         if (!visible) { if (animate && !reduceMotion) listState.animateScrollToItem(last) else listState.scrollToItem(last) }
-        if (listState.canScrollForward) listState.scrollBy(SCROLL_TO_END_PX)
+        var held = 0
+        var frames = 0
+        while (held < SCROLL_SETTLE_FRAMES && frames++ < SCROLL_SETTLE_MAX_FRAMES) {
+            if (listState.canScrollForward) { listState.scrollBy(SCROLL_TO_END_PX); held = 0 } else held++
+            withFrameNanos { }
+        }
     }
+    // Shared with the jump button: tapping it pins the feed to the end again so streaming text keeps following.
+    val tracker = remember { FollowTracker() }
 
     // S6.d/S6.e follow rule: land at the newest turn once, then follow an append or growth of the last item only when the
     // user was near the bottom BEFORE the change (FollowTracker); never on a prepend (older page). ponytail: the near-bottom
@@ -359,7 +372,6 @@ private fun Feed(
     val nearBottomPx = with(LocalDensity.current) { NEAR_BOTTOM_DP.dp.roundToPx() }
     val keys = rememberUpdatedState(feedKeys(state, chips))
     LaunchedEffect(listState, nearBottomPx) {
-        val tracker = FollowTracker()
         var landed = false
         var prev: FeedSig? = null
         snapshotFlow {
@@ -420,7 +432,7 @@ private fun Feed(
                                 val text = turn.instruction.orEmpty()
                                 UserBubble(
                                     text, Modifier.testTag("S6.d2").then(commentAction(turn.id, false, text, onComment)), null, turn.imageCount,
-                                    commentWrapper(turn.id, false, onComment),
+                                    commentWrapper(turn.id, false, onComment), turn.images,
                                 )
                             }
                             turn.comments.filter { it.isNotBlank() }.forEach {
@@ -459,7 +471,7 @@ private fun Feed(
         if (snackbar != null) SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(8.dp))
         if (!atBottom && (state.turns.isNotEmpty() || state.pending.isNotEmpty())) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { scrollToEnd(animate = true) } },
+                onClick = { tracker.following = true; scope.launch { scrollToEnd(animate = true) } },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("S6.e"),
             ) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.conv_new_messages))
