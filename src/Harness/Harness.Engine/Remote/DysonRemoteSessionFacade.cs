@@ -1737,6 +1737,17 @@ public sealed partial class DysonRemoteSessionFacade
             if (_metaRoot && !IsRemoteVisible(turn))
                 return;
 
+            // Serialized: the projection is built from the live turn list and diffed against _embedded/_firstSurface, so a
+            // concurrent push (stream throttle vs TurnUpdated vs hook) must not apply an older projection after a newer one.
+            lock (_pushGate)
+                PushTurnCore(turn);
+        }
+
+        private readonly object _pushGate = new();
+
+        private void PushTurnCore(DysonAgentTurn turn)
+        {
+
             // ponytail: the projection is O(turns) per push (one pass over the in-memory list, as the desktop does per render).
             var all = _metaRoot ? _session.Turns.ToArray() : null;
             var projection = all is null ? null : DysonA2uiFeedProjection.Build(all);

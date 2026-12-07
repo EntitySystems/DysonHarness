@@ -195,6 +195,17 @@ public class DysonRemoteMediaTokensTests
     }
 
     [Fact]
+    public void Minting_the_same_file_again_reuses_the_live_token()
+    {
+        var (tokens, _) = Create(capacity: 3);
+        var a = tokens.Mint(Device, Wd, "a", "image");
+        Assert.Equal(a, tokens.Mint(Device, Wd, "a", "image"));
+        Assert.NotEqual(a, tokens.Mint(Guid.NewGuid(), Wd, "a", "image"));
+        Assert.NotEqual(a, tokens.Mint(Device, Wd, "a", "audio"));
+        Assert.Equal(3, tokens.Count);
+    }
+
+    [Fact]
     public void The_store_is_bounded_and_evicts_the_least_recently_used()
     {
         var (tokens, _) = Create(capacity: 3);

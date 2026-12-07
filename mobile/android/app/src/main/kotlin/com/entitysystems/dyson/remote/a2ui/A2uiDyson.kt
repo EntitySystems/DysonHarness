@@ -230,9 +230,10 @@ private fun stateColor(stateClass: String): Color = when (stateClass) {
 
 @Composable
 private fun PipelineRunView(n: A2uiNode) {
-    var card by remember(n.id) { mutableStateOf<PipelineCardDto?>(null) }
+    var card by remember(n.id, n.props) { mutableStateOf<PipelineCardDto?>(null) }
     // One snapshot now, then one every 10 s while the pipeline is active and this node is composed (the effect is cancelled on leave).
-    LaunchedEffect(n.id) {
+    // Keyed on the props too: a surface update that points the same component at another run restarts polling.
+    LaunchedEffect(n.id, n.props) {
         while (true) {
             val r = n.ctx.pipelineCard(n.id)
             (r as? HubResult.Ok)?.let { card = it.value }

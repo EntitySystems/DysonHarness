@@ -192,7 +192,8 @@ private fun ImageView(n: A2uiNode) {
 
 @Composable
 private fun MediaImage(n: A2uiNode, path: String, media: com.entitysystems.dyson.remote.protocol.A2uiMediaDto, alt: String, h: Dp) {
-    val load = rememberLoadedImage(media) { (n.ctx.media.loadImage(path, media) as? WorkImage.Loaded)?.bitmap }
+    // Keyed on path + etag, not the whole DTO: each push carries the same token again, and must not re-run the load.
+    val load = rememberLoadedImage(path to media.etag) { (n.ctx.media.loadImage(path, media) as? WorkImage.Loaded)?.bitmap }
     var zoom by remember { mutableStateOf(false) }
     val failed = stringResource(R.string.a2ui_image_failed)
     Box(

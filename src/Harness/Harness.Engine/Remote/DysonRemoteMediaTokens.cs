@@ -27,6 +27,7 @@ public sealed class DysonRemoteMediaTokens(TimeProvider? clock = null, int capac
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly object _gate = new();
     private readonly Dictionary<string, LinkedListNode<Node>> _byToken = new(StringComparer.Ordinal);
+    private readonly Dictionary<DysonRemoteMediaEntry, LinkedListNode<Node>> _byEntry = new();
     private readonly LinkedList<Node> _lru = new(); // first = most recently used
 
     public int Count
@@ -36,19 +37,40 @@ public sealed class DysonRemoteMediaTokens(TimeProvider? clock = null, int capac
 
     public string Mint(Guid deviceId, Guid workDirectoryId, string relativePath, string kind)
     {
-        var token = Base64Url(RandomNumberGenerator.GetBytes(32));
-        var node = new Node(token, new DysonRemoteMediaEntry(deviceId, workDirectoryId, relativePath, kind), _clock.GetUtcNow());
+        var entry = new DysonRemoteMediaEntry(deviceId, workDirectoryId, relativePath, kind);
+        var now = _clock.GetUtcNow();
         lock (_gate)
         {
-            _byToken[token] = _lru.AddFirst(node);
-            while (_byToken.Count > Math.Max(1, capacity) && _lru.Last is { } oldest)
+            // Re-minting on every A2UI push must not churn the LRU (and evict tokens a player is streaming): reuse a live token.
+            if (_byEntry.TryGetValue(entry, out var live))
             {
-                _lru.RemoveLast();
-                _byToken.Remove(oldest.Value.Token);
-            }
-        }
+                if (now - live.Value.LastUsed <= SlidingTtl && now - live.Value.Created <= AbsoluteTtl)
+                {
+                    live.Value.LastUsed = now;
+                    _lru.Remove(live);
+                    _lru.AddFirst(live);
+                    return live.Value.Token;
+                }
 
-        return token;
+                Drop(live);
+            }
+
+            var token = Base64Url(RandomNumberGenerator.GetBytes(32));
+            var linked = _lru.AddFirst(new Node(token, entry, now));
+            _byToken[token] = linked;
+            _byEntry[entry] = linked;
+            while (_byToken.Count > Math.Max(1, capacity) && _lru.Last is { } oldest)
+                Drop(oldest);
+
+            return token;
+        }
+    }
+
+    private void Drop(LinkedListNode<Node> linked)
+    {
+        _lru.Remove(linked);
+        _byToken.Remove(linked.Value.Token);
+        _byEntry.Remove(linked.Value.Entry);
     }
 
     /// <summary>True (and the sliding window renewed) for a live token of <paramref name="deviceId"/>. Another device's token is a plain miss.</summary>
@@ -67,8 +89,7 @@ public sealed class DysonRemoteMediaTokens(TimeProvider? clock = null, int capac
             var now = _clock.GetUtcNow();
             if (now - node.LastUsed > SlidingTtl || now - node.Created > AbsoluteTtl)
             {
-                _lru.Remove(linked);
-                _byToken.Remove(token);
+                Drop(linked);
                 return false;
             }
 
