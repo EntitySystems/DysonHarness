@@ -38,6 +38,23 @@ public class MetaChatItemsTests
     }
 
     [Fact]
+    public void Live_append_at_the_window_cap_is_still_the_same_conversation()
+    {
+        // The feed keeps the newest MaxInteractions bubbles, so at the cap the first key changes on every
+        // append. That must not read as a new conversation (it would re-fire the entry jump and yank a
+        // scrolled-up reader to the bottom).
+        var turns = Enumerable.Range(0, DysonMetaChatWindow.MaxInteractions + 1)
+            .Select(i => new DysonAgentTurn { Kind = DysonAgentTurnKind.Normal, Instruction = $"msg {i}" })
+            .ToList();
+
+        var before = MetaChatItems.Build(turns.Take(DysonMetaChatWindow.MaxInteractions).ToList(), []).Select(i => i.Key).ToArray();
+        var after = MetaChatItems.Build(turns, []).Select(i => i.Key).ToArray();
+
+        Assert.NotEqual(before[0], after[0]);
+        Assert.True(MetaChatReveal.Continues(before, after));
+    }
+
+    [Fact]
     public void Build_hides_automatic_pipeline_batches()
     {
         var batch = DysonInjectedUserComments.FormatWithMarker(DysonInjectedUserComments.PipelineMarker, "run 1 failed");

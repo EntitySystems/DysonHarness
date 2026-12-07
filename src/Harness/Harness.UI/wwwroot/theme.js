@@ -360,6 +360,7 @@ window.dysonChat = {
       },
       { passive: true }
     );
+    el.addEventListener("scrollend", function () { el._dysonSeek = 0; }, { passive: true });
     ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
       el.addEventListener(type, function () { el._dysonSeek = 0; }, { passive: true });
     });
@@ -406,10 +407,10 @@ window.dysonChat = {
    */
   scrollToBottom: function (el, instant) {
     if (!el) return;
-    this.syncJump(el);
-    if (el._dysonStick === false && instant !== true) return;
+    if (el._dysonStick === false && instant !== true) { this.syncJump(el); return; }
     if (instant === true) el._dysonStick = true;
     el.scrollTop = el.scrollHeight;
+    this.syncJump(el); // after the jump, so a followed append never flashes the button
     if (instant !== true) return;
     var self = this;
     requestAnimationFrame(function () {

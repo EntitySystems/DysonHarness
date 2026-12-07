@@ -54,7 +54,7 @@
 }
 
 .meta-chat-feed__jump:hover {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-raised));
 }
 
 .meta-chat-feed__jump:focus-visible {
