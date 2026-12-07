@@ -75,6 +75,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -579,9 +580,12 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
     val selection = rememberSelectionState()
     val snackbar = remember { SnackbarHostState() }
     val sentMessage = stringResource(R.string.plan_comment_sent)
-    // A successful send clears the selection and confirms; sentNotice is 0 on a fresh sheet, so reopening shows nothing.
+    // A successful send clears the selection and confirms once: the last shown notice is saved, so rotation or coming back to the
+    // route does not replay it.
+    var shownNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(sheet.sentNotice) }
     LaunchedEffect(sheet.sentNotice) {
-        if (sheet.sentNotice > 0) {
+        if (sheet.sentNotice > shownNotice) {
+            shownNotice = sheet.sentNotice
             selection.clear()
             snackbar.showSnackbar(sentMessage)
         }
@@ -734,7 +738,7 @@ private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, acti
 @Composable
 private fun PlanCommentDialog(editor: PlanCommentEditor, tooLong: Boolean, onChange: (String) -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val editing = editor.editingId != null
     AlertDialog(
         onDismissRequest = onCancel,

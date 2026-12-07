@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 const val MAX_MESSAGE_CHARS = 20_000
@@ -324,7 +325,13 @@ class ConversationViewModel(
     suspend fun sendMessage(text: String): Boolean {
         val id = newId()
         addPending(id, text, emptyList())
-        return deliver(id, text, emptyList(), fromComposer = false)
+        return try {
+            deliver(id, text, emptyList(), fromComposer = false)
+        } catch (e: CancellationException) {
+            // The caller's scope went away mid-call: drop the bubble instead of leaving it pending forever.
+            _state.update { s -> s.copy(pending = s.pending.filterNot { it.clientMessageId == id }) }
+            throw e
+        }
     }
 
     private fun addPending(id: String, text: String, images: List<PreparedImage>) =
