@@ -909,6 +909,107 @@ public abstract class DysonAgentSession
     }
 
     /// <summary>
+    /// Rebuilds <see cref="SubSessions"/> / <see cref="SubagentsById"/> from persisted child rows, recursively
+    /// (depth cap <see cref="RosterMaxDepth"/>). The next subagent id is always bumped past the largest persisted
+    /// <c>RuntimeId</c>, even when a child fails to load. Already registered children are reused, so a repeat call is
+    /// a no-op. <paramref name="loadChild"/> loads one child by persistence id (the host's load path, without
+    /// re-entering a non-reentrant gate); <paramref name="onRestored"/> lets the host register it. Per-child failures
+    /// are skipped and returned as one joined error. A row whose <c>RuntimeId</c> is already taken by a different session
+    /// (duplicate ids written before the next-id bump existed) is skipped without loading and logged. When
+    /// <paramref name="runReportWatch"/> is true (hosts that consume <see cref="InterruptEnqueued"/>), the restore-time
+    /// report watch runs per child only while this session is Active, so restoring an Interrupted drone does not wake it
+    /// with its workers' restart reports. The watch is idempotent (an accepted synthetic report is not re-sent).
+    /// </summary>
+    /// <remarks>ponytail: eager whole-tree load (one host load per descendant); lazy per-node load is the upgrade if big trees open slowly.</remarks>
+    public Task<VoidResult<string>> HydratePersistedChildrenAsync(
+        Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
+        Action<DysonAgentSession>? onRestored,
+        bool runReportWatch = true,
+        CancellationToken cancellationToken = default) =>
+        HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth: 0, cancellationToken);
+
+    private async Task<VoidResult<string>> HydratePersistedChildrenAsync(
+        Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
+        Action<DysonAgentSession>? onRestored,
+        bool runReportWatch,
+        int depth,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(loadChild);
+        if (SessionStore is null || PersistenceId == Guid.Empty || depth >= RosterMaxDepth)
+            return VoidResult<string>.Success;
+
+        var listed = await SessionStore.ListChildSessionsAsync(PersistenceId, cancellationToken)
+            .ConfigureAwait(false);
+        if (listed.IsError)
+            return VoidResult<string>.AsError(listed.Error);
+
+        var rows = listed.Value
+            .Where(r => r.RuntimeId >= 1 && !DysonSessionPolicy.IsVoiceSidecar(r.AgentMode))
+            .ToArray();
+        if (rows.Length > 0)
+            BumpNextSubagentId(rows.Max(r => r.RuntimeId));
+
+        var errors = new List<string>();
+        foreach (var row in rows)
+        {
+            try
+            {
+                DysonAgentSession child;
+                var alreadyRegistered = TryGetSubagent(row.RuntimeId, out var registered);
+                if (alreadyRegistered)
+                {
+                    if (registered.PersistenceId != row.Id)
+                    {
+                        AppendLog($"restore: skipped subagent '{row.Title ?? row.Id.ToString()}' ({row.Id}): id {row.RuntimeId} is already taken by {registered.PersistenceId}");
+                        continue;
+                    }
+
+                    child = registered;
+                }
+                else
+                {
+                    var loaded = await loadChild(row.Id, cancellationToken).ConfigureAwait(false);
+                    if (loaded.IsError)
+                    {
+                        errors.Add($"Failed to restore subagent '{row.Title ?? row.Id.ToString()}': {loaded.Error}");
+                        continue;
+                    }
+
+                    child = loaded.Value;
+                }
+
+                RestoreRegisteredSubagent(child);
+                onRestored?.Invoke(child);
+
+                // Grandchildren first: the watch's IsAwaitingDescendants must see the real subtree.
+                var nested = await child
+                    .HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth + 1, cancellationToken)
+                    .ConfigureAwait(false);
+                if (nested.IsError)
+                    errors.Add(nested.Error);
+
+                // Only under an Active parent: an Interrupted drone is not woken on every restart by its workers'
+                // restart reports (they stay Interrupted and resumable; the drone sees them via ListSubagents /
+                // WaitForSubagent once messaged).
+                // An already linked live child is re-checked only when terminal (the synthetic report is idempotent),
+                // so a runtime-only first load is still reported once and an idle Active child is not re-reminded.
+                if (runReportWatch && Status == DysonSessionStatus.Active && (!alreadyRegistered || child.IsTerminal))
+                    await child.ApplyChildReportWatchAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // RestoreRegisteredSubagent throws only on invariant breaks (id clash); skip that child.
+                errors.Add($"Failed to restore subagent '{row.Title ?? row.Id.ToString()}': {ex.Message}");
+            }
+        }
+
+        return errors.Count == 0
+            ? VoidResult<string>.Success
+            : VoidResult<string>.AsError(string.Join("; ", errors));
+    }
+
+    /// <summary>
     /// Ensures the next <see cref="AllocateSubagentId"/> is strictly greater than <paramref name="seenId"/>.
     /// </summary>
     private void BumpNextSubagentId(int seenId)
@@ -4418,6 +4519,16 @@ public abstract class DysonAgentSession
             // child-report watch does not re-synthesize it as "application restart".
             _subagentReportAccepted = true;
             LastReportSummary = LastStatusReason(state.Logs, stoppedOnly: true) ?? LastReportSummary;
+        }
+        else if (IsTerminal)
+        {
+            // Completed / Failed / Blocked / Interrupted: restore the last report so the roster and a
+            // later WaitForSubagent see it. The report watch decides on its own whether to synthesize.
+            var reason = LastStatusReason(state.Logs, stoppedOnly: false);
+            // Recovery logs the interruption code; reports and the roster use the readable text.
+            LastReportSummary = reason == DysonTurnInterruptionReasons.ApplicationRestart
+                ? DysonChildReportWatch.ApplicationRestartReason
+                : reason ?? LastReportSummary;
         }
 
         if (IsTerminal)
