@@ -1,5 +1,6 @@
 @page "/settings/general"
 @layout SettingsLayout
+@inject IDysonSubjectSettingsRepository AppSettings
 
 <PageTitle>General — Settings</PageTitle>
 
@@ -11,4 +12,49 @@
     <div class="settings-page__panel panel">
         <ThemeSwitcher />
     </div>
+    <div class="settings-page__panel panel">
+        <label class="checkbox-row">
+            <input type="checkbox"
+                   checked="@_metaChime"
+                   @onchange="OnMetaChimeChangedAsync" />
+            Play a sound when the Meta Agent posts while Dyson is in the background
+        </label>
+        <p class="settings-page__copy" style="margin:0;">
+            Plays for new Meta Agent messages, questions and cards while the window is minimised or unfocused.
+            Bursts within a few seconds play once.
+        </p>
+        @if (_error is not null)
+        {
+            <p class="settings-page__copy" role="alert">@_error</p>
+        }
+    </div>
 </div>
+
+@code {
+    private bool _metaChime = true;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var setting = await Task.Run(() => AppSettings.GetSettingAsync(DysonAppSettingKeys.MetaChimeEnabled));
+        if (setting.IsError)
+        {
+            _error = setting.Error;
+            return;
+        }
+
+        // Missing row means on; only the opt-out is stored.
+        _metaChime = !string.Equals(setting.Value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task OnMetaChimeChangedAsync(ChangeEventArgs e)
+    {
+        _error = null;
+        _metaChime = e.Value is true;
+
+        var value = _metaChime ? null : "false";
+        var set = await Task.Run(() => AppSettings.SetSettingAsync(DysonAppSettingKeys.MetaChimeEnabled, value));
+        if (set.IsError)
+            _error = set.Error;
+    }
+}

@@ -219,11 +219,11 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - **S12.b5** Footnote `settings_idle_note`.
 - **S12.c Notifications section** (`settings_section_notifications`, a heading).
   - **S12.c1** Row `settings_notifications` with status `settings_notifications_on` or `settings_notifications_off`. A tap asks for the runtime permission when it was never asked or a rationale applies, otherwise it opens the system notification settings for the app.
-  - **S12.c2** Switch `settings_notify_attention` ("Questions and finished runs"), supporting `settings_notify_attention_body`. Default on.
+  - **S12.c2** Switch `settings_notify_attention` ("Questions and finished runs"), supporting `settings_notify_attention_body`. Default on. Attention notifications play the Dyson notify sound (F41); the sound itself is changed in system notification settings.
   - **S12.c3** Row `settings_battery`, supporting `settings_battery_body`. Android only; shown only while the app is not exempt from battery optimization; it opens the system list, not the direct prompt.
 - Accessibility: each switch row is one `Switch` item (whole row toggles, at least 48 dp / 44 pt); the state is a thumb icon and is also spoken (`settings_switch_on`, `settings_switch_off`), never color alone; section headers are headings; the interval dialog is a radio group. Permission, alarm and battery state are re-read when the app resumes.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37, F41. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 

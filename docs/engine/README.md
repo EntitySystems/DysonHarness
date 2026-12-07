@@ -165,6 +165,7 @@ Process-local typed pub/sub in `Harness.Engine/Messaging/`. `DysonMessageBus` is
 | `DysonSubagentModelChangedEvent` | child + parent session | `PersistenceId`, `RuntimeId` |
 | `DysonSessionTodosChangedEvent` | child + parent session | `PersistenceId`, `RuntimeId` |
 | `DysonSessionTurnAddedEvent` | session | `PersistenceId`, `TurnId`, `Kind` |
+| `DysonMetaMessagePostedEvent` | session (published right after `DysonSessionTurnAddedEvent`, on the agent thread) | `PersistenceId`, `TurnId`. Only for a visible Meta chat bubble on a root Meta Agent session (`DysonMetaChime.Applies`); DB restore never raises it |
 | `DysonSessionContextTokensChangedEvent` | session (published by the session itself) | `PersistenceId`, `Tokens` (live count), `Limit` (effective max; 0 = Off) |
 | `DysonSessionContextLimitReachedEvent` | session (published by the session itself, at most once per turn, after it records the trip in memory and on `sessions.CompactionPendingTurnId`) | `PersistenceId`, `TurnId`, `Tokens`, `Limit` |
 | `DysonParentEventsChangedEvent` | session key **only** (no parent fan-out) | `PersistenceId`, `HasPendingAsk`, `HasPendingUserDialog` |

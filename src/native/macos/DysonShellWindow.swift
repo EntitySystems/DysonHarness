@@ -12,6 +12,7 @@ final class DysonShellWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, 
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: .zero, configuration: config)
         view.allowsBackForwardNavigationGestures = true
         if #available(macOS 13.3, *) {

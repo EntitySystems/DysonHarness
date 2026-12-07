@@ -157,6 +157,12 @@ public static class DysonAppSettingKeys
     public const string UiUpdateSkippedVersion = "ui_update_skipped_version";
 
     /// <summary>
+    /// Desktop chime when a root Meta Agent posts while the window is in the background: only <c>"false"</c> turns it off.
+    /// Missing / anything else ⇒ on.
+    /// </summary>
+    public const string MetaChimeEnabled = "meta_chime_enabled";
+
+    /// <summary>
     /// JSON agent-mode tool policy document — per-mode (and future per-model) tool denylists.
     /// Empty / missing ⇒ all tools enabled.
     /// </summary>
