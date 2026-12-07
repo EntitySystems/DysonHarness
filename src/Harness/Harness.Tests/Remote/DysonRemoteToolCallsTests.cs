@@ -158,6 +158,35 @@ public class DysonRemoteToolCallsTests
         Assert.DoesNotContain("GITHUB_TOKEN", JsonSerializer.Serialize(dto, HubJson), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("""{"path":"C:\\x\\.env","content":"SEC""")]
+    [InlineData("""{"content":"x","path": "certs/server.pem""")]
+    public void Truncated_arguments_with_a_secret_path_are_redacted_everywhere(string args)
+    {
+        var turn = NewTurn();
+        var call = new DysonToolCall { CallId = "t1", ToolName = "WriteFile", Stage = 1, ArgumentsJson = args, ArgumentsError = "unterminated" };
+        turn.ToolCalls.Add(call);
+        turn.PrepareAdditionalTrackedCalls();
+        turn.TrackedToolCalls[0].SetWorking();
+        turn.TrackedToolCalls[0].SetCompleted(Result(call, "TOP-SECRET-VALUE"));
+
+        var dto = Assert.Single(DysonRemoteToolCalls.Project(turn).ToolCalls!);
+        var detail = DysonRemoteToolCalls.Detail(turn, "t1")!;
+
+        Assert.True(dto.Redacted);
+        Assert.Equal("WriteFile", dto.Summary);
+        Assert.Null(dto.ResultPreview);
+        Assert.Equal("{}", detail.ArgumentsJson);
+        Assert.Null(detail.ArgumentsError);
+        Assert.DoesNotContain("SEC", JsonSerializer.Serialize(detail, HubJson), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Truncated_arguments_with_a_plain_path_are_not_redacted()
+    {
+        Assert.False(DysonRemoteToolCalls.IsRedacted(Call("a", "WriteFile", """{"path":"src\\A.cs","content":"SEC""")));
+    }
+
     [Fact]
     public void Plain_paths_are_not_redacted()
     {

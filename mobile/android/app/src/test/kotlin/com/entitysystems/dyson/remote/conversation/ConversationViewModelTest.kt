@@ -540,6 +540,17 @@ class ConversationViewModelTest {
     }
 
     @Test
+    fun expandingARedactedCallFetchesNothing() = runTest {
+        hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Completed").copy(redacted = true))), hasMore = false)
+        val v = vm()
+        v.onToggleCall("t1", "a")
+        runCurrent()
+        assertTrue("t1/a" in v.state.value.expandedCalls)
+        assertTrue(detailCalls().isEmpty())
+        assertEquals(null, v.state.value.toolDetails["t1/a"])
+    }
+
+    @Test
     fun unparsableArgsStayRaw() = runTest {
         hub.newest = ConversationDto(listOf(withCalls(1, call("a", "Working"))), hasMore = false)
         hub.toolCallResult = HubResult.Ok(ToolCallDetailDto("a", "ShellExecute", status = "Working", argumentsJson = "{not json"))

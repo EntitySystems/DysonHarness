@@ -171,7 +171,8 @@ internal fun feedEntries(
     val newest = state.turns.lastOrNull()?.id
     val out = ArrayList<FeedEntry>()
     for (turn in state.turns) {
-        if (!showToolLog) {
+        // An old server sends no toolCalls/interimTexts: such a turn keeps the single item (and its conv_tool_calls chip).
+        if (!showToolLog || (turn.toolCalls.isEmpty() && turn.interimTexts.none { it.text.isNotBlank() })) {
             out += FeedEntry.TurnHead(turn, withTail = true)
         } else {
             out += FeedEntry.TurnHead(turn, withTail = false)
@@ -469,7 +470,7 @@ private fun Feed(
     val nearBottomPx = with(LocalDensity.current) { NEAR_BOTTOM_DP.dp.roundToPx() }
     val keys = rememberUpdatedState(feedKeys(state, chips, showToolLog))
     val toggleStamp = rememberUpdatedState(
-        listOf(state.expandedCalls, state.expandedTurnLogs, state.toolDetails.count { it.value is DetailState.Loaded }, state.toolDetails.size).hashCode(),
+        listOf(state.expandedCalls, state.expandedTurnLogs, state.toolDetails).hashCode(),
     )
     LaunchedEffect(listState, nearBottomPx) {
         var landed = false
@@ -541,13 +542,13 @@ private fun Feed(
                     }
 
                     @Composable
-                    fun TailParts(turn: TurnDto) {
+                    fun TailParts(turn: TurnDto, legacy: Boolean = false) {
                             turn.assistantText?.takeIf { it.isNotBlank() }?.let {
                                 AgentMessage(
                                     turn, it, announce = turn.id == newestCompleted && turn.id == lastId,
                                     modifier = Modifier.testTag("S6.d3").then(commentAction(turn.id, true, it, onComment)),
                                     textWrapper = commentWrapper(turn.id, true, onComment),
-                                    toolChip = !showToolLog,
+                                    toolChip = !showToolLog || legacy,
                                 )
                             }
                             turn.question?.let { q ->
@@ -565,7 +566,7 @@ private fun Feed(
                     }
 
                     when (e) {
-                        is FeedEntry.TurnHead -> Column { HeadParts(e.turn); if (e.withTail) TailParts(e.turn) }
+                        is FeedEntry.TurnHead -> Column { HeadParts(e.turn); if (e.withTail) TailParts(e.turn, legacy = true) }
                         is FeedEntry.TurnTail -> Column { TailParts(e.turn) }
                         is FeedEntry.Interim -> Column(Modifier.testTag("S6.d9")) { InterimText(e.text) }
                         is FeedEntry.LogHeader -> Column(Modifier.testTag("S6.d9")) {

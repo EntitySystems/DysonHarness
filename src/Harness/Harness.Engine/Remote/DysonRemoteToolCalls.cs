@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace DysonHarness;
 
 /// <summary>
@@ -12,6 +14,9 @@ public static class DysonRemoteToolCalls
     public const int MaxPreviewLength = 160;
     public const int MaxInterimTextLength = 4000;
     public const int MaxDetailLength = 64 * 1024;
+
+    // Fallback for arguments that do not parse (cut mid-string): the first "path" value, even when its closing quote is missing.
+    private static readonly Regex PathProperty = new("\"path\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     private static readonly HashSet<string> SecureDataTools = new(StringComparer.Ordinal)
     {
@@ -90,8 +95,25 @@ public static class DysonRemoteToolCalls
         if (SecureDataTools.Contains(call.ToolName))
             return true;
 
-        var path = DysonToolCallUi.GetString(call.ArgumentsJson, "path");
+        var path = DysonToolCallUi.GetString(call.ArgumentsJson, "path") ?? RawPath(call.ArgumentsJson);
         return !string.IsNullOrEmpty(path) && DysonFileChangeDiff.ShouldRedact(path);
+    }
+
+    private static string? RawPath(string? args)
+    {
+        if (string.IsNullOrEmpty(args))
+            return null;
+
+        try
+        {
+            var m = PathProperty.Match(args);
+            return m.Success ? m.Groups[1].Value.Replace("\\\\", "\\", StringComparison.Ordinal) : null;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // ponytail: a pathological blob is treated as unsafe; upgrade path is a real tolerant JSON scanner.
+            return ".env";
+        }
     }
 
     private static ToolCallDto ToDto(Row row)
@@ -166,7 +188,8 @@ public static class DysonRemoteToolCalls
             }
 
             var call = calls[i];
-            if (string.IsNullOrEmpty(call.CallId) || !seen.Add(call.CallId))
+            // A concurrent List.Add can leave a null slot in the copy.
+            if (call is null || string.IsNullOrEmpty(call.CallId) || !seen.Add(call.CallId))
                 continue;
 
             rows.Add(new Row(call, tracked.GetValueOrDefault(call.CallId), round));

@@ -39,6 +39,14 @@ class FeedEntriesTest {
     }
 
     @Test
+    fun aClassicTurnFromAnOldServerStaysOneLegacyItemWithoutAHeader() {
+        val t = turn("a", count = 3) // toolCallCount 3 but no toolCalls / interimTexts on the wire
+        val entries = feedEntries(state(t), emptyList(), true)
+        assertEquals(listOf(FeedEntry.TurnHead(t, withTail = true)), entries)
+        assertEquals(listOf("t-a"), entries.map { it.key })
+    }
+
+    @Test
     fun aMetaRootIsOneItemPerTurnEvenWithCalls() {
         val t = turn("a", calls = listOf(call("c1", 0)), interim = listOf(InterimTextDto(0, "x")))
         assertEquals(listOf("t-a", "t-b"), keys(state(t, turn("b")), log = false))
@@ -58,7 +66,7 @@ class FeedEntriesTest {
     @Test
     fun theInFlightTurnIsAlwaysExpandedEvenWhenNotNewest() {
         val running = turn("a", calls = listOf(call("c1", 0, "Working")), done = false)
-        assertEquals(listOf("t-a", "c-a-c1", "a-a", "t-b", "a-b"), keys(state(running, turn("b"))))
+        assertEquals(listOf("t-a", "c-a-c1", "a-a", "t-b"), keys(state(running, turn("b")))) // b has no log: the single legacy item
     }
 
     @Test

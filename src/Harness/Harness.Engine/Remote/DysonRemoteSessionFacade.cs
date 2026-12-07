@@ -721,7 +721,22 @@ public sealed class DysonRemoteSessionFacade
 
         // A voice utterance is the user's side: show it as the instruction so clients draw a user bubble (C26).
         var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
-        var (toolCalls, interimTexts) = metaRoot ? (null, null) : DysonRemoteToolCalls.Project(turn);
+        IReadOnlyList<ToolCallDto>? toolCalls = null;
+        IReadOnlyList<InterimTextDto>? interimTexts = null;
+        if (!metaRoot)
+        {
+            // ponytail: the projection reads engine lists written on other threads; a failure drops the log (not the turn) so it never
+            // reaches the engine thread or fails GetConversation. Upgrade path: lock the engine lists.
+            try
+            {
+                (toolCalls, interimTexts) = DysonRemoteToolCalls.Project(turn);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Remote tool-call projection failed: {ex.Message}");
+            }
+        }
+
         return new TurnDto(
             turn.Id,
             turn.Kind.ToString(),

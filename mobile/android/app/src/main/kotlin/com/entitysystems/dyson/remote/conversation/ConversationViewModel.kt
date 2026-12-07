@@ -353,6 +353,8 @@ class ConversationViewModel(
             return
         }
         _state.update { it.copy(expandedCalls = it.expandedCalls + key) }
+        // A redacted call has nothing to fetch: the row shows the tool_redacted note.
+        if (s.turns.firstOrNull { it.id == turnId }?.toolCalls?.firstOrNull { it.callId == callId }?.redacted == true) return
         val d = s.toolDetails[key]
         val current = callStatus(turnId, callId)
         if (d == null || d is DetailState.Unavailable || (d is DetailState.Loaded && d.forStatus != current)) fetchDetail(turnId, callId)

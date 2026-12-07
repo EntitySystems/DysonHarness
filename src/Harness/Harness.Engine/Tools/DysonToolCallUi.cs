@@ -462,7 +462,8 @@ public static class DysonToolCallUi
     {
         if (string.IsNullOrEmpty(text))
             return "";
-        var line = text.Replace("\r\n", "\n", StringComparison.Ordinal);
+        // Only the head matters; results can be megabytes.
+        var line = (text.Length > 2048 ? text[..2048] : text).Replace("\r\n", "\n", StringComparison.Ordinal);
         var nl = line.IndexOf('\n');
         if (nl >= 0)
             line = line[..nl];
