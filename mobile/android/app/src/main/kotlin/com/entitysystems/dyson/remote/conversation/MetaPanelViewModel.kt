@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /** The read-only hub calls the Meta panel (S10) needs. [RemoteHub] is final, so tests implement this; [asMetaPanelHub] adapts the real one. */
 interface MetaPanelHub {
@@ -55,8 +56,22 @@ sealed interface Loadable<out T> {
 
 enum class MetaTab { Agents, Plans }
 
-/** S10.f: the plan whose body is open. */
-data class PlanSheetState(val planId: Long, val title: String, val body: Loadable<String> = Loadable.Loading)
+/**
+ * S10.f: the plan whose body is open. The comment fields (S10.f2 editor, S10.f3 pending list) belong to the open sheet; the pending
+ * items themselves live in [MetaPanelUiState.commentDrafts] so they outlive the sheet.
+ */
+data class PlanSheetState(
+    val planId: Long,
+    val title: String,
+    val body: Loadable<String> = Loadable.Loading,
+    val editor: PlanCommentEditor? = null,
+    val showPending: Boolean = false,
+    val sending: Boolean = false,
+    val sendError: Boolean = false,
+    val confirmDiscard: Boolean = false,
+    /** Counts successful sends; the sheet shows its confirmation Snackbar and clears the text selection when it changes. */
+    val sentNotice: Int = 0,
+)
 
 data class MetaPanelUiState(
     val agents: Loadable<List<AgentNodeDto>> = Loadable.Loading,
@@ -68,10 +83,18 @@ data class MetaPanelUiState(
     /** Agent ids whose nested rows show all children instead of 3. */
     val expandedNested: Set<String> = emptySet(),
     val planSheet: PlanSheetState? = null,
+    /**
+     * Pending plan comments per plan id, kept until sent or discarded. Absent key = no items.
+     * ponytail: in-memory draft (R7); lost when the ViewModel is cleared or the process dies. Upgrade path: SavedStateHandle or DataStore.
+     */
+    val commentDrafts: Map<Long, List<PlanCommentItem>> = emptyMap(),
+    /** False when no send path is wired (previews, tests): the plan sheet then shows no comment affordance. */
+    val commentsEnabled: Boolean = false,
 )
 
 /**
- * S10 Meta panel, read-only. Created only for Meta roots. After every (re)connect: Subscribe, then list agents and plans in
+ * S10 Meta panel. Created only for Meta roots. Nothing here edits an agent or a plan; the only write is a plan-comment batch, sent as
+ * one ordinary chat message through [sendMessage] (no new hub method). After every (re)connect: Subscribe, then list agents and plans in
  * parallel; pushes replace the held snapshot wholesale (foreign ids ignored). The event flows are collected before the first
  * hub call, so no push is missed. [appScope] outlives the ViewModel so the Unsubscribe still goes out.
  */
@@ -86,9 +109,14 @@ class MetaPanelViewModel(
     private val appScope: CoroutineScope,
     /** S6.d7: called for each drone the client saw start (AppNav publishes it on the meta agents topic). */
     private val publishStarted: (MetaAgentsEvent.Started) -> Unit = {},
+    /** Sends one chat message on this Meta root (ConversationViewModel.sendMessage); null disables plan comments. */
+    private val sendMessage: (suspend (String) -> Boolean)? = null,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(MetaPanelUiState())
+    private val _state = MutableStateFlow(MetaPanelUiState(commentsEnabled = sendMessage != null))
     val state: StateFlow<MetaPanelUiState> = _state.asStateFlow()
+
+    /** Plans whose comment batch is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
+    private val sendingPlans = mutableSetOf<Long>()
 
     /** One per ViewModel: see RemoteHub.subscribe (the conversation holds its own subscription of the same session). */
     private val owner = Any()
@@ -203,7 +231,7 @@ class MetaPanelViewModel(
     private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
 
     fun onOpenPlan(plan: PlanDto) {
-        _state.update { it.copy(planSheet = PlanSheetState(plan.id, plan.title)) }
+        _state.update { it.copy(planSheet = PlanSheetState(plan.id, plan.title, sending = plan.id in sendingPlans)) }
         loadPlan(plan.id)
     }
 
@@ -229,6 +257,116 @@ class MetaPanelViewModel(
             }
         }
     }
+
+    // ---- S10.f1-f3 plan comments: a batch per plan, sent as one message ----
+
+    private fun idle(): PlanSheetState? = _state.value.planSheet?.takeIf { !it.sending && sendMessage != null }
+
+    private fun updateSheet(change: (PlanSheetState) -> PlanSheetState) =
+        _state.update { s -> s.planSheet?.let { s.copy(planSheet = change(it)) } ?: s }
+
+    private fun draftOf(planId: Long) = _state.value.commentDrafts[planId].orEmpty()
+
+    /** Native toolbar Comment: [selected] is the joined selected text; blank selections do nothing. */
+    fun onCommentStart(selected: String) {
+        if (idle() == null || selected.isBlank()) return
+        updateSheet { it.copy(editor = PlanCommentEditor(planCommentExcerpt(selected))) }
+    }
+
+    /** Header button (no gesture needed): comments on the plan as a whole, quoting its title. */
+    fun onCommentHeader() {
+        val sheet = idle() ?: return
+        updateSheet { it.copy(editor = PlanCommentEditor(planCommentExcerpt(sheet.title.ifBlank { "Plan ${sheet.planId}" }))) }
+    }
+
+    fun onCommentEdit(id: String) {
+        val sheet = idle() ?: return
+        val item = draftOf(sheet.planId).firstOrNull { it.id == id } ?: return
+        updateSheet { it.copy(editor = PlanCommentEditor(item.excerpt, item.text, item.id)) }
+    }
+
+    fun onEditorChange(text: String) {
+        if (idle() == null) return
+        updateSheet { s -> s.copy(editor = s.editor?.copy(text = text)) }
+    }
+
+    fun onEditorCancel() {
+        if (idle() == null) return
+        updateSheet { it.copy(editor = null) }
+    }
+
+    /** Adds (or, when editing, replaces in place) the item. Refused when blank or when the batched message would pass the send limit. */
+    fun onEditorAdd() {
+        val sheet = idle() ?: return
+        val editor = sheet.editor ?: return
+        if (editor.text.isBlank() || planCommentTooLong(sheet.planId, sheet.title, draftOf(sheet.planId), editor)) return
+        _state.update { s ->
+            s.copy(
+                commentDrafts = s.commentDrafts + (sheet.planId to planCommentWith(s.commentDrafts[sheet.planId].orEmpty(), editor, UUID.randomUUID().toString())),
+                planSheet = s.planSheet?.copy(editor = null, sendError = false),
+            )
+        }
+    }
+
+    fun onCommentRemove(id: String) {
+        val sheet = idle() ?: return
+        _state.update { s ->
+            val left = s.commentDrafts[sheet.planId].orEmpty().filterNot { it.id == id }
+            s.copy(
+                commentDrafts = if (left.isEmpty()) s.commentDrafts - sheet.planId else s.commentDrafts + (sheet.planId to left),
+                planSheet = s.planSheet?.let { if (left.isEmpty()) it.copy(showPending = false, sendError = false) else it },
+            )
+        }
+    }
+
+    fun onPendingToggle() {
+        if (idle() == null) return
+        updateSheet { it.copy(showPending = !it.showPending) }
+    }
+
+    /** One SendPrompt for the whole batch. Failure keeps every item and sets [PlanSheetState.sendError]; Send again retries. */
+    fun onCommentsSend() {
+        val sheet = idle() ?: return
+        val send = sendMessage ?: return
+        val items = draftOf(sheet.planId)
+        if (items.isEmpty() || !sendingPlans.add(sheet.planId)) return
+        val planId = sheet.planId
+        updateSheet { it.copy(sending = true, sendError = false) }
+        val message = planCommentMessage(planId, sheet.title, items)
+        viewModelScope.launch {
+            val ok = try { send(message) } finally { sendingPlans.remove(planId) }
+            _state.update { s ->
+                // The sheet may have closed or moved to another plan meanwhile: only the sent plan's draft is touched then.
+                val current = s.planSheet?.takeIf { it.planId == planId }
+                s.copy(
+                    commentDrafts = if (ok) s.commentDrafts - planId else s.commentDrafts,
+                    planSheet = when {
+                        current == null -> s.planSheet
+                        ok -> current.copy(sending = false, showPending = false, confirmDiscard = false, sentNotice = current.sentNotice + 1)
+                        else -> current.copy(sending = false, sendError = true)
+                    },
+                )
+            }
+        }
+    }
+
+    fun onDiscardRequest() {
+        val sheet = idle() ?: return
+        if (draftOf(sheet.planId).isEmpty()) return
+        updateSheet { it.copy(confirmDiscard = true) }
+    }
+
+    fun onDiscardCancel() = updateSheet { it.copy(confirmDiscard = false) }
+
+    fun onDiscardConfirm() {
+        val sheet = idle() ?: return
+        _state.update { s ->
+            s.copy(
+                commentDrafts = s.commentDrafts - sheet.planId,
+                planSheet = s.planSheet?.copy(showPending = false, confirmDiscard = false, sendError = false),
+            )
+        }
+    }
 }
 
 /** Everything the stateless S10 composables call. */
@@ -244,6 +382,19 @@ class MetaPanelActions(
     val onDismissPlan: () -> Unit,
     /** Card or nested row tap: open that agent's session log (read-only S6). Navigation, so the route supplies it. */
     val onOpenAgent: (AgentNodeDto) -> Unit = {},
+    // S10.f1-f3 plan comments (defaults keep previews and tests simple)
+    val onCommentStart: (String) -> Unit = {},
+    val onCommentHeader: () -> Unit = {},
+    val onCommentEdit: (String) -> Unit = {},
+    val onEditorChange: (String) -> Unit = {},
+    val onEditorCancel: () -> Unit = {},
+    val onEditorAdd: () -> Unit = {},
+    val onCommentRemove: (String) -> Unit = {},
+    val onPendingToggle: () -> Unit = {},
+    val onCommentsSend: () -> Unit = {},
+    val onDiscardRequest: () -> Unit = {},
+    val onDiscardCancel: () -> Unit = {},
+    val onDiscardConfirm: () -> Unit = {},
 )
 
 fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaPanelActions(
@@ -257,4 +408,16 @@ fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaP
     onRetryPlan = ::onRetryPlan,
     onDismissPlan = ::onDismissPlan,
     onOpenAgent = onOpenAgent,
+    onCommentStart = ::onCommentStart,
+    onCommentHeader = ::onCommentHeader,
+    onCommentEdit = ::onCommentEdit,
+    onEditorChange = ::onEditorChange,
+    onEditorCancel = ::onEditorCancel,
+    onEditorAdd = ::onEditorAdd,
+    onCommentRemove = ::onCommentRemove,
+    onPendingToggle = ::onPendingToggle,
+    onCommentsSend = ::onCommentsSend,
+    onDiscardRequest = ::onDiscardRequest,
+    onDiscardCancel = ::onDiscardCancel,
+    onDiscardConfirm = ::onDiscardConfirm,
 )

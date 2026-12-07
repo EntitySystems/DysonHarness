@@ -40,6 +40,8 @@ import org.junit.Test
 class ProtocolFixturesTest {
     private val decoders: Map<String, (String) -> Any> = mapOf(
         "txt-records.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.size > 10) } },
+        // Plan comment messages (F39): content is judged by PlanCommentTest; here only that it parses and has cases.
+        "plan-comment-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
         "info.json" to { s -> DysonJson.decodeFromString<InfoDto>(s) },
         "auth-request-body.json" to { s -> DysonJson.decodeFromString<AuthRequestBody>(s) },
         "auth-request-created.json" to { s -> DysonJson.decodeFromString<AuthRequestCreated>(s) },

@@ -1,3 +1,7 @@
+using System.Text.Json;
+
+using DysonHarness;
+
 using Harness.UI.UiHost;
 
 namespace Harness.Tests;
@@ -42,5 +46,43 @@ public class DysonFileViewerCommentsTests
         Assert.StartsWith("# Plan comments on `metaplan:7/hello-world.md`", prompt);
         Assert.Contains("**On:** the recap block", prompt, StringComparison.Ordinal);
         Assert.Contains("tighten the scope", prompt, StringComparison.Ordinal);
+    }
+
+    /// <summary>Drift guard: the mobile apps port this formatter and test against the same fixture (F39).</summary>
+    [Fact]
+    public void FormatPrompt_matches_mobile_plan_comment_fixture()
+    {
+        var path = Path.Combine(FindRepoRoot(), "mobile", "contract-fixtures", "v1", "plan-comment-message.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var cases = doc.RootElement.GetProperty("cases").EnumerateArray().ToList();
+        Assert.NotEmpty(cases);
+
+        foreach (var c in cases)
+        {
+            var name = c.GetProperty("name").GetString();
+            var items = c.GetProperty("comments").EnumerateArray()
+                .Select(i => (
+                    Excerpt: DysonFileViewerComments.FormatExcerpt(i.GetProperty("selection").GetString()!),
+                    Text: i.GetProperty("comment").GetString()!.Trim()))
+                .ToList();
+            var actual = DysonFileViewerComments.FormatPrompt(
+                    DysonMetaPlanDisplayPath.Format(c.GetProperty("planId").GetInt64(), c.GetProperty("title").GetString()),
+                    items)
+                .ReplaceLineEndings("\n");
+            Assert.True(actual == c.GetProperty("message").GetString(), $"Fixture case '{name}' drifted from the C# formatter.");
+        }
+
+        Assert.Contains(cases, c => c.GetProperty("comments").GetArrayLength() >= 2);
+    }
+
+    private static string FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "mobile", "contract-fixtures")))
+                return dir.FullName;
+        }
+
+        throw new InvalidOperationException("Could not locate the repository root from the test output directory.");
     }
 }
