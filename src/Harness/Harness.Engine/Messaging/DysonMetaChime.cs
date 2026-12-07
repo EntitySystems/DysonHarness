@@ -7,11 +7,15 @@ namespace DysonHarness;
 /// </summary>
 public static class DysonMetaChime
 {
+    /// <summary>Harness voice notices ("[voice] switched the screen…") happen while the user is talking: no chime.</summary>
+    public const string VoiceNoticePrefix = "[voice] ";
+
     public static bool Applies(DysonAgentSession session, DysonAgentTurn turn) =>
         DysonRemoteSessionFacade.IsMetaRoot(session)
         && turn.Kind == DysonAgentTurnKind.DisplayInfo
         && DysonRemoteSessionFacade.IsRemoteVisible(turn)
         && !DysonVoiceMode.IsVoiceInputDisplay(turn)
+        && !(turn.AssistantText?.StartsWith(VoiceNoticePrefix, StringComparison.Ordinal) ?? false)
         && !(turn.A2uiSurface is { Revision: 0, LastError: not null });
 }
 
@@ -32,7 +36,9 @@ public sealed class DysonChimeThrottle(TimeSpan window)
         while (true)
         {
             var last = Interlocked.Read(ref _lastTicks);
-            if (last != long.MinValue && nowTicks - last < _windowTicks)
+            // A clock stepped backwards (negative delta) re-opens the gate instead of muting until it catches up.
+            var delta = nowTicks - last;
+            if (last != long.MinValue && delta >= 0 && delta < _windowTicks)
                 return false;
 
             if (Interlocked.CompareExchange(ref _lastTicks, nowTicks, last) == last)

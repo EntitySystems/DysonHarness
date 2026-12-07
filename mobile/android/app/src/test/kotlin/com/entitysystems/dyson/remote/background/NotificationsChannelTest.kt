@@ -33,7 +33,8 @@ class NotificationsChannelTest {
         assertNotNull(attention)
         assertEquals(NotificationManager.IMPORTANCE_DEFAULT, attention.importance)
         assertEquals(Notifications.soundUri(app), attention.sound)
-        assertEquals("android.resource://${app.packageName}/${R.raw.meta_notify}", attention.sound.toString())
+        assertEquals("android.resource://${app.packageName}/raw/meta_notify", attention.sound.toString())
+        assertEquals(R.raw.meta_notify, app.resources.getIdentifier("meta_notify", "raw", app.packageName))
         assertEquals(AudioAttributes.USAGE_NOTIFICATION, attention.audioAttributes.usage)
         assertNull(manager.getNotificationChannel("attention"))
 

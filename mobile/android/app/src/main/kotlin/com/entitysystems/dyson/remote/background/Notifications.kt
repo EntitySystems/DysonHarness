@@ -62,8 +62,11 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
-    /** The bundled Dyson notify sound (`res/raw/meta_notify.mp3`, same bytes as the desktop chime). */
-    fun soundUri(context: Context): Uri = Uri.parse("android.resource://${context.packageName}/${R.raw.meta_notify}")
+    /**
+     * The bundled Dyson notify sound (`res/raw/meta_notify.mp3`, same bytes as the desktop chime). Name-based, not the numeric
+     * R id: the channel freezes this URI and resource ids can shift between builds.
+     */
+    fun soundUri(context: Context): Uri = Uri.parse("android.resource://${context.packageName}/raw/meta_notify")
 
     /**
      * The silent connection channel (LOW, no badge) and the attention channel (DEFAULT, [soundUri]). Idempotent; call from Application.onCreate.

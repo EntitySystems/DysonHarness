@@ -18,6 +18,7 @@ public class DysonMetaChimeTests
         Assert.False(DysonMetaChime.Applies(meta, Display("bad card", surface: Surface(revision: 0, lastError: "boom"))));
         Assert.False(DysonMetaChime.Applies(meta, Display("[spoken] hello")));
         Assert.False(DysonMetaChime.Applies(meta, Display(DysonVoiceMode.InputPrefix + "hello")));
+        Assert.False(DysonMetaChime.Applies(meta, Display(DysonMetaChime.VoiceNoticePrefix + "switched the screen to Plans")));
         Assert.False(DysonMetaChime.Applies(meta, new DysonAgentTurn
         {
             Kind = DysonAgentTurnKind.Normal,
@@ -77,6 +78,8 @@ public class DysonMetaChimeTests
         Assert.True(throttle.TryEnter(t0));
         Assert.False(throttle.TryEnter(t0 + TimeSpan.FromSeconds(1)));
         Assert.True(throttle.TryEnter(t0 + TimeSpan.FromSeconds(3.1)));
+        // A clock stepped backwards does not mute the chime until it catches up.
+        Assert.True(throttle.TryEnter(t0 - TimeSpan.FromMinutes(10)));
 
         var burst = new DysonChimeThrottle(DysonChimeThrottle.DefaultWindow);
         var entered = 0;
