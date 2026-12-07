@@ -341,6 +341,7 @@
 
 /* Messages float on the canvas; the feed list centres itself at 880px. */
 .meta-chat {
+  position: relative; /* anchors the feed's floating scroll-to-latest button */
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
