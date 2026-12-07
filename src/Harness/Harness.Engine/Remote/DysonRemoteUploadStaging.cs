@@ -85,19 +85,15 @@ public sealed class DysonRemoteUploadStaging
                     if (stale)
                         Directory.Delete(dir, recursive: true);
                 }
-                catch (IOException)
+                catch (Exception)
                 {
-                }
-                catch (UnauthorizedAccessException)
-                {
+                    // Best-effort sweep of another process's leftovers; never fail the singleton constructor.
                 }
             }
         }
-        catch (IOException)
+        catch (Exception)
         {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            // Same: an unreadable base directory only means nothing is swept.
         }
     }
 
