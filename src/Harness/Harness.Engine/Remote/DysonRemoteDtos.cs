@@ -54,7 +54,48 @@ public sealed record TurnDto(
     QuestionDto? Question,
     int? ImageCount = null,
     IReadOnlyList<string>? Comments = null,
-    IReadOnlyList<TurnImageDto>? Images = null);
+    IReadOnlyList<TurnImageDto>? Images = null,
+    IReadOnlyList<ToolCallDto>? ToolCalls = null,
+    IReadOnlyList<InterimTextDto>? InterimTexts = null);
+
+/// <summary>
+/// One tool call of a classic (non-Meta-root) turn (C27). <see cref="Status"/> is the <see cref="DysonToolCallStatus"/> name.
+/// <see cref="Round"/> is the 0-based model round. <see cref="IsError"/> and <see cref="Redacted"/> are true or omitted.
+/// </summary>
+public sealed record ToolCallDto(
+    string CallId,
+    string Name,
+    int Stage,
+    int Round,
+    string Status,
+    string? Summary = null,
+    string? ResultPreview = null,
+    bool? IsError = null,
+    DateTime? StartedUtc = null,
+    DateTime? CompletedUtc = null,
+    bool? Redacted = null);
+
+/// <summary>Assistant text written before or between tool rounds of a classic turn (C27), capped at 4,000 chars.</summary>
+public sealed record InterimTextDto(int Round, string Text);
+
+/// <summary><c>GetToolCall</c> result (C27): the <see cref="ToolCallDto"/> fields plus the raw arguments and result, each capped at 64 Ki chars.</summary>
+public sealed record ToolCallDetailDto(
+    string CallId,
+    string Name,
+    int Stage,
+    int Round,
+    string Status,
+    string ArgumentsJson,
+    string? Summary = null,
+    string? ResultPreview = null,
+    bool? IsError = null,
+    DateTime? StartedUtc = null,
+    DateTime? CompletedUtc = null,
+    bool? Redacted = null,
+    bool? ArgumentsTruncated = null,
+    string? Result = null,
+    bool? ResultTruncated = null,
+    string? ArgumentsError = null);
 
 /// <summary>One image attached to a user turn. <see cref="Url"/> is the presigned HTTPS GET URL while it is valid; null when the image has none (no file storage, or expired).</summary>
 public sealed record TurnImageDto(string FileName, string? Url);

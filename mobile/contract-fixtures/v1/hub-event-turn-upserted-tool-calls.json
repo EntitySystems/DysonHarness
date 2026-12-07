@@ -1,0 +1,22 @@
+[
+  "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
+  {
+    "id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+    "kind": "Normal",
+    "instruction": "Fix the backoff test",
+    "title": "Fixing backoff",
+    "startedUtc": "2026-11-29T10:05:00Z",
+    "toolCallCount": 1,
+    "toolCalls": [
+      {
+        "callId": "call_r0_a",
+        "name": "ShellExecute",
+        "stage": 1,
+        "round": 0,
+        "status": "Working",
+        "summary": "dotnet test --filter RetryTests",
+        "startedUtc": "2026-11-29T10:05:03Z"
+      }
+    ]
+  }
+]

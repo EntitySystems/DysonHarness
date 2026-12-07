@@ -98,6 +98,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
   - An unknown cursor id is a `HubException` `unknown_turn`; the client then reloads with no cursor.
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
 - New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
+- New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -130,7 +131,8 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts? }`.
+- `toolCalls?` and `interimTexts?` (C27) are sent for classic sessions only (not a root Meta session) and omitted when empty. See [C27](#c27-tool-call-log-classic-sessions).
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
 - `images?` (additive, `api` stays 1) is `{ fileName, url? }[]`, one per attached image in `imageCount` order, omitted when there are none. `url` is the presigned HTTPS GET URL (file storage, e.g. an S3 or storage.googleapis.com link) and is omitted when the image has none or it has expired; clients load it directly (not through the pinned host client) and fall back to the `imageCount` chip when it is missing or fails. Image bytes are still never sent over the hub.
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
@@ -223,6 +225,28 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - **Cursors** (`beforeTurnId`, `sinceTurnId`) resolve against the full turn list, so an id the client never received (a hidden turn) is still a valid cursor. Only an id absent from the session is `unknown_turn`.
 - The live feed never pushes a hidden turn for a root Meta session.
 
+<a id="c27-tool-call-log-classic-sessions"></a>
+**C27: tool-call log (classic sessions)**
+- For every session that is **not** a root Meta session (drones, planners, explores, Work roots, S10 agent logs), `TurnDto` carries the turn's tool calls and the assistant text written between tool rounds. Root Meta turns are unchanged (C26 hides tool calls). Additive: `api` stays 1, nulls are omitted.
+- `toolCalls?` is `[ToolCallDto]` in the engine's order (round, then call order), omitted when the turn has none. Before the engine tracks a round, its calls appear as `Queued`.
+  - `ToolCallDto` is `{ callId, name, stage, round, status, summary?, resultPreview?, isError?, startedUtc?, completedUtc?, redacted? }`.
+  - `callId`: the provider call id, unique within the turn. `name`: the catalog tool name (`ReadFile`, `ShellExecute`, ...). `stage`: the harness stage.
+  - `round`: the 0-based model round in the turn.
+  - `status`: `Queued`, `Working`, `Completed` or `Failed`. Clients render an unknown value as raw text.
+  - `summary?`: one line, at most 120 chars (`…` when cut), the desktop collapsed summary of the row.
+  - `resultPreview?`: terminal calls only; the first line of the result, at most 160 chars.
+  - `isError?`: true only when the result is an error. `redacted?`: true only when args and result are withheld (below).
+  - `startedUtc?`: when the call went `Working`. `completedUtc?`: when it ended. Clients compute the duration (`completedUtc - startedUtc`, or now minus `startedUtc` while `Working`).
+  - At most the **300** newest calls per turn are sent. A client shows `toolCallCount - toolCalls.length` older calls as "{1} earlier tool calls not shown".
+- `interimTexts?` is `[{ round, text }]`: the assistant's words before or between tool rounds, each capped at 4,000 chars (`…` when cut). A client draws, per round, the interim text, then that round's calls, and the final `assistantText` last. The engine commits an interim text after its round's tools finish, so live it appears above its calls once the round ends.
+- `GetToolCall(sessionId, turnId, callId)` returns `ToolCallDetailDto`: the `ToolCallDto` fields plus `argumentsJson` (raw, at most 65,536 UTF-16 chars, `argumentsTruncated?`), `result?` (at most 65,536 chars, `resultTruncated?`) and `argumentsError?`. Binary attachments, HTML visualizations and generated images are never sent. Works for any session (a root Meta session too). Errors (`HubException`): `unknown_session`, `unknown_turn`, `unknown_tool_call`. An old server answers "method does not exist"; clients show "details unavailable" and keep the previews.
+- **Redaction** (server side, before any field is built):
+  - Secure-data tools (`RequestSecureData`, `ListSecureDataKeys`, `WriteSecureDataToFile`, `DeleteSecureData`) are `redacted`: no previews, `summary` is the tool name only, and `GetToolCall` returns `argumentsJson` `{}` and `result` `[content not logged]`.
+  - A call whose `path` argument is a secret-looking file (the file-change rule `DysonFileChangeDiff.ShouldRedact`: `.env*`, `*.pem`, `*.key`, `secrets.*`, ...) is redacted the same way.
+  - Not masked (as on the desktop): a secret the model pasted into free-form arguments such as `ShellExecute.command`. A paired device is already trusted with the transcript.
+- **Live and reconnect: no new event.** Every tool status change (Queued, Working, terminal) already pushes `TurnUpserted` (250 ms throttle, leading and trailing), so a call's start and result arrive within 250 ms. Catch-up is unchanged: `toolCalls` and `interimTexts` are on every `TurnDto`, so `GetConversation` pages carry the log. Clients refetch an expanded call's detail when its `status` changes.
+- Fixtures: `hub-conversation-tool-calls.json`, `hub-tool-call.json`, `hub-event-turn-upserted-tool-calls.json`.
+
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
 
@@ -240,7 +264,6 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 **Follow-ups (not v1):**
 - Blocking `AskQuestion` / `PromptUserDialog` answers.
 - `RequestSecureData`.
-- Tool-call detail.
 - Todo lists and scratch.
 - File attachments (images shipped in C23).
 - Mode switching (model and effort switching shipped in C24).

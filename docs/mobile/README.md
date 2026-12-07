@@ -82,6 +82,14 @@ Every new topic updates this table.
 
 iOS (future app): `struct Topic<T>: Hashable { name, buffer }` plus an `enum Topics` with the same names; `AppEventBus` keeps `[String: [UUID: continuation]]` under one lock, `subscribe` returns one `AsyncStream` per subscriber with `.bufferingNewest(topic.buffer)` and removes it (and the topic key when last) in `onTermination`; `publish` yields to each continuation and drops the event when there are none. Current values live in `@Observable` models.
 
+## Tool log (F43, Android)
+
+Classic sessions (not the Meta root; S10 agent logs included) show the live tool-call log (LAYOUT S6.d9, contract C27):
+- The feed is built once by the pure `feedEntries(...)` (`conversation/ConversationScreen.kt`) into `FeedEntry` items (turn head, interim text, call row, log header, turn tail, chip, pending). The `LazyColumn` and the follow logic (`feedKeys()`, `expectedItems`) both consume that list, so the item count and last key cannot drift. A Meta root still gets one item per turn. A new per-turn kind (for example an A2UI surface) adds a `FeedEntry` subtype rather than a second splitting scheme.
+- Rows live in `conversation/ToolLog.kt`. Expansion state (`expandedCalls`, `expandedTurnLogs`) and the loaded details (`toolDetails`) are UI state in the `ConversationViewModel` `StateFlow`; `GetToolCall` is an invocation fetched on first expand and again when the call's status changes.
+- No new bus topic: `TurnUpserted` already reaches the ViewModel through `Topics.session(id)`. The topic table above is unchanged.
+- Copy uses the platform clipboard (`LocalClipboard` + `ClipData`), the app's first clipboard use, with `ClipDescription.EXTRA_IS_SENSITIVE` set so Android 13+ hides the preview.
+
 ## Background connection and notifications (Android)
 
 Plan 443. Classes live in `background/`; settings are S12 (F34–F37).

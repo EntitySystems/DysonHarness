@@ -14,11 +14,14 @@ import com.entitysystems.dyson.remote.protocol.ModelOptionDto
 import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.SessionModelDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.parseUtc
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +34,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 const val MAX_MESSAGE_CHARS = 20_000
 // ponytail: at most 20 agent chips are kept, the oldest drop; upgrade path: a "Show earlier" row if users ask.
@@ -48,6 +55,8 @@ interface ConversationHub {
     suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit>
     suspend fun getSessionModel(sessionId: String): HubResult<SessionModelDto>
     suspend fun setSessionModel(sessionId: String, slug: String, effort: String?): HubResult<SessionModelDto>
+    /** C27: full args and result of one tool call of a classic session. */
+    suspend fun getToolCall(sessionId: String, turnId: String, callId: String): HubResult<ToolCallDetailDto>
 }
 
 fun RemoteHub.asConversationHub(): ConversationHub {
@@ -65,6 +74,7 @@ fun RemoteHub.asConversationHub(): ConversationHub {
         override suspend fun getSessionModel(sessionId: String) = hub.getSessionModel(sessionId)
         override suspend fun setSessionModel(sessionId: String, slug: String, effort: String?) = hub.setSessionModel(sessionId, slug, effort)
         override suspend fun cancelPrompt(sessionId: String) = hub.cancelPrompt(sessionId)
+        override suspend fun getToolCall(sessionId: String, turnId: String, callId: String) = hub.getToolCall(sessionId, turnId, callId)
         override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?) =
             hub.answerQuestion(sessionId, questionId, selected, customText)
     }
@@ -102,16 +112,46 @@ class ConversationActions(
     val onModelSelect: (String) -> Unit,
     val onModelEffort: (String) -> Unit,
     val onModelApply: () -> Unit,
+    /** C27: (turnId, callId) expands or collapses one tool-call row; the first expand loads its detail. */
+    val onToggleCall: (String, String) -> Unit,
+    /** C27: turnId; expands or collapses a completed turn's tool log (the header row). */
+    val onToggleTurnLog: (String) -> Unit,
 ) {
     companion object {
-        val None = ConversationActions({}, {}, {}, {}, {}, {}, {})
+        val None = ConversationActions({}, {}, {}, {}, {}, {}, {}, { _, _ -> }, {})
     }
 }
 
 fun ConversationViewModel.actions() = ConversationActions(
     onImages = ::onImages, onRemoveImage = ::onRemoveImage, onModelOpen = ::onModelOpen, onModelDismiss = ::onModelDismiss,
     onModelSelect = ::onModelSelect, onModelEffort = ::onModelEffort, onModelApply = ::onModelApply,
+    onToggleCall = ::onToggleCall, onToggleTurnLog = ::onToggleTurnLog,
 )
+
+/** Key of a tool call in [ConversationUiState.expandedCalls] and [ConversationUiState.toolDetails]. */
+fun toolCallKey(turnId: String, callId: String) = "$turnId/$callId"
+
+/** C27: what an expanded tool-call row shows below its preview. */
+sealed interface DetailState {
+    data object Loading : DetailState
+
+    /** [prettyArgs] is [ToolCallDetailDto.argumentsJson] pretty-printed (raw on a parse failure); [forStatus] is the row status it was fetched for. */
+    data class Loaded(val dto: ToolCallDetailDto, val prettyArgs: String, val forStatus: String) : DetailState
+
+    /** The fetch failed, or the server is too old for GetToolCall: keep showing the previews. */
+    data object Unavailable : DetailState
+}
+
+private val prettyJson = Json { prettyPrint = true }
+
+/** Pretty-printed JSON, or [text] unchanged when it does not parse. */
+internal fun prettyPrintJson(text: String): String = try {
+    prettyJson.encodeToString(JsonElement.serializer(), prettyJson.parseToJsonElement(text))
+} catch (_: SerializationException) {
+    text
+} catch (_: IllegalArgumentException) {
+    text
+}
 
 /** S6.d7: a drone the Meta root started, shown after [afterTurnId] (the newest turn when it arrived; null: no turn yet). Live-only. */
 data class AgentChip(val id: String, val subagentId: Int, val title: String?, val afterTurnId: String?)
@@ -138,6 +178,12 @@ data class ConversationUiState(
     val attachError: Boolean = false,
     val model: ModelUiState = ModelUiState(),
     val agentChips: List<AgentChip> = emptyList(),
+    /** C27: expanded tool-call rows, keyed [toolCallKey]. Kept across resync. */
+    val expandedCalls: Set<String> = emptySet(),
+    /** C27: turn ids whose tool log is expanded (older completed turns are collapsed by default). */
+    val expandedTurnLogs: Set<String> = emptySet(),
+    /** C27: detail per [toolCallKey]; present once a row was expanded. */
+    val toolDetails: Map<String, DetailState> = emptyMap(),
 ) {
     /** ponytail: before the first SessionStatus event, a trailing unfinished turn is the only busy signal; ceiling: one status push late. */
     val isBusy: Boolean get() = busy ?: (turns.lastOrNull()?.let { it.completedUtc == null } ?: false)
@@ -168,9 +214,14 @@ class ConversationViewModel(
     private val now: () -> Instant = Instant::now,
     /** S6.d7: drones started by this Meta root; empty for every other session. */
     agentStarts: Flow<MetaAgentsEvent.Started> = emptyFlow(),
+    /** Pretty-printing of tool arguments runs here, off the main thread. */
+    private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ConversationUiState())
     val state: StateFlow<ConversationUiState> = _state.asStateFlow()
+
+    /** Tool-call keys with a GetToolCall in flight (main thread only). */
+    private val fetching = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -275,7 +326,69 @@ class ConversationViewModel(
             }
             s.copy(turns = list, pending = pending)
         }
+        refetchChangedCalls(turns)
     }
+
+    // Tool log (C27)
+
+    private fun callStatus(turnId: String, callId: String): String? =
+        _state.value.turns.firstOrNull { it.id == turnId }?.toolCalls?.firstOrNull { it.callId == callId }?.status
+
+    /** A pushed or resynced turn changed the status of an expanded call the detail was loaded for: fetch it again. */
+    private fun refetchChangedCalls(turns: List<TurnDto>) {
+        val s = _state.value
+        if (s.expandedCalls.isEmpty()) return
+        for (t in turns) for (c in t.toolCalls) {
+            val key = toolCallKey(t.id, c.callId)
+            val d = s.toolDetails[key]
+            if (key in s.expandedCalls && d is DetailState.Loaded && d.forStatus != c.status) fetchDetail(t.id, c.callId)
+        }
+    }
+
+    fun onToggleCall(turnId: String, callId: String) {
+        val key = toolCallKey(turnId, callId)
+        val s = _state.value
+        if (key in s.expandedCalls) {
+            _state.update { it.copy(expandedCalls = it.expandedCalls - key) }
+            return
+        }
+        _state.update { it.copy(expandedCalls = it.expandedCalls + key) }
+        val d = s.toolDetails[key]
+        val current = callStatus(turnId, callId)
+        if (d == null || d is DetailState.Unavailable || (d is DetailState.Loaded && d.forStatus != current)) fetchDetail(turnId, callId)
+    }
+
+    fun onToggleTurnLog(turnId: String) =
+        _state.update { it.copy(expandedTurnLogs = if (turnId in it.expandedTurnLogs) it.expandedTurnLogs - turnId else it.expandedTurnLogs + turnId) }
+
+    /**
+     * Loads the detail. A status change during the call (a push the in-flight guard skipped) is caught by the re-check, so the
+     * detail ends up for the newest status. A failed call (incl. an old server without GetToolCall) is [DetailState.Unavailable].
+     */
+    private fun fetchDetail(turnId: String, callId: String) {
+        val key = toolCallKey(turnId, callId)
+        if (!fetching.add(key)) return
+        if (_state.value.toolDetails[key] !is DetailState.Loaded) setDetail(key, DetailState.Loading)
+        viewModelScope.launch {
+            try {
+                while (true) {
+                    val forStatus = callStatus(turnId, callId)
+                    when (val r = hub.getToolCall(sessionId, turnId, callId)) {
+                        is HubResult.Ok -> {
+                            val pretty = withContext(workDispatcher) { prettyPrintJson(r.value.argumentsJson) }
+                            setDetail(key, DetailState.Loaded(r.value, pretty, forStatus.orEmpty()))
+                        }
+                        else -> { setDetail(key, DetailState.Unavailable); return@launch }
+                    }
+                    if (key !in _state.value.expandedCalls || callStatus(turnId, callId) == forStatus) return@launch
+                }
+            } finally {
+                fetching.remove(key)
+            }
+        }
+    }
+
+    private fun setDetail(key: String, d: DetailState) = _state.update { it.copy(toolDetails = it.toolDetails + (key to d)) }
 
     fun onDraftChange(text: String) = _state.update { it.copy(draft = text.take(MAX_MESSAGE_CHARS)) }
 

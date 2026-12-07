@@ -1,9 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using DysonHarness;
 
-namespace Harness.UI.UiHost;
+namespace DysonHarness;
 
 /// <summary>Pure parse/summary helpers for tool-call row UI variants.</summary>
 public static class DysonToolCallUi

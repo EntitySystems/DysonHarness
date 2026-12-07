@@ -14,6 +14,7 @@ public sealed class DysonToolCallStatusChangedEventArgs : EventArgs
 public sealed class DysonAgentTurn
 {
     private readonly List<DysonTrackedToolCall> _tracked = [];
+    private readonly object _trackedGate = new();
 
     /// <summary>Stable turn identity for persistence / UI binding.</summary>
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -339,14 +340,28 @@ public sealed class DysonAgentTurn
     /// <summary>Build TrackedToolCalls from ToolCalls (Queued). Call before RunStagedAsync.</summary>
     public void PrepareTrackedCalls()
     {
-        _tracked.Clear();
-        foreach (var call in ToolCalls)
+        List<DysonTrackedToolCall> added = [];
+        lock (_trackedGate)
         {
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            _tracked.Add(tracked);
-            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
+            _tracked.Clear();
+            foreach (var call in ToolCalls)
+            {
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                _tracked.Add(tracked);
+                added.Add(tracked);
+            }
         }
+
+        foreach (var tracked in added)
+            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
+    }
+
+    /// <summary>Thread-safe copy of <see cref="TrackedToolCalls"/> for readers off the scheduler thread (remote projection).</summary>
+    public DysonTrackedToolCall[] SnapshotTrackedToolCalls()
+    {
+        lock (_trackedGate)
+            return [.. _tracked];
     }
 
     /// <summary>
@@ -355,21 +370,28 @@ public sealed class DysonAgentTurn
     /// </summary>
     public void PrepareAdditionalTrackedCalls()
     {
-        var existing = _tracked
-            .Select(t => t.Call.CallId)
-            .ToHashSet(StringComparer.Ordinal);
-
-        foreach (var call in ToolCalls)
+        List<DysonTrackedToolCall> added = [];
+        lock (_trackedGate)
         {
-            if (string.IsNullOrEmpty(call.CallId) || existing.Contains(call.CallId))
-                continue;
+            var existing = _tracked
+                .Select(t => t.Call.CallId)
+                .ToHashSet(StringComparer.Ordinal);
 
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            _tracked.Add(tracked);
-            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
-            existing.Add(call.CallId);
+            foreach (var call in ToolCalls)
+            {
+                if (string.IsNullOrEmpty(call.CallId) || existing.Contains(call.CallId))
+                    continue;
+
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                _tracked.Add(tracked);
+                added.Add(tracked);
+                existing.Add(call.CallId);
+            }
         }
+
+        foreach (var tracked in added)
+            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
     }
 
     /// <summary>Restores tracked rows from a persisted tool-state snapshot (no status events).</summary>
@@ -377,17 +399,20 @@ public sealed class DysonAgentTurn
     {
         ArgumentNullException.ThrowIfNull(trackedRows);
 
-        _tracked.Clear();
         var byId = ToolCalls.ToDictionary(c => c.CallId, StringComparer.Ordinal);
-        foreach (var row in trackedRows)
+        lock (_trackedGate)
         {
-            if (!byId.TryGetValue(row.CallId, out var call))
-                continue;
+            _tracked.Clear();
+            foreach (var row in trackedRows)
+            {
+                if (!byId.TryGetValue(row.CallId, out var call))
+                    continue;
 
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            tracked.RestoreState(row.Status, row.Result);
-            _tracked.Add(tracked);
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                tracked.RestoreState(row.Status, row.Result, row.StartedUtc);
+                _tracked.Add(tracked);
+            }
         }
     }
 
@@ -752,7 +777,8 @@ public sealed class DysonAgentTurn
             {
                 var tracked = new DysonTrackedToolCall { Call = call };
                 tracked.Attach(this);
-                _tracked.Add(tracked);
+                lock (_trackedGate)
+                    _tracked.Add(tracked);
                 trackedIds.Add(call.CallId);
                 NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
 
