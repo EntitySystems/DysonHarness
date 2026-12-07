@@ -5800,6 +5800,7 @@ public sealed class DysonUiHost : IAsyncDisposable
                     RememberParentId(child, child.Parent?.PersistenceId);
                     EnsureRegistered(child);
                 },
+                runReportWatch: true,
                 cancellationToken)
             .ConfigureAwait(false);
         if (hydrated.IsError)

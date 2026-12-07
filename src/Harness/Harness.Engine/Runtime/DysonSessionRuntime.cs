@@ -728,6 +728,9 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
                         RememberParentId(child, child.Parent?.PersistenceId);
                         EnsureRegistered(child);
                     },
+                    // The runtime does not consume InterruptEnqueued; recovery already logged the parent report.
+                    // A UI host that hydrates the same tree afterwards runs the (idempotent) watch.
+                    runReportWatch: false,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (hydrated.IsError)

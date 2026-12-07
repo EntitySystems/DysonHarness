@@ -914,19 +914,24 @@ public abstract class DysonAgentSession
     /// <c>RuntimeId</c>, even when a child fails to load. Already registered children are reused, so a repeat call is
     /// a no-op. <paramref name="loadChild"/> loads one child by persistence id (the host's load path, without
     /// re-entering a non-reentrant gate); <paramref name="onRestored"/> lets the host register it. Per-child failures
-    /// are skipped and returned as one joined error. The report watch runs once per newly linked child, and only
-    /// while this session is Active, so restoring an Interrupted drone does not wake it with its workers' restart reports.
+    /// are skipped and returned as one joined error. A row whose <c>RuntimeId</c> is already taken by a different session
+    /// (duplicate ids written before the next-id bump existed) is skipped without loading and logged. When
+    /// <paramref name="runReportWatch"/> is true (hosts that consume <see cref="InterruptEnqueued"/>), the restore-time
+    /// report watch runs per child only while this session is Active, so restoring an Interrupted drone does not wake it
+    /// with its workers' restart reports. The watch is idempotent (an accepted synthetic report is not re-sent).
     /// </summary>
     /// <remarks>ponytail: eager whole-tree load (one host load per descendant); lazy per-node load is the upgrade if big trees open slowly.</remarks>
     public Task<VoidResult<string>> HydratePersistedChildrenAsync(
         Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
         Action<DysonAgentSession>? onRestored,
+        bool runReportWatch = true,
         CancellationToken cancellationToken = default) =>
-        HydratePersistedChildrenAsync(loadChild, onRestored, depth: 0, cancellationToken);
+        HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth: 0, cancellationToken);
 
     private async Task<VoidResult<string>> HydratePersistedChildrenAsync(
         Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
         Action<DysonAgentSession>? onRestored,
+        bool runReportWatch,
         int depth,
         CancellationToken cancellationToken)
     {
@@ -951,10 +956,15 @@ public abstract class DysonAgentSession
             try
             {
                 DysonAgentSession child;
-                var alreadyRegistered = TryGetSubagent(row.RuntimeId, out var registered)
-                    && registered.PersistenceId == row.Id;
+                var alreadyRegistered = TryGetSubagent(row.RuntimeId, out var registered);
                 if (alreadyRegistered)
                 {
+                    if (registered.PersistenceId != row.Id)
+                    {
+                        AppendLog($"restore: skipped subagent '{row.Title ?? row.Id.ToString()}' ({row.Id}): id {row.RuntimeId} is already taken by {registered.PersistenceId}");
+                        continue;
+                    }
+
                     child = registered;
                 }
                 else
@@ -974,15 +984,17 @@ public abstract class DysonAgentSession
 
                 // Grandchildren first: the watch's IsAwaitingDescendants must see the real subtree.
                 var nested = await child
-                    .HydratePersistedChildrenAsync(loadChild, onRestored, depth + 1, cancellationToken)
+                    .HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth + 1, cancellationToken)
                     .ConfigureAwait(false);
                 if (nested.IsError)
                     errors.Add(nested.Error);
 
-                // Restore-time watch once per newly linked child, and only under an Active parent: an Interrupted
-                // drone is not woken on every restart by its workers' restart reports (they stay Interrupted and
-                // resumable; the drone sees them via ListSubagents / WaitForSubagent once messaged).
-                if (!alreadyRegistered && Status == DysonSessionStatus.Active)
+                // Only under an Active parent: an Interrupted drone is not woken on every restart by its workers'
+                // restart reports (they stay Interrupted and resumable; the drone sees them via ListSubagents /
+                // WaitForSubagent once messaged).
+                // An already linked live child is re-checked only when terminal (the synthetic report is idempotent),
+                // so a runtime-only first load is still reported once and an idle Active child is not re-reminded.
+                if (runReportWatch && Status == DysonSessionStatus.Active && (!alreadyRegistered || child.IsTerminal))
                     await child.ApplyChildReportWatchAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -4512,7 +4524,11 @@ public abstract class DysonAgentSession
         {
             // Completed / Failed / Blocked / Interrupted: restore the last report so the roster and a
             // later WaitForSubagent see it. The report watch decides on its own whether to synthesize.
-            LastReportSummary = LastStatusReason(state.Logs, stoppedOnly: false) ?? LastReportSummary;
+            var reason = LastStatusReason(state.Logs, stoppedOnly: false);
+            // Recovery logs the interruption code; reports and the roster use the readable text.
+            LastReportSummary = reason == DysonTurnInterruptionReasons.ApplicationRestart
+                ? DysonChildReportWatch.ApplicationRestartReason
+                : reason ?? LastReportSummary;
         }
 
         if (IsTerminal)

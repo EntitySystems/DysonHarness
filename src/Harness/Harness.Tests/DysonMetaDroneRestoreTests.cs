@@ -132,6 +132,41 @@ public class DysonMetaDroneRestoreTests
         Assert.Equal(3, drone.SubSessions.Count);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Interrupted_child_under_active_root_is_reported_once_only_when_the_watch_runs(bool runReportWatch)
+    {
+        var accessor = DysonTempDb.OpenMemoryAccessor(out SqliteConnection conn);
+        using var _keepAlive = conn;
+        var sessions = DysonTempDb.Sessions(accessor);
+        var rootId = await CreateAsync(sessions, 0, null, DysonAgentModes.MetaAgent, "root", DysonSessionStatus.Active);
+        var droneId = await CreateAsync(sessions, 1, rootId, DysonAgentModes.MetaAgentDrone, "drone", DysonSessionStatus.Active);
+        // Duplicate RuntimeId written before the next-id bump existed: skipped without loading.
+        var duplicateId = await CreateAsync(sessions, 1, rootId, DysonAgentModes.Explore, "duplicate", DysonSessionStatus.Completed);
+        Assert.True((await new DysonSessionRecoveryService(sessions).RecoverAsync()).IsSuccess);
+
+        var root = await RestoreRootAsync(sessions, rootId);
+        var calls = new List<Guid>();
+        var hydrated = await root.HydratePersistedChildrenAsync(Loader(sessions, calls), null, runReportWatch);
+        Assert.True(hydrated.IsSuccess, hydrated.IsError ? hydrated.Error : null);
+        Assert.DoesNotContain(duplicateId, calls);
+        Assert.True(root.TryGetSubagent(1, out var drone));
+        Assert.Equal(droneId, drone.PersistenceId);
+        Assert.Equal(DysonSessionStatus.Interrupted, drone.Status);
+        Assert.Equal(DysonChildReportWatch.ApplicationRestartReason, drone.LastReportSummary);
+
+        Assert.Equal(runReportWatch, root.TryDequeueInterrupt(out var failed));
+        if (runReportWatch)
+            Assert.Equal(DysonAgentInterruptKind.SubagentFailed, failed.Kind);
+
+        // A second (UI) hydrate after a runtime-only load reports once; a repeat does not re-report.
+        Assert.True((await root.HydratePersistedChildrenAsync(Loader(sessions), null)).IsSuccess);
+        Assert.Equal(!runReportWatch, root.TryDequeueInterrupt(out _));
+        Assert.True((await root.HydratePersistedChildrenAsync(Loader(sessions), null)).IsSuccess);
+        Assert.False(root.TryDequeueInterrupt(out _));
+    }
+
     private sealed record Tree(Guid RootId, Guid DroneId, Guid WorkerId, Guid ReviewId, Guid ExploreId);
 
     /// <summary>Meta root → drone (Completed) → worker (Completed), Bug Review (Active → Interrupted by recovery), Explore (Failed).</summary>
