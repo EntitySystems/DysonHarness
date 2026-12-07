@@ -99,6 +99,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
 - New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
 - New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
+- New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -131,14 +132,15 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments?, images?, toolCalls?, interimTexts?, actions? }`.
+- `actions?` (C28) is `[{ label, func, runsOn }]` on root Meta turns that carry message action buttons. See [C28](#c28-c32-message-actions-and-file-viewer).
 - `toolCalls?` and `interimTexts?` (C27) are sent for classic sessions only (not a root Meta session) and omitted when empty. See [C27](#c27-tool-call-log-classic-sessions).
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
 - `images?` (additive, `api` stays 1) is `{ fileName, url? }[]`, one per attached image in `imageCount` order, omitted when there are none. `url` is the presigned HTTPS GET URL (file storage, e.g. an S3 or storage.googleapis.com link) and is omitted when the image has none or it has expired; clients load it directly (not through the pinned host client) and fall back to the `imageCount` chip when it is missing or fails. Image bytes are still never sent over the hub.
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
-- v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
 
 ### Meta panel (additive)
 
@@ -246,6 +248,35 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
   - Not masked (as on the desktop): a secret the model pasted into free-form arguments such as `ShellExecute.command`. A paired device is already trusted with the transcript.
 - **Live and reconnect: no new event.** Every tool status change (Queued, Working, terminal) already pushes `TurnUpserted` (250 ms throttle, leading and trailing), so a call's start and result arrive within 250 ms. Catch-up is unchanged: `toolCalls` and `interimTexts` are on every `TurnDto`, so `GetConversation` pages carry the log. Clients refetch an expanded call's detail when its `status` changes.
 - Fixtures: `hub-conversation-tool-calls.json`, `hub-tool-call.json`, `hub-event-turn-upserted-tool-calls.json`.
+
+<a id="c28-c32-message-actions-and-file-viewer"></a>
+**C28-C32: message actions and file viewer (plan 464)**
+
+All additive: `api` stays 1, nulls are omitted, old servers answer the new methods with a `HubException` (clients show `feature_unavailable`) and send no `actions` (no buttons).
+
+*C28: `TurnDto.actions?`*
+- Root Meta turns with conversation actions (`PostConversationMessage` / `PostUserQuestion` / `UpdateUserQuestion` `actions`, at most 8) carry `[{ label, func, runsOn }]`: `label` is the button name, `func` the func key.
+- `runsOn` is `phone` or `pc`, computed by the server from the lexical rule `DysonBuiltInConversationActions.Classify(func)`: the five built-ins with a legal payload (`open_plan:{id}`, `open_scratch:{id}`, `open_file:{path}`, `open_folder:{path}`, `open_url:{http(s) url}`) are `phone`; a reserved prefix with an illegal payload, a registered custom func and any future built-in kind are `pc`.
+- Voice-input turns carry no actions (same rule as the desktop Meta chat).
+- Clients treat an unknown `runsOn` as `pc`, re-validate `phone` funcs lexically (a failure renders the button PC-only) and never invoke a `pc` func: it renders disabled with a PC icon and the accessibility label "Runs on PC only".
+
+*C29: `GetScratchFile(workDirectoryId, scratchId)`* returns `{ id, title, markdown, updatedUtc }` (body at most 131,072 chars). Errors: `unknown_work_directory`, `unknown_scratch`.
+
+*C30: `GetWorkFile(workDirectoryId, relativePath)`* returns `WorkFileDto { relativePath, fileName, kind, contentType?, size, modifiedUtc, text?, textTruncated?, lineCount?, mediaToken?, etag?, width?, height? }`.
+- `relativePath` follows the `open_file:` rules (not rooted, no `..`); the server then requires the real path (links resolved) to sit under the real work root. Errors: `unknown_work_directory`, `invalid_path`, `file_not_found`.
+- `kind`, in the desktop viewer's order: `zip`, `audio` / `video` (desktop audio/video extensions plus the known-unplayable avi, wmv, flv, mpg, mpeg, wma), `pdf`, `image` (desktop image types; SVG stays text; heic/heif only when Magick decodes it natively), `binary`, `markdown` / `text`, and `tooLarge` (an image over 150 MP, an edge over 30,000 px or a file over 64 MiB). Clients render an unknown kind as an info card.
+- Text kinds: `text` is the first 256 KiB of UTF-8, cut on a char boundary; `textTruncated` and `lineCount` describe the inline text.
+- `image`: `mediaToken`, `etag` and the source `width` / `height` (header read, no pixel decode). `audio` / `video`: `mediaToken`.
+- `etag` is `"r1-" + hex(SHA-256(realPath|size|mtimeUtcTicks))[0..32]`; `r1` is the rendition version (bumped when the 1080 px / quality policy changes).
+
+*C31: `ListWorkDirectoryEntries(workDirectoryId, relativePath)`* returns `{ relativePath, parent?, entries: [{ name, relativePath, isDirectory, size?, modifiedUtc? }], truncated }`. `""` or `.` is the work root (`parent` omitted). Folders first, at most 1,000 entries, same containment as C30.
+
+*C32: `GET /api/remote/media/{token}`* (bearer device auth, like the hub).
+- Tokens come from `GetWorkFile`: 32 random bytes base64url, bound to the device, work directory, path and kind; sliding 15 min (renewed on each successful request), absolute 12 h, in memory (lost on a desktop restart). Another device's token, an unknown or expired token, a missing file or a path escape (re-resolved on every request) are all `404`. On a `404` the client calls `GetWorkFile` once for a fresh token.
+- Audio / video: the file as is (no transcoding) with HTTP Range: `200` + `Accept-Ranges: bytes` without `Range`; `206` + `Content-Range` for one satisfiable range (`bytes=a-b`, `bytes=a-`, `bytes=-n`); `416` + `Content-Range: bytes */size` when unsatisfiable; a multi-range request gets the full `200`. `ETag` / `Last-Modified` are sent, so `If-Range` works.
+- Image: recompressed on **every** request (no PC cache): auto-oriented, metadata stripped, long edge at most 1080 px (never upscaled), JPEG q82, or WebP q82 when the image has alpha; animated GIFs show frame 1. `ETag` is the C30 `etag`, `Cache-Control: private, no-cache`; `If-None-Match` equal is `304` without decoding; `Range` is ignored. Over the C30 caps is `413`; a decode failure is `422` (the original is never sent); a busy encoder (2 at a time, 10 s wait) or a 20 s timeout is `503` + `Retry-After: 2`.
+- Clients fetch media only through the pinned client with the bearer header (never hand the URL to a platform player), and never log the token path.
+- Fixtures: `hub-event-turn-upserted-actions.json`, `hub-scratch-file.json`, `hub-work-file-*.json`, `hub-work-directory-entries.json`.
 
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.

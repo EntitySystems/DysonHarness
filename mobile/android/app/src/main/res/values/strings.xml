@@ -60,8 +60,18 @@
     <string name="conv_status_idle">Idle</string>
     <string name="conv_stop">Stop</string>
     <string name="conv_tool_calls">%1$d tool calls</string>
+    <string name="dir_empty">This folder is empty</string>
+    <string name="dir_truncated">Showing the first 1000 entries</string>
     <string name="drawer_all_sessions">All sessions</string>
     <string name="drawer_current">Current work directory</string>
+    <string name="feature_unavailable">Not available on this desktop version. Update Dyson on the PC.</string>
+    <string name="file_copied">Copied</string>
+    <string name="file_copy">Copy</string>
+    <string name="file_info_size_type">%1$s · %2$s</string>
+    <string name="file_show_rendered">Show rendered</string>
+    <string name="file_show_source">Show source</string>
+    <string name="file_too_large">Too large to show on the phone</string>
+    <string name="file_truncated">Showing the first 256 KB</string>
     <string name="hosts_about">About</string>
     <string name="hosts_discovery_failed">Couldn\'t search the network.</string>
     <string name="hosts_empty_body">Make sure both devices are on the same Wi-Fi and that Settings › Remote access is on in Dyson on the desktop. You can also enter the address yourself.</string>
@@ -89,6 +99,12 @@
     <string name="manual_host_hint">192.168.1.10 or name.local</string>
     <string name="manual_port">Port</string>
     <string name="manual_title">Enter address</string>
+    <string name="media_buffering">Buffering</string>
+    <string name="media_error">Couldn\'t load this file</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_play">Play</string>
+    <string name="media_seek">Seek</string>
+    <string name="media_unplayable">Can\'t play on phone</string>
     <string name="meta_agent_toggle_activity">Show more or less activity</string>
     <string name="meta_agents_empty_body">Drones the Meta Agent starts show up here.</string>
     <string name="meta_agents_empty_title">No agents yet</string>
@@ -132,6 +148,8 @@
     <string name="notif_rationale">Get notified when an agent asks you something.</string>
     <string name="notif_reconnecting">Reconnecting to %1$s…</string>
     <string name="notif_run_done">%1$s finished</string>
+    <string name="open_in_explorer">Open in Explorer</string>
+    <string name="open_on_pc">Open on PC</string>
     <string name="pair_code_hint">Check the desktop shows this code.</string>
     <string name="pair_code_label">Pairing code</string>
     <string name="pair_denied_body">The desktop user denied access.</string>
@@ -153,6 +171,8 @@
     <string name="pair_unreachable_body">Check that Dyson is running on the desktop with Settings › Remote access on, and that both devices are on the same network.</string>
     <string name="pair_unreachable_title">Can\'t reach %1$s</string>
     <string name="pair_waiting_title">Approve on %1$s</string>
+    <string name="pc_only">Runs on PC only</string>
+    <string name="pc_only_hint">Open this on your PC</string>
     <string name="plan_comment_action">Comment</string>
     <string name="plan_comment_add">Add comment</string>
     <string name="plan_comment_discard">Discard all</string>
@@ -176,6 +196,7 @@
     <string name="question_other">Other answer</string>
     <string name="question_submit">Submit</string>
     <string name="question_submitting">Submitting…</string>
+    <string name="scratch_title">Scratch file</string>
     <string name="sessions_busy">Busy</string>
     <string name="sessions_empty_body">Start a session in Dyson on the desktop.</string>
     <string name="sessions_empty_title">No sessions</string>

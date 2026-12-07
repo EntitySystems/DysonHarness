@@ -6,12 +6,15 @@ import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
+import com.entitysystems.dyson.remote.protocol.ScratchFileDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryListingDto
+import com.entitysystems.dyson.remote.protocol.WorkFileDto
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -35,6 +38,17 @@ class RemoteHub(private val manager: HubConnectionManager) {
     suspend fun listMetaAgents(sessionId: String) = call(MetaAgentsDto.serializer(), "ListMetaAgents", sessionId)
     suspend fun listPlans(workDirectoryId: String) = call(ListSerializer(PlanDto.serializer()), "ListPlans", workDirectoryId)
     suspend fun getPlan(workDirectoryId: String, planId: Long) = call(PlanDetailDto.serializer(), "GetPlan", workDirectoryId, planId)
+
+    // File viewer (C29-C31): read-only. An old server answers "method does not exist" as [HubResult.Failed] (feature unavailable).
+    suspend fun getScratchFile(workDirectoryId: String, scratchId: Long) =
+        call(ScratchFileDto.serializer(), "GetScratchFile", workDirectoryId, scratchId)
+
+    /** C30: metadata, inline text (first 256 KiB) or a media token for `GET /api/remote/media/{token}` (C32). */
+    suspend fun getWorkFile(workDirectoryId: String, relativePath: String) =
+        call(WorkFileDto.serializer(), "GetWorkFile", workDirectoryId, relativePath)
+
+    suspend fun listWorkDirectoryEntries(workDirectoryId: String, relativePath: String) =
+        call(WorkDirectoryListingDto.serializer(), "ListWorkDirectoryEntries", workDirectoryId, relativePath)
 
     suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
         call(ConversationDto.serializer(), "GetConversation", sessionId, beforeTurnId, sinceTurnId, limit)

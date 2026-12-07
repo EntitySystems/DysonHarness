@@ -90,6 +90,17 @@ Classic sessions (not the Meta root; S10 agent logs included) show the live tool
 - No new bus topic: `TurnUpserted` already reaches the ViewModel through `Topics.session(id)`. The topic table above is unchanged.
 - Copy uses the platform clipboard (`LocalClipboard` + `ClipData`), the app's first clipboard use, with `ClipDescription.EXTRA_IS_SENSITIVE` set so Android 13+ hides the preview.
 
+## Message actions and file viewer (F44–F46, Android)
+
+Plan 464; contract C28–C32 in [docs/remote/README.md](../remote/README.md#c28-c32-message-actions-and-file-viewer); LAYOUT S6.d10 and S13.
+
+- **Action row (S6.d10).** A Meta turn's `actions` render as a `FeedEntry.Actions` item (key `x-<turnId>`) after the turn's own entries, built by the same `feedEntries(...)`. `files/FuncRouter.kt` parses the five phone built-ins (`open_plan:`, `open_scratch:`, `open_file:`, `open_folder:`, `open_url:`) with the desktop's lexical rules. A button runs on the phone only when `runsOn == "phone"` **and** the router accepts the func; everything else (custom funcs, unknown `runsOn`) renders as a disabled `PcOnlyButton` with the PC icon ("Runs on PC only" toast and content description). No PC-only func is ever invoked from the phone.
+- **Routing (`nav/AppNav.kt`, `ConversationRoute`).** `open_plan` opens the S10 panel's plan sheet (`MetaPanelViewModel.openPlanById`), `open_url` an `ACTION_VIEW` intent, the rest go to `files/FilesViewModel.open(route)`; `FilesHost` renders the viewer (S13), directory sheet (S13.dir) and scratch sheet (S13.scratch).
+- **Images.** `GetWorkFile` returns a short-lived `mediaToken`; `files/WorkImageCache.kt` fetches `GET /api/remote/media/{token}` through the pinned client (`HttpClients.forHost`), which the desktop recompresses on every request (long edge ≤ 1080, no desktop cache). The phone keeps a 64 MiB LRU in `cacheDir/work-images` keyed by host, work directory, path and `etag`, plus a small in-memory bitmap cache. `HostStore(onCredentialsLost = …)` wipes it on Forget, revoke and 401 (all end in `clearToken`). Zoom reuses the `ChatImages.kt` viewer (`ZoomableImageContent`).
+- **Audio and video.** Streamed, seekable, no transcoding and no media3: `files/RangeDataSource.kt` is a `MediaDataSource` reading HTTP Range windows over the same pinned client (a 404 refreshes the token once via `GetWorkFile`); `files/MediaPlayerView.kt` drives `MediaPlayer` (video on a `SurfaceView`, paused on ON_STOP, released on dispose). `files/MediaSupport.kt` allow-lists formats and probes with `MediaExtractor`; anything else, or a runtime player error, shows the "Can't play on phone" info card. The debug HTTP log redacts `/api/remote/media/<token>`.
+- No new bus topic: everything is invocation-driven, owned by `FilesViewModel` `StateFlow`. The topic table above is unchanged.
+- iOS: not started (plan 397 on hold); PARITY F44–F46 and the C28–C32 spec bind the future app.
+
 ## Background connection and notifications (Android)
 
 Plan 443. Classes live in `background/`; settings are S12 (F34–F37).

@@ -16,7 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Harness.Tests;
 
 /// <summary>Real loopback Kestrel on port 0 with a temp certificate; the client pins the certificate SHA-256.</summary>
-public class DysonRemoteHostTests
+public partial class DysonRemoteHostTests
 {
     private sealed class HostFixture : IAsyncDisposable
     {
@@ -41,6 +41,7 @@ public class DysonRemoteHostTests
         public Guid WorkDirectoryId { get; private set; }
         public Guid SessionId { get; private set; }
         public Guid MetaSessionId { get; private set; }
+        public string WorkDir => _workDir!;
         public int Port => Client.BaseAddress!.Port;
 
         public WebApplication App { get; }

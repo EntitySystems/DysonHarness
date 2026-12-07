@@ -1,5 +1,6 @@
 package com.entitysystems.dyson.remote.nav
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -45,6 +46,12 @@ import com.entitysystems.dyson.remote.discovery.HostsViewModel
 import com.entitysystems.dyson.remote.discovery.ManualHostSheet
 import com.entitysystems.dyson.remote.discovery.ManualHostViewModel
 import com.entitysystems.dyson.remote.events.ConnectionEvent
+import com.entitysystems.dyson.remote.files.FilesHost
+import com.entitysystems.dyson.remote.files.FilesViewModel
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.files.MediaPlayerView
+import com.entitysystems.dyson.remote.files.WorkImageCache
+import com.entitysystems.dyson.remote.files.asFilesHub
 import com.entitysystems.dyson.remote.events.DisconnectReason
 import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.events.NotificationEvent
@@ -329,6 +336,31 @@ private fun ConversationRoute(
         // S10 card / nested row tap: the agent's session log (read-only S6); back returns to the Meta root.
         MetaPanelUi(metaState, metaVm.actions { agent -> backStack.add(Route.AgentLog(hostId, workDirId, agent.id, agentLogTitle(agent))) })
     } else null
+    // F44/F45: phone built-in actions on Meta turns. Plans open in the panel's sheet, URLs in the browser, the rest in the file viewer.
+    val context = LocalContext.current
+    val files: FilesViewModel? = if (isMeta) viewModel(
+        key = "files-$workDirId",
+        factory = viewModelFactory {
+            initializer {
+                FilesViewModel(
+                    container.hub.asFilesHub(), workDirId, hostId,
+                    WorkImageCache.create(container.appContext, hostId, container.httpClients, container.hostStore),
+                )
+            }
+        },
+    ) else null
+    val onAction: ((FuncRoute) -> Unit)? = files?.let { f ->
+        { route ->
+            when (route) {
+                is FuncRoute.OpenPlan -> panelVm?.openPlanById(route.id)
+                is FuncRoute.OpenUrl -> try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, route.url.toUri()))
+                } catch (_: ActivityNotFoundException) {
+                }
+                else -> f.open(route)
+            }
+        }
+    }
     val screen: @Composable () -> Unit = {
         ConversationScreen(
             title = title,
@@ -349,7 +381,9 @@ private fun ConversationRoute(
             onMenu = if (isMeta) ({ menuOpen = true }) else null,
             readOnly = readOnly,
             onAgentChip = if (isMeta) ({ id -> panelVm?.openAgent(id) }) else null,
+            onAction = onAction,
         )
+        files?.let { f -> FilesHost(f, media = { file -> MediaPlayerView(file, f) }) }
     }
     if (!isMeta) {
         screen()

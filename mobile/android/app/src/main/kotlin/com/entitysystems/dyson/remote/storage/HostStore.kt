@@ -64,6 +64,8 @@ class HostStore(
     private val store: DataStore<HostsFile>,
     private val cipher: TokenCipher,
     private val api: PairingApi,
+    /** Called after a token wipe (revoke, 401) or a forget: AppContainer deletes cacheDir/work-images (plan 464 §5.3). */
+    private val onCredentialsLost: () -> Unit = {},
 ) {
     val hosts: Flow<List<PairedHost>> = store.data.map { it.hosts }
 
@@ -125,6 +127,7 @@ class HostStore(
     /** Wipes the token, keeps the pin (401 revoked / invalid_token). */
     suspend fun clearToken(hostId: String) {
         store.updateData { f -> f.copy(hosts = f.hosts.map { if (it.id == hostId) it.copy(tokenCiphertext = null) else it }) }
+        onCredentialsLost()
     }
 
     /** DELETE /api/remote/me best-effort (3 s; offline or 401 is ignored), then remove the entry, pin and ciphertext. */
@@ -133,5 +136,6 @@ class HostStore(
         val token = if (host?.hasToken == true) token(hostId) else null
         if (host != null && token != null) withTimeoutOrNull(3_000) { api.deleteMe(host.endpoint, token) }
         store.updateData { f -> f.copy(hosts = f.hosts.filterNot { it.id == hostId }) }
+        onCredentialsLost()
     }
 }

@@ -56,7 +56,52 @@ public sealed record TurnDto(
     IReadOnlyList<string>? Comments = null,
     IReadOnlyList<TurnImageDto>? Images = null,
     IReadOnlyList<ToolCallDto>? ToolCalls = null,
-    IReadOnlyList<InterimTextDto>? InterimTexts = null);
+    IReadOnlyList<InterimTextDto>? InterimTexts = null,
+    IReadOnlyList<TurnActionDto>? Actions = null);
+
+/// <summary>
+/// One message action button of a root Meta turn (C28). <see cref="Label"/> is the button text, <see cref="Func"/> the func key,
+/// <see cref="RunsOn"/> <c>phone</c> (a built-in the phone opens natively) or <c>pc</c> (everything else; shown disabled).
+/// </summary>
+public sealed record TurnActionDto(string Label, string Func, string RunsOn);
+
+/// <summary><c>GetScratchFile</c> result (C29): one Meta scratch file with its markdown body.</summary>
+public sealed record ScratchFileDto(long Id, string Title, string Markdown, DateTime UpdatedUtc);
+
+/// <summary>
+/// <c>GetWorkFile</c> result (C30). <see cref="Kind"/> is <c>zip</c>, <c>audio</c>, <c>video</c>, <c>pdf</c>, <c>image</c>, <c>binary</c>,
+/// <c>markdown</c>, <c>text</c> or <c>tooLarge</c>. Text kinds carry the first 256 KiB inline; image/audio/video carry a
+/// <see cref="MediaToken"/> for <c>GET /api/remote/media/{token}</c> (C32); images also carry <see cref="Etag"/> and the source size.
+/// </summary>
+public sealed record WorkFileDto(
+    string RelativePath,
+    string FileName,
+    string Kind,
+    string? ContentType,
+    long Size,
+    DateTime ModifiedUtc,
+    string? Text = null,
+    bool? TextTruncated = null,
+    int? LineCount = null,
+    string? MediaToken = null,
+    string? Etag = null,
+    int? Width = null,
+    int? Height = null);
+
+/// <summary><c>ListWorkDirectoryEntries</c> result (C31). <see cref="RelativePath"/> is "" for the work root, whose <see cref="Parent"/> is null.</summary>
+public sealed record WorkDirectoryListingDto(
+    string RelativePath,
+    string? Parent,
+    IReadOnlyList<WorkDirectoryEntryDto> Entries,
+    bool Truncated);
+
+/// <summary>One row of <see cref="WorkDirectoryListingDto"/>; <see cref="Size"/> is files only.</summary>
+public sealed record WorkDirectoryEntryDto(
+    string Name,
+    string RelativePath,
+    bool IsDirectory,
+    long? Size = null,
+    DateTime? ModifiedUtc = null);
 
 /// <summary>
 /// One tool call of a classic (non-Meta-root) turn (C27). <see cref="Status"/> is the <see cref="DysonToolCallStatus"/> name.

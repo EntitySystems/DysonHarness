@@ -25,7 +25,18 @@ data class TurnDto(
     val toolCalls: List<ToolCallDto> = emptyList(),
     /** C27: assistant text written before or between tool rounds, by [InterimTextDto.round]. */
     val interimTexts: List<InterimTextDto> = emptyList(),
+    /** C28: message action buttons of a root Meta turn (max 8); omitted by an old server, so no buttons. */
+    val actions: List<ActionDto> = emptyList(),
 )
+
+/**
+ * C28. [runsOn] is "phone" (a built-in the phone opens natively) or "pc"; any other value is treated as "pc".
+ * The phone still re-validates [func] lexically (FuncRouter) before running it.
+ */
+@Serializable
+data class ActionDto(val label: String = "", val func: String = "", val runsOn: String = "pc") {
+    val isPhone: Boolean get() = runsOn == "phone"
+}
 
 /** C27. [status] is the DysonToolCallStatus name (Queued, Working, Completed, Failed); an unknown value renders as raw text. */
 @Serializable

@@ -1,5 +1,8 @@
 package com.entitysystems.dyson.remote
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.files.FuncRouter
 import com.entitysystems.dyson.remote.protocol.AuthPoll
 import com.entitysystems.dyson.remote.protocol.AuthRequestBody
 import com.entitysystems.dyson.remote.protocol.AuthRequestCreated
@@ -21,6 +24,9 @@ import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import com.entitysystems.dyson.remote.protocol.ScratchFileDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryListingDto
+import com.entitysystems.dyson.remote.protocol.WorkFileDto
 import com.entitysystems.dyson.remote.protocol.checkContract
 import com.entitysystems.dyson.remote.protocol.parseUtc
 import com.entitysystems.dyson.remote.testing.Fixtures
@@ -37,6 +43,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 class ProtocolFixturesTest {
     private val decoders: Map<String, (String) -> Any> = mapOf(
@@ -90,6 +98,17 @@ class ProtocolFixturesTest {
         },
         "hub-conversation-tool-calls.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
         "hub-tool-call.json" to { s -> DysonJson.decodeFromString<ToolCallDetailDto>(s) },
+        "hub-event-turn-upserted-actions.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+        },
+        "hub-scratch-file.json" to { s -> DysonJson.decodeFromString<ScratchFileDto>(s) },
+        "hub-work-file-text.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-image.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-video.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-unplayable.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-binary.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-directory-entries.json" to { s -> DysonJson.decodeFromString<WorkDirectoryListingDto>(s) },
         "hub-event-meta-agents-changed.json" to { s ->
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<MetaAgentsDto>(a[1].toString())
@@ -273,5 +292,31 @@ class ProtocolFixturesTest {
     @Test
     fun txtRecordsFixtureIsAnObject() {
         assertTrue(DysonJson.parseToJsonElement(Fixtures.text("txt-records.json")) is JsonObject)
+    }
+}
+
+/** C28: its own class because [FuncRouter] parses URLs with android.net.Uri, which needs Robolectric. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35])
+class ProtocolFixturesActionsTest {
+    @Test
+    fun actionsFixtureKeepsRunsOnAndRoutesOnlyThePhoneFuncs() {
+        val pushed = DysonJson.parseToJsonElement(Fixtures.text("hub-event-turn-upserted-actions.json")).jsonArray
+        val actions = DysonJson.decodeFromString<TurnDto>(pushed[1].toString()).actions
+        assertEquals(8, actions.size)
+        assertTrue(actions.take(5).all { it.isPhone })
+        assertTrue(actions.take(5).all { FuncRouter.route(it.func) != null })
+        assertEquals(FuncRoute.OpenFolder(""), FuncRouter.route(actions[3].func))
+        assertFalse(actions[5].isPhone) // pc, custom key
+        assertNull(FuncRouter.route(actions[5].func))
+        assertFalse(actions[6].isPhone) // pc, bad path
+        assertNull(FuncRouter.route("open_file:../secrets.txt"))
+        assertFalse(actions[7].isPhone) // "watch": unknown runsOn is pc even though the func itself is routable
+        assertEquals("watch", actions[7].runsOn)
+    }
+
+    @Test
+    fun aTurnFromAnOldServerHasNoActions() {
+        assertTrue(DysonJson.decodeFromString<TurnDto>("""{"id":"o","kind":"Normal","startedUtc":"2026-12-07T09:00:00Z"}""").actions.isEmpty())
     }
 }

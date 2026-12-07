@@ -44,15 +44,36 @@ public sealed class DysonRemoteSessionFacade
     private readonly Dictionary<Guid, MetaPanelFeed> _metaFeeds = [];
 
     /// <param name="bus">Optional. Without it the Meta panel lists work and no live pushes are sent.</param>
+    /// <param name="workFiles">Optional (C29 to C32 reads and media tokens). Defaults to one over <paramref name="scopeFactory"/>.</param>
     public DysonRemoteSessionFacade(
         IServiceScopeFactory scopeFactory,
         DysonSessionRuntimeRegistry registry,
-        DysonMessageBus? bus = null)
+        DysonMessageBus? bus = null,
+        DysonRemoteWorkFiles? workFiles = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _bus = bus;
+        WorkFiles = workFiles ?? new DysonRemoteWorkFiles(scopeFactory);
     }
+
+    /// <summary>Work-directory file reads and the media token store behind <c>/api/remote/media/{token}</c>.</summary>
+    public DysonRemoteWorkFiles WorkFiles { get; }
+
+    // ---- Scratch, files, folders (C29 to C31) ----------------------------------------------
+
+    public Task<Result<ScratchFileDto, string>> GetScratchFileAsync(
+        Guid workDirectoryId, long scratchId, CancellationToken cancellationToken = default) =>
+        WorkFiles.GetScratchFileAsync(workDirectoryId, scratchId, cancellationToken);
+
+    /// <summary>Media tokens are minted for <paramref name="deviceId"/> only.</summary>
+    public Task<Result<WorkFileDto, string>> GetWorkFileAsync(
+        Guid deviceId, Guid workDirectoryId, string? relativePath, CancellationToken cancellationToken = default) =>
+        WorkFiles.GetWorkFileAsync(deviceId, workDirectoryId, relativePath, cancellationToken);
+
+    public Task<Result<WorkDirectoryListingDto, string>> ListWorkDirectoryEntriesAsync(
+        Guid workDirectoryId, string? relativePath, CancellationToken cancellationToken = default) =>
+        WorkFiles.ListWorkDirectoryEntriesAsync(workDirectoryId, relativePath, cancellationToken);
 
     // ---- Reads -----------------------------------------------------------------------------
 
@@ -756,7 +777,13 @@ public sealed class DysonRemoteSessionFacade
                 ? turn.UserImages.Select(i => new TurnImageDto(i.FileName, DysonS3FileStorage.HasValidRemoteUrl(i) ? i.RemoteUrl!.Trim() : null)).ToList()
                 : null,
             toolCalls,
-            interimTexts);
+            interimTexts,
+            // C28: root Meta turns only; a voice utterance is the user's bubble and carries no buttons (as the desktop Meta chat).
+            metaRoot && !voice && turn.ConversationActions.Count > 0
+                ? turn.ConversationActions
+                    .Select(a => new TurnActionDto(a.Name, a.FuncKey, DysonBuiltInConversationActions.RunsOn(a.FuncKey)))
+                    .ToList()
+                : null);
     }
 
     /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>

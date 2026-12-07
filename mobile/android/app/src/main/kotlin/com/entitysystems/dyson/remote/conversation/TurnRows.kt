@@ -2,6 +2,8 @@ package com.entitysystems.dyson.remote.conversation
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,6 +14,7 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,6 +31,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.files.FuncRouter
+import com.entitysystems.dyson.remote.files.PcOnlyButton
+import com.entitysystems.dyson.remote.protocol.ActionDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.TurnImageDto
 import com.entitysystems.dyson.remote.ui.common.Markdown
@@ -104,6 +111,26 @@ internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifi
                 }
                 if (turn.completedUtc == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             }
+        }
+    }
+}
+
+/**
+ * S6.d10 (C28): the message action buttons. A `phone` action whose func also passes [FuncRouter] is an outlined button that calls [onAction]
+ * (disabled while its route is [loading], or without a handler); anything else (`pc`, unknown `runsOn`, a func that fails the check) is a [PcOnlyButton].
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ActionRow(actions: List<ActionDto>, onAction: ((FuncRoute) -> Unit)?, loading: FuncRoute?, modifier: Modifier = Modifier) {
+    FlowRow(
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("S6.d10"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (a in actions) {
+            val route = if (a.isPhone) FuncRouter.route(a.func) else null
+            if (route == null) PcOnlyButton(a.label)
+            else OutlinedButton(onClick = { onAction?.invoke(route) }, enabled = onAction != null && route != loading) { Text(a.label) }
         }
     }
 }

@@ -63,6 +63,10 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         services.AddSingleton(sp => new DysonRemoteAccessService(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetService<DysonMessageBus>()));
+        services.AddSingleton<DysonRemoteMediaTokens>();
+        services.AddSingleton(sp => new DysonRemoteWorkFiles(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<DysonRemoteMediaTokens>()));
         services.AddSingleton<DysonRemoteSessionFacade>();
         services.AddSingleton<DysonRemoteAccessHost>();
         services.AddHostedService(sp => sp.GetRequiredService<DysonRemoteAccessHost>());
@@ -328,8 +332,13 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             if (forwardFrom.GetService<DysonMessageBus>() is { } bus)
                 services.AddSingleton(bus);
             // Optional so host tests without a session facade still start; the hub needs it on first use.
-            if (forwardFrom.GetService<DysonRemoteSessionFacade>() is { } facade)
+            var facade = forwardFrom.GetService<DysonRemoteSessionFacade>();
+            if (facade is not null)
                 services.AddSingleton(facade);
+            // Media endpoint (C32): the facade's file reads and token store, or a standalone one (host tests).
+            var workFiles = forwardFrom.GetService<DysonRemoteWorkFiles>() ?? facade?.WorkFiles;
+            if (workFiles is not null)
+                services.AddSingleton(workFiles);
             // JSON hub protocol, default keep-alive (15 s) and client timeout (30 s); nulls omitted like the HTTP API.
             // 20,000-char prompts can exceed the 32 KB default as JSON (non-ASCII/escapes), and SendPromptWithImages
             // carries up to 4 base64 images; over the limit SignalR drops the whole connection instead of returning

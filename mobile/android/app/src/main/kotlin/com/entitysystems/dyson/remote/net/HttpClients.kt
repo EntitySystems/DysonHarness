@@ -1,10 +1,16 @@
 package com.entitysystems.dyson.remote.net
 
+import android.util.Log
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
+
+private val MEDIA_TOKEN_PATH = Regex("""/api/remote/media/[^\s?]+""")
+
+/** The media token is a bearer-like secret in the URL path (C32): it must never reach a log line. */
+internal fun redactMediaToken(message: String): String = MEDIA_TOKEN_PATH.replace(message, "/api/remote/media/<redacted>")
 
 /** Adds certificate pinning to [builder]; also used by the hub in SignalR's setHttpClientBuilderCallback. */
 fun applyPinning(builder: OkHttpClient.Builder, pin: String): OkHttpClient.Builder {
@@ -14,7 +20,7 @@ fun applyPinning(builder: OkHttpClient.Builder, pin: String): OkHttpClient.Build
 
 /**
  * Per-host pinned OkHttp clients (there is no unpinned client). ponytail: one cached client per host id and pin,
- * fine for a handful of hosts. Logging is debug-only, BASIC level, Authorization redacted.
+ * fine for a handful of hosts. Logging is debug-only, BASIC level, Authorization and the media token path redacted.
  */
 class HttpClients(userAgent: String, debug: Boolean) {
     private val base: OkHttpClient = OkHttpClient.Builder()
@@ -24,7 +30,7 @@ class HttpClients(userAgent: String, debug: Boolean) {
         .apply {
             if (debug) {
                 addInterceptor(
-                    HttpLoggingInterceptor().apply {
+                    HttpLoggingInterceptor(HttpLoggingInterceptor.Logger { message -> Log.i("OkHttp", redactMediaToken(message)) }).apply {
                         level = HttpLoggingInterceptor.Level.BASIC
                         redactHeader("Authorization")
                     },

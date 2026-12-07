@@ -56,6 +56,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.protocol.ActionDto
 import com.entitysystems.dyson.remote.protocol.ToolCallDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
@@ -82,6 +84,7 @@ private fun turnKey(t: TurnDto) = "t-" + t.id
 private fun pendingKey(id: String) = "p-$id"
 private fun chipKey(c: AgentChip) = "agent:" + c.id
 private fun tailKey(t: TurnDto) = "a-" + t.id
+private fun actionsKey(t: TurnDto) = "x-" + t.id
 
 /** Chips by the turn they render after, and those whose anchor is null or not in [turns] (rendered before the pending bubbles). */
 internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<String, List<AgentChip>>, List<AgentChip>> {
@@ -144,6 +147,12 @@ internal sealed interface FeedEntry {
         override val type get() = "tail"
     }
 
+    /** S6.d10 (C28): the message action buttons of [turn], after its last own item and before its agent chips. */
+    data class Actions(val turn: TurnDto, val actions: List<ActionDto>) : FeedEntry {
+        override val key get() = actionsKey(turn)
+        override val type get() = "actions"
+    }
+
     data class Chip(val chip: AgentChip) : FeedEntry {
         override val key get() = chipKey(chip)
         override val type get() = "chip"
@@ -193,6 +202,7 @@ internal fun feedEntries(
             }
             if (!turn.assistantText.isNullOrBlank() || turn.question != null) out += FeedEntry.TurnTail(turn)
         }
+        if (turn.actions.isNotEmpty()) out += FeedEntry.Actions(turn, turn.actions)
         byTurn[turn.id]?.forEach { out += FeedEntry.Chip(it) }
     }
     orphans.forEach { out += FeedEntry.Chip(it) }
@@ -309,6 +319,10 @@ fun ConversationScreen(
     readOnly: Boolean = false,
     /** Non-null on a Meta root: renders the S6.d7 chips; the argument is the agent id. */
     onAgentChip: ((String) -> Unit)? = null,
+    /** S6.d10: runs a phone action's validated route (opens a sheet or the browser); null = phone buttons render disabled. */
+    onAction: ((FuncRoute) -> Unit)? = null,
+    /** The route whose sheet is loading: its button(s) are disabled. */
+    loadingAction: FuncRoute? = null,
 ) {
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
@@ -372,7 +386,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null, onAction = onAction, loadingAction = loadingAction) }
                     }
                 }
                 // S6.i / S6.j: floats at the feed's bottom-left, above the composer (this box ends where the composer starts, so it follows the keyboard).
@@ -429,6 +443,8 @@ private fun Feed(
     actions: ConversationActions = ConversationActions.None,
     /** F43: classic sessions (no Meta panel) draw the tool log; the Meta root keeps one item per turn. */
     showToolLog: Boolean = false,
+    onAction: ((FuncRoute) -> Unit)? = null,
+    loadingAction: FuncRoute? = null,
 ) {
     val scope = rememberCoroutineScope()
     val chips = if (onAgentChip != null) state.agentChips else emptyList()
@@ -578,6 +594,7 @@ private fun Feed(
                             ToolCallRow(e.call, open, now, onToggle = { actions.onToggleCall(e.turn.id, e.call.callId) })
                             if (open) ToolCallDetail(e.call, state.toolDetails[id], onCopied = { if (snackbar != null) scope.launch { snackbar.showSnackbar(copiedMessage) } })
                         }
+                        is FeedEntry.Actions -> ActionRow(e.actions, onAction, loadingAction)
                         is FeedEntry.Chip -> AgentStartedChip(e.chip, onOpen = { onAgentChip?.invoke(e.chip.id) })
                         is FeedEntry.Pending -> {
                             val p = e.send

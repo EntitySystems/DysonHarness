@@ -62,6 +62,18 @@ public sealed class DysonRemoteHub(
     public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
         Unwrap(await facade.GetPlanAsync(workDirectoryId, planId, Context.ConnectionAborted));
 
+    /// <summary>C29. Errors: <c>unknown_work_directory</c>, <c>unknown_scratch</c>.</summary>
+    public async Task<ScratchFileDto> GetScratchFile(Guid workDirectoryId, long scratchId) =>
+        Unwrap(await facade.GetScratchFileAsync(workDirectoryId, scratchId, Context.ConnectionAborted));
+
+    /// <summary>C30. Media tokens are bound to the calling device. Errors: <c>unknown_work_directory</c>, <c>invalid_path</c>, <c>file_not_found</c>.</summary>
+    public async Task<WorkFileDto> GetWorkFile(Guid workDirectoryId, string relativePath) =>
+        Unwrap(await facade.GetWorkFileAsync(CallerDeviceId(), workDirectoryId, relativePath, Context.ConnectionAborted));
+
+    /// <summary>C31. Errors: <c>unknown_work_directory</c>, <c>invalid_path</c>, <c>file_not_found</c>.</summary>
+    public async Task<WorkDirectoryListingDto> ListWorkDirectoryEntries(Guid workDirectoryId, string relativePath) =>
+        Unwrap(await facade.ListWorkDirectoryEntriesAsync(workDirectoryId, relativePath, Context.ConnectionAborted));
+
     public async Task Subscribe(Guid sessionId) =>
         Unwrap(await connections.SubscribeAsync(Context.ConnectionId, sessionId, facade, Context.ConnectionAborted));
 
@@ -95,6 +107,10 @@ public sealed class DysonRemoteHub(
 
     public async Task AnswerQuestion(Guid sessionId, Guid questionId, string[] selected, string? customText) =>
         Unwrap(await facade.AnswerQuestionAsync(sessionId, questionId, selected, customText, Context.ConnectionAborted));
+
+    // OnConnectedAsync already aborted a connection without a usable claim, so this never sees an empty id in practice.
+    private Guid CallerDeviceId() =>
+        Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var id) ? id : throw new HubException("unauthorized");
 
     // The hub is the transport boundary: this is where Result errors turn into the exception SignalR reports.
     private static T Unwrap<T>(Result<T, string> result) =>
