@@ -19,6 +19,55 @@
   position: relative;
 }
 
+/* Floating scroll-to-latest button. Sibling of the scroller inside .meta-chat (position: relative),
+   pinned to the bottom-right of the chat column, above the composer. dysonChat.bindJump toggles
+   .is-visible from the scroll listener. Hidden state is non-interactive and out of the tab order. */
+.meta-chat-feed__jump {
+  position: absolute;
+  right: max(var(--sp-5), calc((100% - 880px) / 2)); /* right edge of the 880px column (composer), clear of the scrollbar */
+  bottom: var(--sp-3);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--motion-base) var(--ease),
+    visibility 0s linear var(--motion-base),
+    background var(--motion-fast) var(--ease);
+}
+
+.meta-chat-feed__jump.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
+
+.meta-chat-feed__jump:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-raised));
+}
+
+.meta-chat-feed__jump:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), var(--shadow-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meta-chat-feed__jump {
+    transition: none;
+  }
+}
+
 /* Model3D viewer layer: JS-owned hosts positioned over their slots; scrolls with the list. */
 .meta-chat-feed__model3d-layer {
   position: absolute;

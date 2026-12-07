@@ -349,10 +349,53 @@ window.dysonChat = {
     el.addEventListener(
       "scroll",
       function () {
+        // A smooth jump-to-bottom is in flight: the intermediate positions are far from the
+        // bottom, so keep following until it lands (or the user takes over below).
+        if (el._dysonSeek) {
+          if (el.scrollTop >= el._dysonSeek - 1 || self.isNearBottom(el, threshold)) el._dysonSeek = 0;
+          el._dysonStick = true;
+          return;
+        }
         el._dysonStick = self.isNearBottom(el, threshold);
       },
       { passive: true }
     );
+    el.addEventListener("scrollend", function () { el._dysonSeek = 0; }, { passive: true });
+    ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
+      el.addEventListener(type, function () { el._dysonSeek = 0; }, { passive: true });
+    });
+  },
+  /**
+   * Floating "scroll to latest" button for a feed: toggles .is-visible straight from the scroll
+   * listener (no Blazor round trip) and smooth-scrolls to the bottom on click.
+   */
+  bindJump: function (el, btn, thresholdPx) {
+    if (!el || !btn || el._dysonJump) return;
+    el._dysonJump = btn;
+    el._dysonJumpPx = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
+    var self = this;
+    el.addEventListener("scroll", function () { self.syncJump(el); }, { passive: true });
+    btn.addEventListener("click", function () { self.jumpToBottom(el); });
+    this.syncJump(el);
+  },
+  /** Visible only when the feed overflows and is scrolled up past the threshold. */
+  syncJump: function (el) {
+    var btn = el && el._dysonJump;
+    if (!btn) return;
+    btn.classList.toggle(
+      "is-visible",
+      el.scrollHeight > el.clientHeight && !this.isNearBottom(el, el._dysonJumpPx)
+    );
+  },
+  /** Smooth (instant under prefers-reduced-motion) scroll to the bottom; re-pins stick so new content is followed. */
+  jumpToBottom: function (el) {
+    if (!el) return;
+    el._dysonStick = true;
+    var max = el.scrollHeight - el.clientHeight;
+    // Only while a scroll will actually happen; at max there is no scroll event to clear it.
+    el._dysonSeek = el.scrollTop < max - 1 ? max : 0;
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
   },
   setStick: function (el, value) {
     if (el) el._dysonStick = !!value;
@@ -363,14 +406,25 @@ window.dysonChat = {
    * blocks, and fonts that grow scrollHeight after the first paint do not leave the log short.
    */
   scrollToBottom: function (el, instant) {
-    if (!el || (el._dysonStick === false && instant !== true)) return;
+    if (!el) return;
+    if (el._dysonStick === false && instant !== true) { this.syncJump(el); return; }
     if (instant === true) el._dysonStick = true;
     el.scrollTop = el.scrollHeight;
+    this.syncJump(el); // after the jump, so a followed append never flashes the button
     if (instant !== true) return;
     var self = this;
     requestAnimationFrame(function () {
       self.scrollToBottom(el);
     });
+  },
+  /**
+   * Remember whether the user is near the bottom, before a render grows the log.
+   * Checking after the DOM update counts the new item's height as a scroll-away.
+   */
+  noteNearBottom: function (el, thresholdPx) {
+    if (!el) return;
+    var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
+    el._dysonStick = !!el._dysonSeek || this.isNearBottom(el, threshold);
   }
 };
 
@@ -389,5 +443,26 @@ window.dysonChat = {
   var top = el.scrollTop;
   window.dysonChat.scrollToBottom(el);
   console.assert(el.scrollTop === top, "dysonChat: no auto-scroll while unstuck");
+  // noteNearBottom is the pre-render decision: within 80px follows, further up holds.
+  var maxTop = el.scrollHeight - el.clientHeight;
+  el.scrollTop = maxTop - 40;
+  window.dysonChat.noteNearBottom(el, 80);
+  el.scrollTop = 0;
+  window.dysonChat.scrollToBottom(el);
+  console.assert(el.scrollTop === maxTop, "dysonChat: follow a decision taken near the bottom");
+  el.scrollTop = 0;
+  window.dysonChat.noteNearBottom(el, 80);
+  window.dysonChat.scrollToBottom(el);
+  console.assert(el.scrollTop === 0, "dysonChat: hold a decision taken while scrolled up");
+  var jump = document.createElement("button");
+  window.dysonChat.bindJump(el, jump, 80);
+  console.assert(jump.classList.contains("is-visible"), "dysonChat: jump shown when scrolled up");
+  el.scrollTop = el.scrollHeight - el.clientHeight - 40;
+  window.dysonChat.syncJump(el);
+  console.assert(!jump.classList.contains("is-visible"), "dysonChat: jump hidden near the bottom");
+  el.scrollTop = 0;
+  el._dysonStick = false;
+  jump.click();
+  console.assert(el._dysonStick === true, "dysonChat: jump click re-pins stick");
   el.remove();
 })();

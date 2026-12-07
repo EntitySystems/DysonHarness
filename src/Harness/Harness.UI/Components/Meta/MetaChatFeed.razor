@@ -161,11 +161,26 @@
     }
 </div>
 
+@* Sibling of the scroller (not inside it) so it floats over the feed. JS-owned: dysonChat.bindJump toggles .is-visible from the scroll listener and handles the click. *@
+<button @ref="_jumpEl"
+        type="button"
+        class="meta-chat-feed__jump"
+        title="Scroll to latest message"
+        aria-label="Scroll to latest message">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 5v14" />
+        <path d="m19 12-7 7-7-7" />
+    </svg>
+</button>
+
 @code {
+    /// <summary>Stick to the bottom only when the user is within this many px of it.</summary>
+    private const int NearBottomPx = 80;
+
     private ElementReference _feedEl;
+    private ElementReference _jumpEl;
     private bool _attached;
     private bool _entryScroll = true;
-    private string _entryAnchor = "";
     private int _renderVersion;
     private int _lastScrolledRenderVersion = -1;
     private IReadOnlyList<MetaChatItem> _items = [];
@@ -282,24 +297,26 @@
                 _reveal.Add(key);
         }
 
-        // First loaded history, or a different first item (navigate back, reload,
+        // First loaded history or a different conversation (navigate back, reload,
         // workdir/session switch): jump to the newest message. A live append keeps
-        // the stick-gated scroll. Empty stays unpinned so the first load still jumps.
-        var anchor = _items.Count == 0 ? "" : _items[0].Key;
-        if (anchor.Length > 0 && anchor != _entryAnchor)
+        // the stick-gated scroll, including at the 100-bubble cap where the first key
+        // changes on every append. Empty stays unpinned so the first load still jumps.
+        if (keys.Length > 0 && !primed)
             _entryScroll = true;
-        if (anchor.Length > 0)
-            _entryAnchor = anchor;
         _renderVersion++;
+        // Before the render grows the log. After it, the new item's height looks like a scroll-away.
+        if (_attached && !_entryScroll)
+            _ = DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.noteNearBottom", _feedEl, NearBottomPx);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         var attached = _attached;
-        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl) is null)
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, NearBottomPx) is null)
         {
             _attached = true;
             attached = true;
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, NearBottomPx);
         }
 
         if (_reveal.Count > 0)
@@ -322,6 +339,8 @@
             // (markdown, images) may still grow. Live updates stay the stick-gated jump.
             var entry = _entryScroll;
             _entryScroll = false;
+            // Stick was captured in OnParametersSet, before this render grew the log.
+            // Entry / session change passes instant and jumps regardless (commit 4094b2f).
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
         }
     }
