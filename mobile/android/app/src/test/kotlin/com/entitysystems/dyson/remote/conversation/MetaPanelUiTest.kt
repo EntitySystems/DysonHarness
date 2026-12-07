@@ -5,6 +5,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -58,6 +60,18 @@ private class Recorder {
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
         onOpenAgent = { calls += "agent:${it.id}" },
+        onCommentStart = { calls += "cstart:$it" },
+        onCommentHeader = { calls += "cheader" },
+        onCommentEdit = { calls += "cedit:$it" },
+        onEditorChange = { calls += "echange:$it" },
+        onEditorCancel = { calls += "ecancel" },
+        onEditorAdd = { calls += "eadd" },
+        onCommentRemove = { calls += "cremove:$it" },
+        onPendingToggle = { calls += "ptoggle" },
+        onCommentsSend = { calls += "csend" },
+        onDiscardRequest = { calls += "drequest" },
+        onDiscardCancel = { calls += "dcancel" },
+        onDiscardConfirm = { calls += "dconfirm" },
     )
 }
 
@@ -320,5 +334,118 @@ class MetaPanelUiTest {
         panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))), planSheet = PlanSheetState(14, "Plan 14", Loadable.Ready("# Heading body"))))
         compose.waitForIdle()
         compose.onNodeWithText("# Heading body").assertIsDisplayed()
+    }
+
+    // ---- plan comments (S10.f1-f3) ----
+
+    private val items = listOf(PlanCommentItem("i1", "first quote", "first comment"), PlanCommentItem("i2", "second quote", "second comment"))
+
+    private fun commentSheet(sheet: PlanSheetState, drafts: List<PlanCommentItem> = emptyList(), enabled: Boolean = true) = panel(
+        MetaPanelUiState(
+            selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))),
+            planSheet = sheet, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(14L to drafts), commentsEnabled = enabled,
+        ),
+    )
+
+    private fun ready(editor: PlanCommentEditor? = null, sending: Boolean = false, sendError: Boolean = false, showPending: Boolean = false, confirm: Boolean = false) =
+        PlanSheetState(14, "Plan 14", Loadable.Ready("body"), editor, showPending, sending, sendError, confirm)
+
+    @Test
+    fun withoutASendPathThePlanSheetHasNoCommentAffordance() {
+        commentSheet(ready(), items, enabled = false)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f.comment").assertCountEquals(0)
+        compose.onAllNodesWithTag("S10.f.pending").assertCountEquals(0)
+        compose.onAllNodesWithTag("S10.f.send").assertCountEquals(0)
+    }
+
+    @Test
+    fun theHeaderCommentButtonCallsBack() {
+        commentSheet(ready())
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Comment on plan").performClick()
+        assertEquals(listOf("cheader"), rec.calls)
+        compose.onAllNodesWithTag("S10.f.send").assertCountEquals(0) // nothing pending: no badge, no Send bar
+        compose.onAllNodesWithTag("S10.f.pending").assertCountEquals(0)
+    }
+
+    @Test
+    fun theEditorShowsTheQuoteAndAddIsDisabledUntilThereIsText() {
+        commentSheet(ready(editor = PlanCommentEditor("quoted words")))
+        compose.waitForIdle()
+        compose.onNodeWithText("quoted words").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f2.add").assertIsNotEnabled()
+        compose.onNodeWithTag("S10.f2.cancel").performClick()
+        assertEquals(listOf("ecancel"), rec.calls)
+    }
+
+    @Test
+    fun addIsEnabledWithTextAndEditingLabelsItSave() {
+        commentSheet(ready(editor = PlanCommentEditor("q", "typed")))
+        compose.waitForIdle()
+        compose.onNodeWithText("Add comment").assertIsEnabled().performClick()
+        assertEquals(listOf("eadd"), rec.calls)
+    }
+
+    @Test
+    fun editingShowsSaveAndTheEditTitle() {
+        commentSheet(ready(editor = PlanCommentEditor("q", "typed", editingId = "i1")), items)
+        compose.waitForIdle()
+        compose.onNodeWithText("Save").assertIsEnabled()
+        compose.onNodeWithText("Edit comment").assertIsDisplayed()
+    }
+
+    @Test
+    fun theBadgeShowsTheCountAndTheSendBarCallsBack() {
+        commentSheet(ready(), items)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Comments (2)").assertIsDisplayed()
+        compose.onNodeWithText("Send comments (2)").assertIsDisplayed().performClick()
+        assertEquals(listOf("csend"), rec.calls)
+    }
+
+    @Test
+    fun thePendingListShowsRowsWithEditRemoveAndDiscardAll() {
+        commentSheet(ready(showPending = true), items)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f3.row").assertCountEquals(2)
+        compose.onNodeWithText("first quote").assertIsDisplayed()
+        compose.onNodeWithText("second comment").assertIsDisplayed()
+        compose.onAllNodesWithTag("S10.f3.edit")[1].performClick()
+        compose.onAllNodesWithTag("S10.f3.remove")[0].performClick()
+        compose.onNodeWithTag("S10.f3.discard").performClick()
+        assertEquals(listOf("cedit:i2", "cremove:i1", "drequest"), rec.calls)
+    }
+
+    @Test
+    fun theBadgeTogglesThePendingList() {
+        commentSheet(ready(), items)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f.pending").performClick()
+        assertEquals(listOf("ptoggle"), rec.calls)
+    }
+
+    @Test
+    fun aSendErrorIsShownAndSendingDisablesTheSendButton() {
+        commentSheet(ready(sendError = true), items)
+        compose.waitForIdle()
+        compose.onNodeWithText("Couldn't send the comments. Check the connection and try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun whileSendingTheSendButtonIsDisabled() {
+        commentSheet(ready(sending = true), items)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f.send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun theDiscardConfirmationAsksForTheCountAndCallsBack() {
+        commentSheet(ready(confirm = true), items)
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard 2 comments?").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f3.discard.cancel").performClick()
+        compose.onNodeWithTag("S10.f3.discard.confirm").performClick()
+        assertEquals(listOf("dcancel", "dconfirm"), rec.calls)
     }
 }

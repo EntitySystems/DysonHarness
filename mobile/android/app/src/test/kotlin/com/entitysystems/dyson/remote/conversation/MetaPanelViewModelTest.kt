@@ -240,4 +240,224 @@ class MetaPanelViewModelTest {
         runCurrent()
         assertTrue("unsubscribe" in hub.calls)
     }
+
+    // ---- plan comments (S10.f1-f3) ----
+
+    private val sentMessages = mutableListOf<String>()
+    private var sendResult = true
+    private var sendGate: CompletableDeferred<Unit>? = null
+
+    private fun TestScope.cvm(): MetaPanelViewModel {
+        val v = MetaPanelViewModel("s1", "wd1", hub, agentEvents, planEvents, conn, epoch, this, sendMessage = { text ->
+            sentMessages += text
+            sendGate?.await()
+            sendResult
+        })
+        runCurrent()
+        return v
+    }
+
+    private fun MetaPanelViewModel.open(id: Long = 1) = onOpenPlan(plan(id))
+    private fun MetaPanelViewModel.drafts(id: Long = 1) = state.value.commentDrafts[id].orEmpty()
+    private fun MetaPanelViewModel.comment(selected: String, text: String) {
+        onCommentStart(selected); onEditorChange(text); onEditorAdd()
+    }
+
+    @Test
+    fun aBlankSelectionDoesNothingAndAddAppendsAnItemAndClosesTheEditor() = runTest {
+        val v = cvm()
+        v.open()
+        v.onCommentStart("  \n ")
+        assertNull(v.state.value.planSheet!!.editor)
+        v.onCommentStart("selected\r\ntext")
+        assertEquals("selected text", v.state.value.planSheet!!.editor!!.quote)
+        v.onEditorChange("   ")
+        v.onEditorAdd() // blank: refused
+        assertTrue(v.drafts().isEmpty())
+        v.onEditorChange("  my comment  ")
+        v.onEditorAdd()
+        assertNull(v.state.value.planSheet!!.editor)
+        assertEquals(listOf(PlanCommentItem(v.drafts().single().id, "selected text", "my comment")), v.drafts())
+    }
+
+    @Test
+    fun theHeaderButtonQuotesThePlanTitle() = runTest {
+        val v = cvm()
+        v.open()
+        v.onCommentHeader()
+        assertEquals("p1", v.state.value.planSheet!!.editor!!.quote)
+    }
+
+    @Test
+    fun editSavesInPlaceAndRemoveDeletesAndTheLastRemoveDropsTheKey() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("a", "one")
+        v.comment("b", "two")
+        val (first, second) = v.drafts()
+        v.onCommentEdit(first.id)
+        assertEquals(first.id, v.state.value.planSheet!!.editor!!.editingId)
+        assertEquals("one", v.state.value.planSheet!!.editor!!.text)
+        v.onEditorChange("one edited")
+        v.onEditorAdd()
+        assertEquals(listOf(first.copy(text = "one edited"), second), v.drafts())
+        v.onCommentRemove(first.id)
+        assertEquals(listOf(second), v.drafts())
+        v.onCommentRemove(second.id)
+        assertTrue(1L !in v.state.value.commentDrafts)
+    }
+
+    @Test
+    fun theDraftSurvivesClosingTheSheetAndAnotherPlanStartsEmpty() = runTest {
+        val v = cvm()
+        v.open(1)
+        v.comment("a", "one")
+        v.onDismissPlan()
+        assertEquals(1, v.drafts(1).size)
+        v.open(2)
+        assertTrue(v.drafts(2).isEmpty())
+        v.onClosePanel()
+        v.open(1)
+        assertEquals(1, v.drafts(1).size)
+    }
+
+    @Test
+    fun discardNeedsConfirmationAndCancelKeepsTheItems() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("a", "one")
+        v.onDiscardRequest()
+        assertTrue(v.state.value.planSheet!!.confirmDiscard)
+        v.onDiscardCancel()
+        assertTrue(!v.state.value.planSheet!!.confirmDiscard)
+        assertEquals(1, v.drafts().size)
+        v.onDiscardRequest()
+        v.onDiscardConfirm()
+        assertTrue(v.drafts().isEmpty())
+        assertTrue(!v.state.value.planSheet!!.confirmDiscard)
+    }
+
+    @Test
+    fun sendSuccessSendsTheExactBatchOnceClearsTheDraftAndBumpsSentNotice() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("alpha", "one")
+        v.comment("beta", "two")
+        val expected = planCommentMessage(1, "p1", v.drafts())
+        v.onPendingToggle()
+        v.onCommentsSend()
+        runCurrent()
+        assertEquals(listOf(expected), sentMessages)
+        assertTrue(v.drafts().isEmpty())
+        val sheet = v.state.value.planSheet!!
+        assertEquals(1, sheet.sentNotice)
+        assertTrue(!sheet.sending && !sheet.showPending && !sheet.sendError)
+    }
+
+    @Test
+    fun sendFailureKeepsTheItemsFlagsTheErrorAndARetrySucceeds() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("a", "one")
+        sendResult = false
+        v.onCommentsSend()
+        runCurrent()
+        assertTrue(v.state.value.planSheet!!.sendError)
+        assertTrue(!v.state.value.planSheet!!.sending)
+        assertEquals(1, v.drafts().size)
+        sendResult = true
+        v.onCommentsSend()
+        runCurrent()
+        assertEquals(2, sentMessages.size)
+        assertEquals(sentMessages[0], sentMessages[1])
+        assertTrue(v.drafts().isEmpty())
+        assertTrue(!v.state.value.planSheet!!.sendError)
+    }
+
+    @Test
+    fun everyActionIsIgnoredWhileSendingAndADoubleSendSendsOnce() = runTest {
+        val v = cvm()
+        v.open()
+        v.comment("a", "one")
+        val gate = CompletableDeferred<Unit>()
+        sendGate = gate
+        v.onCommentsSend()
+        v.onCommentsSend()
+        runCurrent()
+        assertTrue(v.state.value.planSheet!!.sending)
+        val id = v.drafts().single().id
+        v.onCommentStart("x"); v.onCommentHeader(); v.onCommentEdit(id); v.onCommentRemove(id)
+        v.onPendingToggle(); v.onDiscardRequest(); v.onDiscardConfirm()
+        assertNull(v.state.value.planSheet!!.editor)
+        assertEquals(1, v.drafts().size)
+        assertTrue(!v.state.value.planSheet!!.showPending && !v.state.value.planSheet!!.confirmDiscard)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(1, sentMessages.size)
+        assertTrue(v.drafts().isEmpty())
+    }
+
+    @Test
+    fun aResultAfterTheSheetMovedToAnotherPlanClearsOnlyTheSentDraft() = runTest {
+        val v = cvm()
+        v.open(1)
+        v.comment("a", "one")
+        val gate = CompletableDeferred<Unit>()
+        sendGate = gate
+        v.onCommentsSend()
+        runCurrent()
+        v.onDismissPlan()
+        v.open(2)
+        v.comment("b", "other")
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(v.drafts(1).isEmpty())
+        assertEquals(1, v.drafts(2).size)
+        val sheet = v.state.value.planSheet!!
+        assertEquals(2L, sheet.planId)
+        assertEquals(0, sheet.sentNotice)
+        assertTrue(!sheet.sending)
+    }
+
+    @Test
+    fun reopeningAPlanThatIsStillSendingShowsItAsSendingUntilTheResult() = runTest {
+        val v = cvm()
+        v.open(1)
+        v.comment("a", "one")
+        val gate = CompletableDeferred<Unit>()
+        sendGate = gate
+        v.onCommentsSend()
+        runCurrent()
+        v.onDismissPlan()
+        v.open(1)
+        assertTrue(v.state.value.planSheet!!.sending)
+        v.onCommentsSend() // ignored
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(1, sentMessages.size)
+        assertTrue(!v.state.value.planSheet!!.sending)
+        assertEquals(1, v.state.value.planSheet!!.sentNotice)
+        assertTrue(v.drafts(1).isEmpty())
+    }
+
+    @Test
+    fun addIsRefusedWhenTheBatchedMessageWouldPassTheCap() = runTest {
+        val v = cvm()
+        v.open()
+        v.onCommentStart("a")
+        v.onEditorChange("x".repeat(MAX_MESSAGE_CHARS))
+        v.onEditorAdd()
+        assertTrue(v.drafts().isEmpty())
+        assertTrue(v.state.value.planSheet!!.editor != null)
+    }
+
+    @Test
+    fun withoutASendPathThereIsNoCommentAffordance() = runTest {
+        val v = vm()
+        v.onOpenPlan(plan(1))
+        assertTrue(!v.state.value.commentsEnabled)
+        v.onCommentStart("selected")
+        v.onCommentHeader()
+        assertNull(v.state.value.planSheet!!.editor)
+    }
 }

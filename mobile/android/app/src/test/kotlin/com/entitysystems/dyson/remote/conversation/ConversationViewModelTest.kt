@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -243,6 +244,40 @@ class ConversationViewModelTest {
         assertEquals(listOf("c2"), v.state.value.pending.map { it.clientMessageId })
         assertFalse(v.state.value.pending.single().failed)
         assertEquals("", v.state.value.draft)
+    }
+
+    @Test
+    fun sendMessageSuccessReturnsTrueShowsTheBubbleAndReconcilesItWithoutTouchingTheComposer() = runTest {
+        hub.sendResult = HubResult.Ok(SendPromptResult("t3", queued = true))
+        val v = vm()
+        v.onDraftChange("half-typed")
+        var result: Boolean? = null
+        backgroundScope.launch { result = v.sendMessage("plan comments") }
+        runCurrent()
+        assertEquals(true, result)
+        assertEquals(listOf("plan comments"), hub.sent.map { it.second })
+        assertEquals("c1", hub.sent.single().third)
+        assertEquals("t3", v.state.value.pending.single().turnId) // bubble shown until the echo arrives
+        events.emit(HubEvent.TurnUpserted("s1", turn(3, cmid = "c1")))
+        runCurrent()
+        assertTrue(v.state.value.pending.isEmpty())
+        assertEquals("half-typed", v.state.value.draft)
+    }
+
+    @Test
+    fun sendMessageFailureReturnsFalseRemovesTheBubbleAndLeavesTheComposerAlone() = runTest {
+        hub.sendResult = HubResult.Failed("boom")
+        val v = vm()
+        v.onDraftChange("half-typed")
+        v.onImages(batch(1))
+        var result: Boolean? = null
+        backgroundScope.launch { result = v.sendMessage("plan comments") }
+        runCurrent()
+        assertEquals(false, result)
+        assertTrue(v.state.value.pending.isEmpty())
+        assertEquals("half-typed", v.state.value.draft)
+        assertEquals(1, v.state.value.attachments.size)
+        assertFalse(v.state.value.sendError)
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,18 +26,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Create
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,7 +59,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -66,14 +82,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
@@ -258,7 +278,7 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
             }
         }
     }
-    state.planSheet?.let { PlanSheet(it, actions) }
+    state.planSheet?.let { PlanSheet(it, state.commentDrafts[it.planId].orEmpty(), state.commentsEnabled, actions) }
 }
 
 @Composable
@@ -547,26 +567,212 @@ private fun PlanRow(plan: PlanDto, onOpen: (PlanDto) -> Unit) {
 
 // ---- S10.f plan body ----
 
+private const val PlanCommentMenuKey = "dyson.plan.comment"
+
+/**
+ * S10.f: the plan body (selectable, S10.f1) plus the comment batch: header buttons, pending list (S10.f3), the editor dialog (S10.f2)
+ * and the Send bar. [items] are this plan's pending comments; [commentsEnabled] is false when nothing can be sent.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlanSheet(sheet: PlanSheetState, actions: MetaPanelActions) {
+private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, actions: MetaPanelActions) {
+    val selection = rememberSelectionState()
+    val snackbar = remember { SnackbarHostState() }
+    val sentMessage = stringResource(R.string.plan_comment_sent)
+    // A successful send clears the selection and confirms; sentNotice is 0 on a fresh sheet, so reopening shows nothing.
+    LaunchedEffect(sheet.sentNotice) {
+        if (sheet.sentNotice > 0) {
+            selection.clear()
+            snackbar.showSnackbar(sentMessage)
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = actions.onDismissPlan,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(Modifier.fillMaxWidth().testTag("S10.f")) {
-            Text(
-                sheet.title.ifBlank { stringResource(R.string.meta_plans_untitled) },
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() },
-            )
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    sheet.title.ifBlank { stringResource(R.string.meta_plans_untitled) },
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                if (commentsEnabled) {
+                    IconButton(onClick = actions.onCommentHeader, enabled = !sheet.sending, modifier = Modifier.testTag("S10.f.comment")) {
+                        Icon(Icons.Rounded.Create, contentDescription = stringResource(R.string.plan_comment_title))
+                    }
+                    if (items.isNotEmpty()) {
+                        val pendingState = stringResource(if (sheet.showPending) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+                        IconButton(
+                            onClick = actions.onPendingToggle,
+                            enabled = !sheet.sending,
+                            modifier = Modifier.testTag("S10.f.pending").semantics { stateDescription = pendingState },
+                        ) {
+                            BadgedBox(badge = { Badge(Modifier.clearAndSetSemantics {}) { Text(items.size.toString()) } }) {
+                                Icon(Icons.Rounded.List, contentDescription = stringResource(R.string.plan_comment_pending, items.size))
+                            }
+                        }
+                    }
+                }
+            }
+            if (commentsEnabled && sheet.showPending && items.isNotEmpty()) PendingComments(items, sheet.sending, actions)
             when (val body = sheet.body) {
                 Loadable.Loading -> Box(Modifier.fillMaxWidth().height(160.dp)) { CenteredLoading() }
                 Loadable.Failed -> ErrorRow(stringResource(R.string.meta_plan_load_error), actions.onRetryPlan)
-                is Loadable.Ready -> Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                    LocalMarkdownRenderer.current(body.value, Modifier)
+                is Loadable.Ready -> {
+                    val commentLabel = stringResource(R.string.plan_comment_action)
+                    val canComment = commentsEnabled && !sheet.sending
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        // Copy and Select all stay; Comment is appended after them (blank selection or no send path: no item).
+                        SelectionContainer(
+                            state = selection,
+                            modifier = Modifier.appendTextContextMenuComponents {
+                                if (canComment && selection.selectedTexts.any { it.text.isNotBlank() }) {
+                                    separator()
+                                    item(key = PlanCommentMenuKey, label = commentLabel) {
+                                        actions.onCommentStart(selection.selectedTexts.joinToString("\n") { it.text })
+                                        close()
+                                    }
+                                }
+                            },
+                        ) { LocalMarkdownRenderer.current(body.value, Modifier) }
+                    }
+                }
+            }
+            if (commentsEnabled && items.isNotEmpty()) {
+                if (sheet.sendError) {
+                    Text(
+                        stringResource(R.string.plan_comment_error),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("S10.f.error"),
+                    )
+                }
+                Button(
+                    onClick = actions.onCommentsSend,
+                    enabled = !sheet.sending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp).testTag("S10.f.send"),
+                ) {
+                    if (sheet.sending) {
+                        Spinner()
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.plan_comment_send, items.size))
+                }
+            }
+            SnackbarHost(snackbar, Modifier.padding(horizontal = 8.dp))
+        }
+    }
+    sheet.editor?.let { editor ->
+        PlanCommentDialog(
+            editor = editor,
+            tooLong = planCommentTooLong(sheet.planId, sheet.title, items, editor),
+            onChange = actions.onEditorChange,
+            onCancel = actions.onEditorCancel,
+            onAdd = actions.onEditorAdd,
+        )
+    }
+    if (sheet.confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = actions.onDiscardCancel,
+            title = { Text(stringResource(R.string.plan_comment_discard_title, items.size)) },
+            confirmButton = {
+                TextButton(onClick = actions.onDiscardConfirm, modifier = Modifier.testTag("S10.f3.discard.confirm")) {
+                    Text(stringResource(R.string.plan_comment_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = actions.onDiscardCancel, modifier = Modifier.testTag("S10.f3.discard.cancel")) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+            modifier = Modifier.testTag("S10.f3.discard.dialog"),
+        )
+    }
+}
+
+/** S10.f3: one row per pending comment (excerpt, text, Edit, Remove) and Discard all. Capped in height so the body stays reachable. */
+@Composable
+private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, actions: MetaPanelActions) {
+    Column(Modifier.fillMaxWidth().testTag("S10.f3")) {
+        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+            items.forEach { item ->
+                key(item.id) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag("S10.f3.row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.excerpt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(item.text, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { actions.onCommentEdit(item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.edit")) {
+                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.plan_comment_edit))
+                        }
+                        IconButton(onClick = { actions.onCommentRemove(item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.remove")) {
+                            Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.plan_comment_remove))
+                        }
+                    }
                 }
             }
         }
+        TextButton(
+            onClick = actions.onDiscardRequest,
+            enabled = !sending,
+            modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp).testTag("S10.f3.discard"),
+        ) { Text(stringResource(R.string.plan_comment_discard)) }
     }
+}
+
+/** S10.f2: the quote it is about, a focused multi-line field, Cancel and Add comment / Save. Adding does not send. */
+@Composable
+private fun PlanCommentDialog(editor: PlanCommentEditor, tooLong: Boolean, onChange: (String) -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val editing = editor.editingId != null
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(if (editing) R.string.plan_comment_edit_title else R.string.plan_comment_title)) },
+        text = {
+            Column(Modifier.testTag("S10.f2"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.plan_comment_quote_label), style = MaterialTheme.typography.labelMedium)
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            editor.quote,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 6,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(12.dp).testTag("S10.f2.quote"),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = editor.text,
+                    onValueChange = onChange,
+                    label = { Text(stringResource(R.string.plan_comment_field_label)) },
+                    minLines = 3,
+                    maxLines = 8,
+                    isError = tooLong,
+                    supportingText = if (tooLong) ({ Text(stringResource(R.string.plan_comment_too_long), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }) else null,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("S10.f2.field"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onAdd, enabled = editor.text.isNotBlank() && !tooLong, modifier = Modifier.testTag("S10.f2.add")) {
+                Text(stringResource(if (editing) R.string.plan_comment_save else R.string.plan_comment_add))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, modifier = Modifier.testTag("S10.f2.cancel")) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
 }

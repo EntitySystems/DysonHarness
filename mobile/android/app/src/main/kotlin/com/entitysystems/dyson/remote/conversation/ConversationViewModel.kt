@@ -309,30 +309,49 @@ class ConversationViewModel(
         send(p.text, p.images)
     }
 
+    /** The composer path: the bubble shows at once, the hub call runs in the background. */
     private fun send(text: String, images: List<PreparedImage> = emptyList()) {
         val id = newId()
+        addPending(id, text, images)
+        viewModelScope.launch { deliver(id, text, images, fromComposer = true) }
+    }
+
+    /**
+     * Sends [text] as a chat message without touching the composer (plan comments, S10.f). True when the hub accepted it; the bubble
+     * is then reconciled by echo or turnId like any send. On failure the bubble is removed and the composer is untouched: the caller
+     * owns the error and the retry.
+     */
+    suspend fun sendMessage(text: String): Boolean {
+        val id = newId()
+        addPending(id, text, emptyList())
+        return deliver(id, text, emptyList(), fromComposer = false)
+    }
+
+    private fun addPending(id: String, text: String, images: List<PreparedImage>) =
         _state.update { it.copy(pending = it.pending + PendingSend(id, text, images = images)) }
-        viewModelScope.launch {
-            val result = if (images.isEmpty()) hub.sendPrompt(sessionId, text, id)
-            else hub.sendPromptWithImages(sessionId, text.ifBlank { null }, id, images.map { ImageUploadDto(it.fileName, it.dataBase64) })
-            when (val r = result) {
-                is HubResult.Ok -> _state.update { s ->
-                    val echoed = s.turns.any { it.id == r.value.turnId || it.clientMessageId == id }
-                    s.copy(
-                        pending = if (echoed) s.pending.filterNot { it.clientMessageId == id }
-                        else s.pending.map { if (it.clientMessageId == id) it.copy(turnId = r.value.turnId, queued = r.value.queued) else it },
-                    )
-                }
-                else -> _state.update { s ->
-                    s.copy(
-                        pending = s.pending.map { if (it.clientMessageId == id) it.copy(failed = true) else it },
-                        draft = if (s.draft.isBlank()) text else s.draft, // the text and images are kept
-                        attachments = if (s.attachments.isEmpty()) images else s.attachments,
-                        sendError = true,
-                    )
-                }
+
+    private suspend fun deliver(id: String, text: String, images: List<PreparedImage>, fromComposer: Boolean): Boolean {
+        val result = if (images.isEmpty()) hub.sendPrompt(sessionId, text, id)
+        else hub.sendPromptWithImages(sessionId, text.ifBlank { null }, id, images.map { ImageUploadDto(it.fileName, it.dataBase64) })
+        when (val r = result) {
+            is HubResult.Ok -> _state.update { s ->
+                val echoed = s.turns.any { it.id == r.value.turnId || it.clientMessageId == id }
+                s.copy(
+                    pending = if (echoed) s.pending.filterNot { it.clientMessageId == id }
+                    else s.pending.map { if (it.clientMessageId == id) it.copy(turnId = r.value.turnId, queued = r.value.queued) else it },
+                )
+            }
+            else -> _state.update { s ->
+                if (!fromComposer) s.copy(pending = s.pending.filterNot { it.clientMessageId == id })
+                else s.copy(
+                    pending = s.pending.map { if (it.clientMessageId == id) it.copy(failed = true) else it },
+                    draft = if (s.draft.isBlank()) text else s.draft, // the text and images are kept
+                    attachments = if (s.attachments.isEmpty()) images else s.attachments,
+                    sendError = true,
+                )
             }
         }
+        return result is HubResult.Ok
     }
 
     fun onStop() {

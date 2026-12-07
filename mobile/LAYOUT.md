@@ -151,7 +151,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - Answered: `question_answered`, then every choice as a disabled radio / checkbox row with the chosen ones selected (and semibold); custom text shows as a bullet line (S7.f.custom). Nothing is editable.
   - Already answered elsewhere: if `AnswerQuestion` fails with a message containing "already answered", the client refetches that turn (`GetConversation` anchored at the turn) and shows the answered state instead of `question_error`. A live `TurnUpserted` for the answered question does the same.
 
-**S10 Meta panel** (F25), a side panel over S6, for a Meta Agent root. Read-only: nothing here changes an agent or a plan. Contract: C21 (agents) and C22 (plans) in [docs/remote/README.md](../docs/remote/README.md#meta-panel-additive). UI follows [skills/modern-fluid-ui-ux-styling/SKILL.md](../skills/modern-fluid-ui-ux-styling/SKILL.md). Regions in order:
+**S10 Meta panel** (F25), a side panel over S6, for a Meta Agent root. Nothing here changes an agent or a plan: plan comments (S10.f1–f3, F39) are sent as Meta chat messages, and the plan itself is not edited from mobile. Contract: C21 (agents) and C22 (plans) in [docs/remote/README.md](../docs/remote/README.md#meta-panel-additive); comments are plain `SendPrompt` messages (C11, Plan comment messages). UI follows [skills/modern-fluid-ui-ux-styling/SKILL.md](../skills/modern-fluid-ui-ux-styling/SKILL.md). Regions in order:
 - **S10.a Header.** `meta_panel_title` ("Meta") and a close button (`meta_panel_close`).
 - **S10.b Tabs.** `meta_panel_tab_agents` and `meta_panel_tab_plans`, in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
 - **S10.c Agents list.** Keyed by agent `id`. Top level is newest first; the order is the server's.
@@ -177,7 +177,16 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - Empty agents: S0.c with `meta_agents_empty_title` and `meta_agents_empty_body`.
   - Empty plans: S0.c with `meta_plans_empty_title` and `meta_plans_empty_body`.
   - Offline: the S0.a banner of S6 stays. The panel keeps its last snapshot while disconnected.
-- **S10.f Plan body sheet.** A sheet over the panel that calls `GetPlan` and shows the plan markdown, read-only. Loading: a centered progress indicator. Error: S0.b with `meta_plan_load_error` and `common_retry`.
+- **S10.f Plan body sheet.** A sheet over the panel that calls `GetPlan` and shows the plan markdown; the plan text itself is not editable. Loading: a centered progress indicator. Error: S0.b with `meta_plan_load_error` and `common_retry`. Comments (F39) are shown only when sending is available (not in read-only previews).
+  - **S10.f1 Selection.** The body is selectable with the native handles. The native selection toolbar shows Copy and Select all, then `plan_comment_action` ("Comment"); it is skipped when the selection is blank. A header Comment button (content description `plan_comment_title`) is the way in without a gesture; it quotes the plan title.
+  - **S10.f2 Comment editor.** A dialog (Android) or sheet (iOS). In order: title (`plan_comment_title`, or `plan_comment_edit_title` when editing), the quote (`plan_comment_quote_label`; the excerpt, max 6 lines with ellipsis), a multi-line field (`plan_comment_field_label`, 3–8 lines, focused on open so the keyboard shows), Cancel (`common_cancel`) and the confirm button `plan_comment_add` ("Add comment"; `plan_comment_save` when editing). States: new, editing, over cap (the confirm is disabled and the field shows `plan_comment_too_long`; the cap is 20,000 chars for the whole message). The confirm is disabled while the field is blank. Adding does not send.
+  - **S10.f3 Pending comments.** The draft is kept per plan until it is sent or discarded; it survives closing the sheet and the panel. Parts:
+    - A header badge toggle `plan_comment_pending` ("Comments (N)") that shows or hides the list.
+    - List rows: the excerpt (2 lines), the comment text (3 lines), Edit (`plan_comment_edit`) and Remove (`plan_comment_remove`).
+    - A `plan_comment_discard` ("Discard all") button that asks for confirmation (`plan_comment_discard_title` "Discard N comments?", `plan_comment_discard_confirm`, Cancel).
+    - A bottom button `plan_comment_send` ("Send comments (N)") that sends all items as **one** message.
+    - States: empty (badge, list and Send hidden), has items, sending (Send shows a spinner and every action is ignored), error (`plan_comment_error` inline above Send, announced politely; items kept; Send retries), sent (the draft and list are cleared, the selection is cleared, a transient `plan_comment_sent` confirmation shows).
+    - A failed send never touches the composer draft.
 - Accessibility: each card and row reads as one item. The status is spoken as text and set as the state description on the dot. Spinners are hidden from screen readers. Tabs expose the selected state. List refreshes are not announced, so pushes do not spam the screen reader. Targets are at least 48 dp / 44 pt.
 - Layout: on compact widths the panel is a modal side panel from the end edge (scrim, back closes). On wide widths (840 dp and up) it is a permanent pane on the end side, toggled by S6.g. Reduced motion skips the slide animation.
 
@@ -211,7 +220,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - **S12.c3** Row `settings_battery`, supporting `settings_battery_body`. Android only; shown only while the app is not exempt from battery optimization; it opens the system list, not the direct prompt.
 - Accessibility: each switch row is one `Switch` item (whole row toggles, at least 48 dp / 44 pt); the state is a thumb icon and is also spoken (`settings_switch_on`, `settings_switch_off`), never color alone; section headers are headings; the interval dialog is a radio group. Permission, alarm and battery state are re-read when the app resumes.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -235,13 +244,16 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
 | Agent card (S10.c1) | `Card` + `CircularProgressIndicator` | `GroupBox`-style row + `ProgressView` |
 | Plan body (S10.f) | `ModalBottomSheet` | `.sheet` |
+| Plan comment editor (S10.f2) | `AlertDialog` + `OutlinedTextField` (`minLines` 3, `maxLines` 8) | `.sheet` + `NavigationStack` + `TextField(axis: .vertical)` (`lineLimit(3...8)`) |
+| Pending comments (S10.f3) | in-sheet list + `BadgedBox` header toggle + bottom `Button` (filled) | `List` (swipe to delete, Edit action) + toolbar badge + `.safeAreaInset(edge: .bottom)` `.borderedProminent` button |
+| Discard comments confirm (S10.f3) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
 | Text fields | `OutlinedTextField` | `TextField` inside a `Form` |
 | Primary / secondary buttons | `Button` (filled) / `TextButton` or `OutlinedButton` | `.borderedProminent` + `.controlSize(.large)` / `.bordered` or plain |
 | Progress | `CircularProgressIndicator` / `LinearProgressIndicator` | `ProgressView()` / linear `ProgressView` |
 | S0.a banner | full-width `Surface` strip under the top bar | `.safeAreaInset(edge: .top)` strip |
 | S0.c empty state, S8 blocked screens | `Column` with icon, `Text`s, `Button`s | `ContentUnavailableView` with `actions` |
 | Feed (S6.d) | `LazyColumn` with stable keys | `ScrollView` + `LazyVStack` + `.defaultScrollAnchor(.bottom)` |
-| Markdown | `ui/common/Markdown.kt` (Q4) | `Text(AttributedString(markdown:))` |
+| Markdown | `ui/common/Markdown.kt` (Q4); the plan body (S10.f1) is wrapped in `SelectionContainer` with a Comment item added to the native selection toolbar | `Text(AttributedString(markdown:))`; the plan body (S10.f1) is a non-editable selectable `UITextView` (SwiftUI `Text` selects the whole text only) whose `textView(_:editMenuForTextIn:suggestedActions:)` adds Comment |
 | Jump to latest (S6.e) | `SmallFloatingActionButton` | overlay `Button` with SF Symbol `arrow.down` |
 | Composer (S6.f), attach, model sheet (S6.h) | `OutlinedTextField` (`minLines` 2, `maxLines` 6, `ImeAction.Default`) + attach `IconButton` (`PickMultipleVisualMedia(4)`) + thumbnails row + model `TextButton` / `ModalBottomSheet` + send button in a bottom bar with `imePadding()`: `FilledIconButton` when Send is primary, `FilledTonalIconButton` while an unanswered S7 card is visible | `TextField(axis: .vertical)` + button in `.safeAreaInset(edge: .bottom)`: `.borderedProminent` when Send is primary, `.bordered` while an unanswered S7 card is visible |
 | Question Submit (S7.e) | `Button` (filled) while it is the S6 primary; `FilledTonalButton` otherwise (for example, a second visible card) | `.borderedProminent` while it is the S6 primary; `.bordered` otherwise |

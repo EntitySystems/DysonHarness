@@ -102,6 +102,13 @@ Client to server (invocations; results are DTOs or a `HubException` message):
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
   - `ponytail:` echo is in-memory in the desktop process (bounded map, last 1,000). After a desktop restart, `GetConversation` returns that turn without `clientMessageId`. Clients also match by `turnId` from the `SendPrompt` result.
+  - **Plan comment messages (F39).** The mobile plan sheet sends comments on a Meta plan as a plain `SendPrompt` to the Meta root. There is no new method, DTO or endpoint, and `api` stays 1. One message per batch, in the order the comments were added, built exactly like the desktop `DysonFileViewerComments.FormatPrompt` (with LF line endings; the desktop uses the OS newline):
+    - A heading line ``# Plan comments on `metaplan:{planId}/{slug}.md` ``. `slug` is the plan title lowercased, keeping ASCII letters and digits, with each run of space, `-`, `_` or `.` as one `-` (none leading or trailing), other characters dropped, and `plan` when empty.
+    - A blank line, then `Plan {planId} can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.`
+    - For each comment: a blank line, `**On:** {excerpt}`, a blank line, the comment text, each comment after the first preceded by a blank line and a `---` line. The message ends with a newline.
+    - `excerpt` is the selected text trimmed, `\r\n` and `\n` folded to a space, cut to 120 UTF-16 chars. The comment text is trimmed (inner newlines kept).
+    - A busy Meta root queues the message like any prompt; the batch is handled after the current turn. The 20,000-char limit applies to the whole message.
+    - Fixture: [`mobile/contract-fixtures/v1/plan-comment-message.json`](../../mobile/contract-fixtures/v1/plan-comment-message.json). The Harness test `FormatPrompt_matches_mobile_plan_comment_fixture` checks it against the C# formatter; both apps check it against their port.
 - `CancelPrompt(sessionId)`.
 - `AnswerQuestion(sessionId, questionId, selected: string[], customText?)` answers a Meta `PostUserQuestion` card.
 
@@ -117,8 +124,9 @@ Server to client:
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
-- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount? }`.
+- `{ id, kind, instruction, assistantText, title, startedUtc, completedUtc?, toolCallCount, clientMessageId?, question?, imageCount?, comments? }`.
 - `imageCount?` (C23) is the number of images attached to the turn; omitted when 0.
+- `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
 - v1 has **no** `actions` field on `TurnDto` and **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
@@ -150,7 +158,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - Archived plans are included. They have `archivedUtc`.
   - Order: `updatedUtc` descending, then `id` descending.
   - An unknown work directory returns `[]`.
-- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is no write call: mobile never edits a plan.
+- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) under `SendPrompt`).
 - `PlanDto` is `{ id, title, status, updatedUtc, archivedUtc?, buildAgentId? }`:
   - `id`: a JSON number (a 64-bit integer).
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
