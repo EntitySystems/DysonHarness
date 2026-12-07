@@ -1,0 +1,89 @@
+@namespace Harness.UI.Components.Layout
+@implements IAsyncDisposable
+@inject IJSRuntime Js
+@inject DysonMessageBus Bus
+@inject IDysonSubjectSettingsRepository Settings
+
+@* No markup: plays the Meta notify sound when a root Meta Agent posts while the window is in the background.
+   The Engine decides (DysonMetaMessagePostedEvent); the page-side check lives in MetaChime.razor.js. *@
+
+@code {
+    // ponytail: the throttle is per circuit, so two background circuits (debug host + extra browser tab) can chime
+    // twice. The installed app has one shell. Upgrade path: a process-wide DysonChimeThrottle singleton.
+    private readonly DysonChimeThrottle _throttle = new(DysonChimeThrottle.DefaultWindow);
+    private IJSObjectReference? _module;
+    private IDisposable? _sub;
+    private bool _disposed;
+
+    protected override bool ShouldRender() => false;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        _module = await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
+            Js,
+            "import",
+            "./" + Assets["Components/Layout/MetaChime.razor.js"]);
+        if (_disposed)
+        {
+            await DisposeModuleAsync();
+            return;
+        }
+
+        var sub = Bus.Subscribe<DysonMetaMessagePostedEvent>(DysonBusScopes.Wildcard, OnPosted);
+        if (sub.IsSuccess)
+            _sub = sub.Value;
+    }
+
+    // Runs on the agent thread: throttle + post to the circuit dispatcher only. Never block or await here.
+    private void OnPosted(DysonMetaMessagePostedEvent evt)
+    {
+        if (_disposed || !_throttle.TryEnter(DateTimeOffset.UtcNow))
+            return;
+
+        _ = InvokeAsync(PlayAsync);
+    }
+
+    private async Task PlayAsync()
+    {
+        var module = _module;
+        if (_disposed || module is null)
+            return;
+
+        // Settings read hops off the circuit. Missing value or anything but "false" means on.
+        var setting = await Task.Run(() => Settings.GetSettingAsync(DysonAppSettingKeys.MetaChimeEnabled));
+        if (_disposed || setting.IsError
+            || string.Equals(setting.Value?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        await DysonCircuitJs.InvokeVoidAsync(module, "playIfBackground", Assets["sounds/meta-notify.mp3"]);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        _sub?.Dispose();
+        _sub = null;
+        await DisposeModuleAsync();
+    }
+
+    private async Task DisposeModuleAsync()
+    {
+        var module = _module;
+        _module = null;
+        if (module is null)
+            return;
+
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+        {
+        }
+    }
+}

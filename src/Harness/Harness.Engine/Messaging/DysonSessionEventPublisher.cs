@@ -250,6 +250,13 @@ public sealed class DysonSessionEventPublisher(DysonMessageBus bus) : IDisposabl
         _bus.Publish(
             DysonBusScopes.Session(persistenceId),
             new DysonSessionTurnAddedEvent(persistenceId, turn.Id, turn.Kind));
+        if (persistenceId != Guid.Empty && DysonMetaChime.Applies(session, turn))
+        {
+            _bus.Publish(
+                DysonBusScopes.Session(persistenceId),
+                new DysonMetaMessagePostedEvent(persistenceId, turn.Id));
+        }
+
         coalescer.Notify(DysonHostChangeKind.Streaming);
     }
 

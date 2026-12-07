@@ -6,15 +6,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.entitysystems.dyson.remote.MainActivity
 import com.entitysystems.dyson.remote.R
 
-/** ponytail: standard notification templates only, no custom layouts. */
+/**
+ * ponytail: standard notification templates only, no custom layouts.
+ *
+ * Channel sounds are immutable once created; bump the suffix of [CHANNEL_ATTENTION] to change the sound (F41). The system plays it, so
+ * Do Not Disturb and silent mode apply; there is no in-app player.
+ */
 object Notifications {
     const val CHANNEL_CONNECTION = "connection"
-    const val CHANNEL_ATTENTION = "attention"
+    const val CHANNEL_ATTENTION = "attention_v2"
+    private const val LEGACY_ATTENTION = "attention"
     const val CONNECTION_ID = 1
 
     /** MainActivity reads these from a tapped attention notification (published as NotificationEvent.Opened). */
@@ -54,13 +62,29 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
 
-    /** The silent connection channel (LOW, no badge) and the attention channel (DEFAULT). Idempotent; call from Application.onCreate. */
+    /** The bundled Dyson notify sound (`res/raw/meta_notify.mp3`, same bytes as the desktop chime). */
+    fun soundUri(context: Context): Uri = Uri.parse("android.resource://${context.packageName}/${R.raw.meta_notify}")
+
+    /**
+     * The silent connection channel (LOW, no badge) and the attention channel (DEFAULT, [soundUri]). Idempotent; call from Application.onCreate.
+     * Migration: a legacy `attention` channel (system default sound) is deleted once [CHANNEL_ATTENTION] exists; if the user had blocked it
+     * (IMPORTANCE_NONE) the new channel starts blocked. Later launches find no legacy channel, so the user's own edits to the new one stay.
+     */
     fun createChannels(context: Context) {
         val channel = NotificationChannel(CHANNEL_CONNECTION, context.getString(R.string.notif_channel_connection), NotificationManager.IMPORTANCE_LOW)
             .apply { setShowBadge(false) }
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(channel)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL_ATTENTION, context.getString(R.string.notif_channel_attention), NotificationManager.IMPORTANCE_DEFAULT))
+        val legacy = manager.getNotificationChannel(LEGACY_ATTENTION)
+        val importance = if (legacy?.importance == NotificationManager.IMPORTANCE_NONE) NotificationManager.IMPORTANCE_NONE else NotificationManager.IMPORTANCE_DEFAULT
+        val attention = NotificationChannel(CHANNEL_ATTENTION, context.getString(R.string.notif_channel_attention), importance).apply {
+            setSound(
+                soundUri(context),
+                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+            )
+        }
+        manager.createNotificationChannel(attention)
+        if (legacy != null) manager.deleteNotificationChannel(LEGACY_ATTENTION)
     }
 
     /**

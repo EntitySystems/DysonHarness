@@ -42,6 +42,12 @@ public sealed record DysonSessionTurnAddedEvent(
     Guid TurnId,
     DysonAgentTurnKind Kind) : IDysonMessageBusEvent;
 
+/// <summary>
+/// A root Meta Agent session added a visible chat bubble worth a background chime (see <see cref="DysonMetaChime"/>).
+/// Published on <see cref="DysonBusScopes.Session"/> right after <see cref="DysonSessionTurnAddedEvent"/>, on the agent thread.
+/// </summary>
+public sealed record DysonMetaMessagePostedEvent(Guid PersistenceId, Guid TurnId) : IDysonMessageBusEvent;
+
 /// <summary>Live outgoing-context count changed mid-turn (per request and per response). Limit 0 = Off.</summary>
 public sealed record DysonSessionContextTokensChangedEvent(
     Guid PersistenceId,
