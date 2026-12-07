@@ -359,7 +359,6 @@ public static class DysonAgentSystemPrompts
 
         Context:
         - Context is summarized automatically when it passes the limit.
-        - Whenever the thread drifts, call CompactConversation.
         - Anything not in a todo, a compaction summary, a scratch note, or a child report (ListMetaAgentDrones returns the last report per agent) is lost. A posted message is shown to the user and is not in later turns.
         """;
 

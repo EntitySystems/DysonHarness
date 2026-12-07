@@ -19,6 +19,23 @@ public class DysonMetaAgentToolsetTests
     }
 
     [Fact]
+    public void CompactConversation_is_not_in_any_catalog_and_prompt_does_not_ask_for_it()
+    {
+        Assert.DoesNotContain("CompactConversation", DysonMetaAgentTools.AllowedToolNames);
+        foreach (var mode in new[]
+        {
+            DysonAgentModes.MetaAgent,
+            DysonAgentModes.MetaAgentDrone,
+            DysonAgentModes.Work,
+            DysonAgentModes.Drone,
+        })
+            Assert.DoesNotContain("CompactConversation", DysonSessionToolsetBuilder.Build(new DysonAgentSessionConfig(), mode).Tools.Keys);
+
+        Assert.DoesNotContain("CompactConversation", DysonAgentSystemPrompts.MetaAgentDirective, StringComparison.Ordinal);
+        Assert.Contains("summarized automatically", DysonAgentSystemPrompts.MetaAgentDirective, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ChangeSubagentAIModel_uses_agentId_on_root_and_subagentId_in_default_tools()
     {
         var root = DysonSessionToolsetBuilder.Build(new DysonAgentSessionConfig(), DysonAgentModes.MetaAgent);

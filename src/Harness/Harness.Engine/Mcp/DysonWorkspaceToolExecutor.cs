@@ -196,7 +196,6 @@ public sealed partial class DysonWorkspaceToolExecutor
                 "ListSecureDataKeys" => await ListSecureDataKeysAsync(call, cancellationToken).ConfigureAwait(false),
                 "WriteSecureDataToFile" => await WriteSecureDataToFileAsync(call, cancellationToken).ConfigureAwait(false),
                 "DeleteSecureData" => await DeleteSecureDataAsync(call, cancellationToken).ConfigureAwait(false),
-                "CompactConversation" => CompactConversation(call),
                 "RemoveTodos" => await RemoveTodosAsync(call, cancellationToken).ConfigureAwait(false),
                 "ListPlans" => await ListPlansAsync(call, cancellationToken).ConfigureAwait(false),
                 "SetPlanStatus" => await SetPlanStatusAsync(call, cancellationToken).ConfigureAwait(false),

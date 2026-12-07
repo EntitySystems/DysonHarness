@@ -945,21 +945,6 @@ public sealed partial class DysonWorkspaceToolExecutor
         return null;
     }
 
-    private DysonToolCallResult CompactConversation(DysonToolCall call)
-    {
-        var turn = DysonFullSummarizeFlow.CreateTurn();
-        _session.EnqueuePendingTurn(turn);
-        return Ok(
-            call,
-            JsonSerializer.Serialize(new
-            {
-                ok = true,
-                queued = true,
-                nextTurnKind = DysonAgentTurnKind.FullSummarize.ToString(),
-            }),
-            endsCurrentTurn: true);
-    }
-
     private async Task<DysonToolCallResult> RemoveTodosAsync(
         DysonToolCall call,
         CancellationToken cancellationToken)

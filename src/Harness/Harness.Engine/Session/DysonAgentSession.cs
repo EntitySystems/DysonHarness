@@ -2186,7 +2186,7 @@ public abstract class DysonAgentSession
     /// <summary>True when at least one harness follow-up turn is still queued on the session.</summary>
     public bool HasPendingTurn => !_pendingTurns.IsEmpty;
 
-    /// <summary>True when a queued harness turn has <paramref name="kind"/> (e.g. a CompactConversation FullSummarize).</summary>
+    /// <summary>True when a queued harness turn has <paramref name="kind"/> (e.g. a queued FullSummarize).</summary>
     internal bool HasPendingTurnOfKind(DysonAgentTurnKind kind) => _pendingTurns.Any(t => t.Kind == kind);
 
     /// <summary>True when the fresh Continuation a successful summary queues is already queued.</summary>
