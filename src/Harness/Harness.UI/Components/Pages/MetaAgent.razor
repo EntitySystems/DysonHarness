@@ -161,7 +161,13 @@
                                           OnConversationAction="OnConversationActionAsync"
                                           OnA2uiAction="OnA2uiActionAsync"
                                           OnConversationFunc="OnConversationFuncAsync"
-                                          OnOpenVisualization="OpenFocusedVisualization" />
+                                          OnOpenVisualization="OpenFocusedVisualization"
+                                          DockVisible="_commentDockVisible"
+                                          OnCommentRequested="@(IsMetaFocused ? EventCallback.Factory.Create<MetaChatCommentRequest>(this, BeginChatComment) : default)" />
+                            @* Pending-comments dock: bottom-left of the feed wrapper, above the composer. *@
+                            <MetaChatComments @ref="_chatComments"
+                                              SessionId="@(_metaSessionId ?? Guid.Empty)"
+                                              OnVisibleChanged="OnCommentDockVisibleChanged" />
                         </div>
 
                         @if (!_hasRealProvider)
@@ -372,6 +378,12 @@
     private Guid? _effortModesSlugId;
     private MetaPlanList? _planList;
     private MetaChatFeed? _chatFeed;
+    private MetaChatComments? _chatComments;
+    private bool _commentDockVisible;
+
+    private void BeginChatComment(MetaChatCommentRequest request) => _chatComments?.Begin(request);
+
+    private void OnCommentDockVisibleChanged(bool visible) => _commentDockVisible = visible;
     private IDisposable? _hostSub;
     private Guid? _agentsListBoundId;
     private IDisposable? _agentsSpawnedSub;

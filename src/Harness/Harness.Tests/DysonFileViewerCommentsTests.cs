@@ -2,8 +2,6 @@ using System.Text.Json;
 
 using DysonHarness;
 
-using Harness.UI.UiHost;
-
 namespace Harness.Tests;
 
 /// <summary>Plan comment excerpt / prompt formatting (Xunit).</summary>
@@ -46,6 +44,30 @@ public class DysonFileViewerCommentsTests
         Assert.StartsWith("# Plan comments on `metaplan:7/hello-world.md`", prompt);
         Assert.Contains("**On:** the recap block", prompt, StringComparison.Ordinal);
         Assert.Contains("tighten the scope", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FormatPrompt_non_plan_path_gets_File_comments_heading()
+    {
+        var prompt = DysonFileViewerComments.FormatPrompt("src/App/Program.cs", [("var x = 1;", "rename x")]);
+
+        Assert.StartsWith("# File comments on `src/App/Program.cs`\n", prompt);
+        Assert.DoesNotContain("Plan comments", prompt, StringComparison.Ordinal);
+        Assert.StartsWith("# Plan comments on `.dyson/plans/p.md`", DysonFileViewerComments.FormatPrompt(".dyson/plans/p.md", [("a", "b")]));
+    }
+
+    [Fact]
+    public void FormatPrompt_emits_Lines_before_On_only_when_known()
+    {
+        var prompt = DysonFileViewerComments.FormatPrompt(
+            "a.cs",
+            [("range", "c1", (int?)3, (int?)7), ("single", "c2", (int?)4, (int?)4), ("none", "c3", (int?)null, (int?)null)]);
+
+        Assert.Contains("**Lines:** 3-7\n**On:** range", prompt, StringComparison.Ordinal);
+        Assert.Contains("**Lines:** 4\n**On:** single", prompt, StringComparison.Ordinal);
+        Assert.Contains("\n**On:** none", prompt, StringComparison.Ordinal);
+        Assert.Equal(2, prompt.Split("**Lines:**").Length - 1);
+        Assert.DoesNotContain('\r', prompt);
     }
 
     /// <summary>Drift guard: the mobile apps port this formatter and test against the same fixture (F39).</summary>

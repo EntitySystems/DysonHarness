@@ -3,7 +3,12 @@ package com.entitysystems.dyson.remote.conversation
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -16,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -431,6 +437,106 @@ class ConversationUiTest {
         assertEquals(false, isMarkdownKind(unknown.kind))
         screen(ConversationUiState(loading = false, turns = listOf(unknown)))
         compose.onNodeWithText("**not bold**").assertIsDisplayed()
+    }
+
+    // ---- Meta chat comments (S6.d8, S6.i) ----
+
+    private val commentCalls = mutableListOf<String>()
+    private val commentActions = MetaPanelActions(
+        onToggle = {}, onClose = {}, onSelectTab = {}, onToggleActivity = {}, onToggleNested = {}, onRetry = {}, onOpenPlan = {}, onRetryPlan = {}, onDismissPlan = {},
+        onCommentStart = { target, text, turnId, fromAgent -> commentCalls += "$target|$turnId|$fromAgent|$text" },
+        onPendingToggle = { commentCalls += "ptoggle:$it" },
+    )
+
+    private fun commentScreen(
+        turn: TurnDto,
+        enabled: Boolean = true,
+        readOnly: Boolean = false,
+        drafts: List<PlanCommentItem> = emptyList(),
+        withMeta: Boolean = true,
+    ) {
+        val state = MetaPanelUiState(commentsEnabled = enabled, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(CommentTarget.Session to drafts))
+        setUi {
+            ConversationScreen(
+                title = "Meta", state = ConversationUiState(loading = false, turns = listOf(turn)), banner = BannerState.Hidden, connected = true,
+                onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
+                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                meta = if (withMeta) MetaPanelUi(state, commentActions) else null, readOnly = readOnly,
+            )
+        }
+        compose.waitForIdle()
+    }
+
+    private fun SemanticsNodeInteraction.customAction() =
+        fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions)?.firstOrNull { it.label == "Comment" }
+
+    private fun invoke(node: SemanticsNodeInteraction) {
+        val action = node.customAction()!!
+        compose.runOnUiThread { action.action() }
+    }
+
+    @Test
+    fun commentableBubblesExposeTheCommentActionWithTheirTurnId() {
+        commentScreen(TurnDto("turn-1", "Normal", instruction = "ask it", assistantText = "agent says", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z", comments = listOf("my note")))
+        val bubbles = compose.onAllNodesWithTag("S6.d2")
+        bubbles.assertCountEquals(2)
+        invoke(bubbles[0])
+        invoke(bubbles[1])
+        invoke(compose.onNodeWithTag("S6.d3"))
+        assertEquals(
+            listOf(
+                "Session|turn-1|false|ask it",
+                "Session|turn-1|false|my note",
+                "Session|turn-1|true|agent says",
+            ),
+            commentCalls,
+        )
+    }
+
+    @Test
+    fun aQuestionCardHasNoCommentAction() {
+        commentScreen(TurnDto("turn-q", "DisplayInfo", question = QuestionDto("q", "Which?", listOf("A")), startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z"))
+        compose.onNodeWithTag("S6.d4").assertExists()
+        assertEquals(null, compose.onNodeWithTag("S6.d4").customAction())
+    }
+
+    @Test
+    fun withoutACommentPathThereIsNoCommentAction() {
+        val turn = TurnDto("turn-1", "Normal", instruction = "ask", assistantText = "reply", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
+        commentScreen(turn, enabled = false) // Meta root without a send path
+        assertEquals(null, compose.onNodeWithTag("S6.d2").customAction())
+        assertEquals(null, compose.onNodeWithTag("S6.d3").customAction())
+    }
+
+    @Test
+    fun anAgentLogHasNoCommentAction() {
+        commentScreen(TurnDto("turn-1", "Normal", instruction = "ask", assistantText = "reply", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z"), readOnly = true)
+        assertEquals(null, compose.onNodeWithTag("S6.d2").customAction())
+        assertEquals(null, compose.onNodeWithTag("S6.d3").customAction())
+        compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
+    }
+
+    @Test
+    fun aNonMetaSessionHasNoCommentAction() {
+        commentScreen(TurnDto("turn-1", "Normal", instruction = "ask", assistantText = "reply", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z"), withMeta = false)
+        assertEquals(null, compose.onNodeWithTag("S6.d2").customAction())
+    }
+
+    @Test
+    fun theBadgeShowsOnlyWithPendingCommentsAndTogglesTheSheet() {
+        val turn = TurnDto("turn-1", "Normal", instruction = "ask", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
+        commentScreen(turn)
+        compose.onAllNodesWithTag("S6.i").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBadgeShowsTheCountAndOpensThePendingSheet() {
+        val turn = TurnDto("turn-1", "Normal", instruction = "ask", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z")
+        commentScreen(turn, drafts = listOf(PlanCommentItem("i1", "q", "c", "turn-1"), PlanCommentItem("i2", "q2", "c2", "turn-1", true)))
+        compose.onNodeWithTag("S6.i").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Comments (2)").assertExists()
+        compose.onNodeWithTag("S6.i").performClick()
+        assertEquals(listOf("ptoggle:Session"), commentCalls)
     }
 
     @Test

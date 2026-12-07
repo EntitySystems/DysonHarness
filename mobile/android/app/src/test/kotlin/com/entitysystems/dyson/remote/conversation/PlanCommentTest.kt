@@ -1,6 +1,7 @@
 package com.entitysystems.dyson.remote.conversation
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -33,6 +34,50 @@ class PlanCommentTest {
             assertEquals("case $name", expected, planCommentMessage(o.getValue("planId").jsonPrimitive.content.toLong(), title, items))
         }
         assertTrue("the fixture must cover a multi-comment batch", multi)
+    }
+
+    @Test
+    fun everySessionFixtureCaseMatchesTheEngineFormat() {
+        val cases = Json.parseToJsonElement(
+            checkNotNull(javaClass.classLoader.getResourceAsStream("v1/session-comment-message.json")) { "v1/session-comment-message.json is not on the test classpath" }
+                .readBytes().toString(Charsets.UTF_8),
+        ).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.isNotEmpty())
+        var multiTurn = false
+        for (c in cases) {
+            val o = c.jsonObject
+            val name = o.getValue("name").jsonPrimitive.content
+            val items = o.getValue("comments").jsonArray.mapIndexed { i, e ->
+                val it = e.jsonObject
+                PlanCommentItem(
+                    "i$i", planCommentExcerpt(it.getValue("selection").jsonPrimitive.content), it.getValue("comment").jsonPrimitive.content.trim(),
+                    it.getValue("turnId").jsonPrimitive.content, it.getValue("fromAgent").jsonPrimitive.boolean,
+                )
+            }
+            if (items.map { it.turnId }.distinct().size >= 2) multiTurn = true
+            assertEquals("case $name", o.getValue("message").jsonPrimitive.content.replace("\r\n", "\n"), sessionCommentMessage(o.getValue("sessionId").jsonPrimitive.content, items))
+        }
+        assertTrue("the fixture must cover a batch with two distinct turn ids", multiTurn)
+    }
+
+    @Test
+    fun sessionMessageLabelsTheSenderUsesLfAndEndsWithANewline() {
+        val m = sessionCommentMessage("s", listOf(PlanCommentItem("1", "a", "first", "t1", false), PlanCommentItem("2", "b", "second", "t2", true)))
+        assertTrue(m.startsWith("# Session comments on `metasession:s`\n\nEach comment quotes a message"))
+        assertTrue(m.contains("**Turn:** `t1` · user\n\n**On:** a\n\nfirst\n\n---\n\n**Turn:** `t2` · Meta Agent\n\n**On:** b\n\nsecond\n"))
+        assertTrue(m.endsWith("second\n"))
+        assertFalse(m.contains('\r'))
+    }
+
+    @Test
+    fun withAndTooLongCarryTheTurnFieldsForTheSessionBatch() {
+        val editor = PlanCommentEditor("q", " typed ", turnId = "t1", fromAgent = true)
+        assertEquals(listOf(PlanCommentItem("n", "q", "typed", "t1", true)), planCommentWith(emptyList(), editor, "n"))
+        assertFalse(sessionCommentTooLong("s", emptyList(), editor))
+        assertTrue(sessionCommentTooLong("s", emptyList(), PlanCommentEditor("q", "x".repeat(MAX_MESSAGE_CHARS), turnId = "t1")))
+        val existing = listOf(PlanCommentItem("1", "q", "y".repeat(MAX_MESSAGE_CHARS - 700), "t1"))
+        assertTrue(sessionCommentTooLong("s", existing, PlanCommentEditor("q", "x".repeat(700), turnId = "t2")))
+        assertFalse(sessionCommentTooLong("s", existing, PlanCommentEditor("q", "z".repeat(100), editingId = "1", turnId = "t1")))
     }
 
     @Test

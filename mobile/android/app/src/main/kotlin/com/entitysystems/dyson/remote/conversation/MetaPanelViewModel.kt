@@ -57,20 +57,25 @@ sealed interface Loadable<out T> {
 enum class MetaTab { Agents, Plans }
 
 /**
- * S10.f: the plan whose body is open. The comment fields (S10.f2 editor, S10.f3 pending list) belong to the open sheet; the pending
- * items themselves live in [MetaPanelUiState.commentDrafts] so they outlive the sheet.
+ * The UI half of one comment batch (editor, pending list toggle, send state). One per [CommentTarget]: the open plan sheet's
+ * [PlanSheetState.comments] and [MetaPanelUiState.chatComments]. The pending items live in [MetaPanelUiState.commentDrafts] so they outlive it.
  */
-data class PlanSheetState(
-    val planId: Long,
-    val title: String,
-    val body: Loadable<String> = Loadable.Loading,
+data class CommentUi(
     val editor: PlanCommentEditor? = null,
     val showPending: Boolean = false,
     val sending: Boolean = false,
     val sendError: Boolean = false,
     val confirmDiscard: Boolean = false,
-    /** Counts successful sends; the sheet shows its confirmation Snackbar and clears the text selection when it changes. */
+    /** Counts successful sends; the UI shows its confirmation Snackbar and clears the text selection when it changes. */
     val sentNotice: Int = 0,
+)
+
+/** S10.f: the plan whose body is open. Its comment fields (S10.f2 editor, S10.f3 pending list) are [comments]. */
+data class PlanSheetState(
+    val planId: Long,
+    val title: String,
+    val body: Loadable<String> = Loadable.Loading,
+    val comments: CommentUi = CommentUi(),
 )
 
 data class MetaPanelUiState(
@@ -83,18 +88,20 @@ data class MetaPanelUiState(
     /** Agent ids whose nested rows show all children instead of 3. */
     val expandedNested: Set<String> = emptySet(),
     val planSheet: PlanSheetState? = null,
+    /** S6 Meta chat comments (editor, pending sheet, send state); the items are [commentDrafts] under [CommentTarget.Session]. */
+    val chatComments: CommentUi = CommentUi(),
     /**
-     * Pending plan comments per plan id, kept until sent or discarded. Absent key = no items.
+     * Pending comments per target (a plan, or the Meta chat), kept until sent or discarded. Absent key = no items.
      * ponytail: in-memory draft (R7); lost when the ViewModel is cleared or the process dies. Upgrade path: SavedStateHandle or DataStore.
      */
-    val commentDrafts: Map<Long, List<PlanCommentItem>> = emptyMap(),
-    /** False when no send path is wired (previews, tests): the plan sheet then shows no comment affordance. */
+    val commentDrafts: Map<CommentTarget, List<PlanCommentItem>> = emptyMap(),
+    /** False when no send path is wired (previews, tests): neither the plan sheet nor the chat then shows a comment affordance. */
     val commentsEnabled: Boolean = false,
 )
 
 /**
- * S10 Meta panel. Created only for Meta roots. Nothing here edits an agent or a plan; the only write is a plan-comment batch, sent as
- * one ordinary chat message through [sendMessage] (no new hub method). After every (re)connect: Subscribe, then list agents and plans in
+ * S10 Meta panel. Created only for Meta roots. Nothing here edits an agent or a plan; the only write is a comment batch (one per plan
+ * and one for the chat), sent as one ordinary chat message through [sendMessage] (no new hub method). After every (re)connect: Subscribe, then list agents and plans in
  * parallel; pushes replace the held snapshot wholesale (foreign ids ignored). The event flows are collected before the first
  * hub call, so no push is missed. [appScope] outlives the ViewModel so the Unsubscribe still goes out.
  */
@@ -109,14 +116,14 @@ class MetaPanelViewModel(
     private val appScope: CoroutineScope,
     /** S6.d7: called for each drone the client saw start (AppNav publishes it on the meta agents topic). */
     private val publishStarted: (MetaAgentsEvent.Started) -> Unit = {},
-    /** Sends one chat message on this Meta root (ConversationViewModel.sendMessage); null disables plan comments. */
+    /** Sends one chat message on this Meta root (ConversationViewModel.sendMessage); null disables comments. */
     private val sendMessage: (suspend (String) -> Boolean)? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(MetaPanelUiState(commentsEnabled = sendMessage != null))
     val state: StateFlow<MetaPanelUiState> = _state.asStateFlow()
 
-    /** Plans whose comment batch is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
-    private val sendingPlans = mutableSetOf<Long>()
+    /** Targets whose comment batch is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
+    private val sendingTargets = mutableSetOf<CommentTarget>()
 
     /** One per ViewModel: see RemoteHub.subscribe (the conversation holds its own subscription of the same session). */
     private val owner = Any()
@@ -231,7 +238,7 @@ class MetaPanelViewModel(
     private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
 
     fun onOpenPlan(plan: PlanDto) {
-        _state.update { it.copy(planSheet = PlanSheetState(plan.id, plan.title, sending = plan.id in sendingPlans)) }
+        _state.update { it.copy(planSheet = PlanSheetState(plan.id, plan.title, comments = CommentUi(sending = CommentTarget.Plan(plan.id) in sendingTargets))) }
         loadPlan(plan.id)
     }
 
@@ -258,118 +265,130 @@ class MetaPanelViewModel(
         }
     }
 
-    // ---- S10.f1-f3 plan comments: a batch per plan, sent as one message ----
+    // ---- comment batches: one per plan (S10.f1-f3) and one for the Meta chat (S6), each sent as one message ----
 
-    private fun idle(): PlanSheetState? = _state.value.planSheet?.takeIf { !it.sending && sendMessage != null }
-
-    private fun updateSheet(change: (PlanSheetState) -> PlanSheetState) =
-        _state.update { s -> s.planSheet?.let { s.copy(planSheet = change(it)) } ?: s }
-
-    private fun draftOf(planId: Long) = _state.value.commentDrafts[planId].orEmpty()
-
-    /** Native toolbar Comment: [selected] is the joined selected text; blank selections do nothing. */
-    fun onCommentStart(selected: String) {
-        if (idle() == null || selected.isBlank()) return
-        updateSheet { it.copy(editor = PlanCommentEditor(planCommentExcerpt(selected))) }
+    /** The target's UI state, or null when it is not live (a plan target only while that plan's sheet is open). */
+    private fun uiOf(target: CommentTarget): CommentUi? = when (target) {
+        is CommentTarget.Plan -> _state.value.planSheet?.takeIf { it.planId == target.planId }?.comments
+        CommentTarget.Session -> _state.value.chatComments
     }
 
-    /** Header button (no gesture needed): comments on the plan as a whole, quoting its title. */
+    /** Applies [change] to the target's [CommentUi]; a plan target whose sheet is not open (or moved on) leaves the state as is. */
+    private fun MetaPanelUiState.withUi(target: CommentTarget, change: (CommentUi) -> CommentUi): MetaPanelUiState = when (target) {
+        is CommentTarget.Plan -> planSheet?.takeIf { it.planId == target.planId }?.let { copy(planSheet = it.copy(comments = change(it.comments))) } ?: this
+        CommentTarget.Session -> copy(chatComments = change(chatComments))
+    }
+
+    private fun idle(target: CommentTarget): CommentUi? = uiOf(target)?.takeIf { !it.sending && sendMessage != null }
+
+    private fun updateUi(target: CommentTarget, change: (CommentUi) -> CommentUi) = _state.update { it.withUi(target, change) }
+
+    private fun draftOf(target: CommentTarget) = _state.value.commentDrafts[target].orEmpty()
+
+    private fun message(target: CommentTarget, items: List<PlanCommentItem>): String = when (target) {
+        is CommentTarget.Plan -> planCommentMessage(target.planId, _state.value.planSheet?.title, items)
+        CommentTarget.Session -> sessionCommentMessage(sessionId, items)
+    }
+
+    private fun tooLong(target: CommentTarget, editor: PlanCommentEditor): Boolean = when (target) {
+        is CommentTarget.Plan -> planCommentTooLong(target.planId, _state.value.planSheet?.title, draftOf(target), editor)
+        CommentTarget.Session -> sessionCommentTooLong(sessionId, draftOf(target), editor)
+    }
+
+    /**
+     * Native toolbar / a11y Comment: [selected] is the joined selected text; blank selections do nothing. A chat comment needs the
+     * bubble's [turnId] ([fromAgent] marks a Meta Agent bubble); a plan comment passes neither.
+     */
+    fun onCommentStart(target: CommentTarget, selected: String, turnId: String? = null, fromAgent: Boolean = false) {
+        if (idle(target) == null || selected.isBlank()) return
+        if (target == CommentTarget.Session && turnId == null) return
+        updateUi(target) { it.copy(editor = PlanCommentEditor(planCommentExcerpt(selected), turnId = turnId, fromAgent = fromAgent)) }
+    }
+
+    /** Plan sheet header button (no gesture needed): comments on the plan as a whole, quoting its title. Plan-only. */
     fun onCommentHeader() {
-        val sheet = idle() ?: return
-        updateSheet { it.copy(editor = PlanCommentEditor(planCommentExcerpt(sheet.title.ifBlank { "Plan ${sheet.planId}" }))) }
+        val sheet = _state.value.planSheet ?: return
+        val target = CommentTarget.Plan(sheet.planId)
+        if (idle(target) == null) return
+        updateUi(target) { it.copy(editor = PlanCommentEditor(planCommentExcerpt(sheet.title.ifBlank { "Plan ${sheet.planId}" }))) }
     }
 
-    fun onCommentEdit(id: String) {
-        val sheet = idle() ?: return
-        val item = draftOf(sheet.planId).firstOrNull { it.id == id } ?: return
-        updateSheet { it.copy(editor = PlanCommentEditor(item.excerpt, item.text, item.id)) }
+    fun onCommentEdit(target: CommentTarget, id: String) {
+        if (idle(target) == null) return
+        val item = draftOf(target).firstOrNull { it.id == id } ?: return
+        updateUi(target) { it.copy(editor = PlanCommentEditor(item.excerpt, item.text, item.id, item.turnId, item.fromAgent)) }
     }
 
-    fun onEditorChange(text: String) {
-        if (idle() == null) return
-        updateSheet { s -> s.copy(editor = s.editor?.copy(text = text)) }
+    fun onEditorChange(target: CommentTarget, text: String) {
+        if (idle(target) == null) return
+        updateUi(target) { ui -> ui.copy(editor = ui.editor?.copy(text = text)) }
     }
 
-    fun onEditorCancel() {
-        if (idle() == null) return
-        updateSheet { it.copy(editor = null) }
+    fun onEditorCancel(target: CommentTarget) {
+        if (idle(target) == null) return
+        updateUi(target) { it.copy(editor = null) }
     }
 
     /** Adds (or, when editing, replaces in place) the item. Refused when blank or when the batched message would pass the send limit. */
-    fun onEditorAdd() {
-        val sheet = idle() ?: return
-        val editor = sheet.editor ?: return
-        if (editor.text.isBlank() || planCommentTooLong(sheet.planId, sheet.title, draftOf(sheet.planId), editor)) return
+    fun onEditorAdd(target: CommentTarget) {
+        val editor = idle(target)?.editor ?: return
+        if (editor.text.isBlank() || tooLong(target, editor)) return
         _state.update { s ->
-            s.copy(
-                commentDrafts = s.commentDrafts + (sheet.planId to planCommentWith(s.commentDrafts[sheet.planId].orEmpty(), editor, UUID.randomUUID().toString())),
-                planSheet = s.planSheet?.copy(editor = null, sendError = false),
-            )
+            s.copy(commentDrafts = s.commentDrafts + (target to planCommentWith(s.commentDrafts[target].orEmpty(), editor, UUID.randomUUID().toString())))
+                .withUi(target) { it.copy(editor = null, sendError = false) }
         }
     }
 
-    fun onCommentRemove(id: String) {
-        val sheet = idle() ?: return
+    fun onCommentRemove(target: CommentTarget, id: String) {
+        if (idle(target) == null) return
         _state.update { s ->
-            val left = s.commentDrafts[sheet.planId].orEmpty().filterNot { it.id == id }
-            s.copy(
-                commentDrafts = if (left.isEmpty()) s.commentDrafts - sheet.planId else s.commentDrafts + (sheet.planId to left),
-                planSheet = s.planSheet?.let { if (left.isEmpty()) it.copy(showPending = false, sendError = false) else it },
-            )
+            val left = s.commentDrafts[target].orEmpty().filterNot { it.id == id }
+            s.copy(commentDrafts = if (left.isEmpty()) s.commentDrafts - target else s.commentDrafts + (target to left))
+                .withUi(target) { if (left.isEmpty()) it.copy(showPending = false, sendError = false) else it }
         }
     }
 
-    fun onPendingToggle() {
-        if (idle() == null) return
-        updateSheet { it.copy(showPending = !it.showPending) }
+    fun onPendingToggle(target: CommentTarget) {
+        if (idle(target) == null) return
+        updateUi(target) { it.copy(showPending = !it.showPending) }
     }
 
-    /** One SendPrompt for the whole batch. Failure keeps every item and sets [PlanSheetState.sendError]; Send again retries. */
-    fun onCommentsSend() {
-        val sheet = idle() ?: return
+    /** One SendPrompt for the whole batch. Failure keeps every item and sets [CommentUi.sendError]; Send again retries. */
+    fun onCommentsSend(target: CommentTarget) {
+        if (idle(target) == null) return
         val send = sendMessage ?: return
-        val items = draftOf(sheet.planId)
-        if (items.isEmpty() || !sendingPlans.add(sheet.planId)) return
-        val planId = sheet.planId
-        updateSheet { it.copy(sending = true, sendError = false) }
-        val message = planCommentMessage(planId, sheet.title, items)
+        val items = draftOf(target)
+        if (items.isEmpty() || !sendingTargets.add(target)) return
+        updateUi(target) { it.copy(sending = true, sendError = false) }
+        val message = message(target, items)
         viewModelScope.launch {
-            val ok = try { send(message) } finally { sendingPlans.remove(planId) }
+            val ok = try { send(message) } finally { sendingTargets.remove(target) }
             _state.update { s ->
-                // The sheet may have closed or moved to another plan meanwhile: only the sent plan's draft is touched then.
-                val current = s.planSheet?.takeIf { it.planId == planId }
-                s.copy(
-                    commentDrafts = if (ok) s.commentDrafts - planId else s.commentDrafts,
-                    planSheet = when {
-                        current == null -> s.planSheet
-                        ok -> current.copy(sending = false, showPending = false, confirmDiscard = false, sentNotice = current.sentNotice + 1)
-                        else -> current.copy(sending = false, sendError = true)
-                    },
-                )
+                // A plan sheet may have closed or moved to another plan meanwhile: only the sent target's draft is touched then.
+                s.copy(commentDrafts = if (ok) s.commentDrafts - target else s.commentDrafts).withUi(target) {
+                    if (ok) it.copy(sending = false, showPending = false, confirmDiscard = false, sentNotice = it.sentNotice + 1)
+                    else it.copy(sending = false, sendError = true)
+                }
             }
         }
     }
 
-    fun onDiscardRequest() {
-        val sheet = idle() ?: return
-        if (draftOf(sheet.planId).isEmpty()) return
-        updateSheet { it.copy(confirmDiscard = true) }
+    fun onDiscardRequest(target: CommentTarget) {
+        if (idle(target) == null || draftOf(target).isEmpty()) return
+        updateUi(target) { it.copy(confirmDiscard = true) }
     }
 
-    fun onDiscardCancel() = updateSheet { it.copy(confirmDiscard = false) }
+    fun onDiscardCancel(target: CommentTarget) = updateUi(target) { it.copy(confirmDiscard = false) }
 
-    fun onDiscardConfirm() {
-        val sheet = idle() ?: return
+    fun onDiscardConfirm(target: CommentTarget) {
+        if (idle(target) == null) return
         _state.update { s ->
-            s.copy(
-                commentDrafts = s.commentDrafts - sheet.planId,
-                planSheet = s.planSheet?.copy(showPending = false, confirmDiscard = false, sendError = false),
-            )
+            s.copy(commentDrafts = s.commentDrafts - target).withUi(target) { it.copy(showPending = false, confirmDiscard = false, sendError = false) }
         }
     }
 }
 
-/** Everything the stateless S10 composables call. */
+/** Everything the stateless S10 / S6 composables call. */
 class MetaPanelActions(
     val onToggle: () -> Unit,
     val onClose: () -> Unit,
@@ -382,19 +401,21 @@ class MetaPanelActions(
     val onDismissPlan: () -> Unit,
     /** Card or nested row tap: open that agent's session log (read-only S6). Navigation, so the route supplies it. */
     val onOpenAgent: (AgentNodeDto) -> Unit = {},
-    // S10.f1-f3 plan comments (defaults keep previews and tests simple)
-    val onCommentStart: (String) -> Unit = {},
+    // Comment batches (S10.f1-f3 plan, S6 chat); defaults keep previews and tests simple
+    /** (target, selected text, turnId, fromAgent): turnId/fromAgent only for [CommentTarget.Session]. */
+    val onCommentStart: (CommentTarget, String, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    /** Plan sheet header button; plan-only, so it takes no target. */
     val onCommentHeader: () -> Unit = {},
-    val onCommentEdit: (String) -> Unit = {},
-    val onEditorChange: (String) -> Unit = {},
-    val onEditorCancel: () -> Unit = {},
-    val onEditorAdd: () -> Unit = {},
-    val onCommentRemove: (String) -> Unit = {},
-    val onPendingToggle: () -> Unit = {},
-    val onCommentsSend: () -> Unit = {},
-    val onDiscardRequest: () -> Unit = {},
-    val onDiscardCancel: () -> Unit = {},
-    val onDiscardConfirm: () -> Unit = {},
+    val onCommentEdit: (CommentTarget, String) -> Unit = { _, _ -> },
+    val onEditorChange: (CommentTarget, String) -> Unit = { _, _ -> },
+    val onEditorCancel: (CommentTarget) -> Unit = {},
+    val onEditorAdd: (CommentTarget) -> Unit = {},
+    val onCommentRemove: (CommentTarget, String) -> Unit = { _, _ -> },
+    val onPendingToggle: (CommentTarget) -> Unit = {},
+    val onCommentsSend: (CommentTarget) -> Unit = {},
+    val onDiscardRequest: (CommentTarget) -> Unit = {},
+    val onDiscardCancel: (CommentTarget) -> Unit = {},
+    val onDiscardConfirm: (CommentTarget) -> Unit = {},
 )
 
 fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaPanelActions(

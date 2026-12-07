@@ -60,13 +60,13 @@ private class Recorder {
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
         onOpenAgent = { calls += "agent:${it.id}" },
-        onCommentStart = { calls += "cstart:$it" },
+        onCommentStart = { _, text, _, _ -> calls += "cstart:$text" },
         onCommentHeader = { calls += "cheader" },
-        onCommentEdit = { calls += "cedit:$it" },
-        onEditorChange = { calls += "echange:$it" },
+        onCommentEdit = { _, id -> calls += "cedit:$id" },
+        onEditorChange = { _, text -> calls += "echange:$text" },
         onEditorCancel = { calls += "ecancel" },
         onEditorAdd = { calls += "eadd" },
-        onCommentRemove = { calls += "cremove:$it" },
+        onCommentRemove = { _, id -> calls += "cremove:$id" },
         onPendingToggle = { calls += "ptoggle" },
         onCommentsSend = { calls += "csend" },
         onDiscardRequest = { calls += "drequest" },
@@ -343,12 +343,12 @@ class MetaPanelUiTest {
     private fun commentSheet(sheet: PlanSheetState, drafts: List<PlanCommentItem> = emptyList(), enabled: Boolean = true) = panel(
         MetaPanelUiState(
             selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))),
-            planSheet = sheet, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(14L to drafts), commentsEnabled = enabled,
+            planSheet = sheet, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(CommentTarget.Plan(14L) to drafts), commentsEnabled = enabled,
         ),
     )
 
     private fun ready(editor: PlanCommentEditor? = null, sending: Boolean = false, sendError: Boolean = false, showPending: Boolean = false, confirm: Boolean = false) =
-        PlanSheetState(14, "Plan 14", Loadable.Ready("body"), editor, showPending, sending, sendError, confirm)
+        PlanSheetState(14, "Plan 14", Loadable.Ready("body"), CommentUi(editor, showPending, sending, sendError, confirm))
 
     @Test
     fun withoutASendPathThePlanSheetHasNoCommentAffordance() {
@@ -437,6 +437,89 @@ class MetaPanelUiTest {
         commentSheet(ready(sending = true), items)
         compose.waitForIdle()
         compose.onNodeWithTag("S10.f.send").assertIsNotEnabled()
+    }
+
+    // ---- Meta chat comments (S6.i badge, S6.j pending sheet) ----
+
+    private val chatItems = listOf(
+        PlanCommentItem("i1", "user quote", "user comment", "turn-1", fromAgent = false),
+        PlanCommentItem("i2", "agent quote", "agent comment", "turn-2", fromAgent = true),
+    )
+
+    private fun chat(ui: CommentUi, drafts: List<PlanCommentItem> = chatItems) = setUi {
+        ChatComments(
+            MetaPanelUi(MetaPanelUiState(commentsEnabled = true, chatComments = ui, commentDrafts = if (drafts.isEmpty()) emptyMap() else mapOf(CommentTarget.Session to drafts)), rec.actions),
+            androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() },
+        )
+    }
+
+    @Test
+    fun theChatSheetShowsRowsWithFromLabelsAndTheSendCount() {
+        chat(CommentUi(showPending = true))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.j").assertExists()
+        compose.onAllNodesWithTag("S10.f3.row").assertCountEquals(2)
+        compose.onNodeWithText("user quote").assertIsDisplayed()
+        compose.onNodeWithText("agent comment").assertIsDisplayed()
+        val from = compose.onAllNodesWithTag("S10.f3.from")
+        from.assertCountEquals(2)
+        compose.onNodeWithText("You").assertIsDisplayed()
+        compose.onNodeWithText("Meta Agent").assertIsDisplayed()
+        compose.onNodeWithText("Send comments (2)").assertIsDisplayed()
+        compose.onNodeWithTag("S6.j.send").performClick()
+        compose.onAllNodesWithTag("S10.f3.edit")[1].performClick()
+        compose.onAllNodesWithTag("S10.f3.remove")[0].performClick()
+        compose.onNodeWithTag("S10.f3.discard").performClick()
+        assertEquals(listOf("csend", "cedit:i2", "cremove:i1", "drequest"), rec.calls)
+    }
+
+    @Test
+    fun theChatSheetIsHiddenUntilOpened() {
+        chat(CommentUi(showPending = false))
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.j").assertCountEquals(0)
+    }
+
+    @Test
+    fun theChatSheetShowsTheSendErrorAndDisablesSendWhileSending() {
+        chat(CommentUi(showPending = true, sendError = true))
+        compose.waitForIdle()
+        compose.onNodeWithText("Couldn't send the comments. Check the connection and try again.").assertIsDisplayed()
+    }
+
+    @Test
+    fun theChatSendButtonIsDisabledWhileSending() {
+        chat(CommentUi(showPending = true, sending = true))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.j.send").assertIsNotEnabled()
+    }
+
+    @Test
+    fun theChatEditorIsTitledCommentOnMessageAndEditingSaysEditComment() {
+        chat(CommentUi(editor = PlanCommentEditor("quoted bubble", "typed", turnId = "turn-1")))
+        compose.waitForIdle()
+        compose.onNodeWithText("Comment on message").assertIsDisplayed()
+        compose.onNodeWithText("quoted bubble").assertIsDisplayed()
+        compose.onNodeWithText("Add comment").assertIsEnabled().performClick()
+        assertEquals(listOf("eadd"), rec.calls)
+    }
+
+    @Test
+    fun editingAChatCommentShowsTheEditTitle() {
+        chat(CommentUi(editor = PlanCommentEditor("q", "typed", editingId = "i1", turnId = "turn-1")))
+        compose.waitForIdle()
+        compose.onNodeWithText("Edit comment").assertIsDisplayed()
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    @Test
+    fun theChatDiscardConfirmationCallsBack() {
+        chat(CommentUi(confirmDiscard = true))
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard 2 comments?").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f3.discard.cancel").performClick()
+        compose.onNodeWithTag("S10.f3.discard.confirm").performClick()
+        assertEquals(listOf("dcancel", "dconfirm"), rec.calls)
     }
 
     @Test

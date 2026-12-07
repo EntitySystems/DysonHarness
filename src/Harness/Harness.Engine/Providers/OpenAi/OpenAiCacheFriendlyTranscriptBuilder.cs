@@ -614,10 +614,18 @@ public static class OpenAiCacheFriendlyTranscriptBuilder
     private static void AppendExcludedTurnComments(JsonArray target, DysonAgentTurn turn, bool incompleteCurrent)
     {
         var comments = DysonInjectedUserComments.From(turn.ReasoningLog);
+        var first = target.Count;
         DysonInjectedUserComments.AppendMessages(
             target,
             incompleteCurrent ? comments.Where(c => c.DeliveredAfterToolCalls == 0) : comments);
+
+        // Cache-stable turn id: written once from the turn's own Id, as the first line of its first replayed message.
+        if (target.Count > first && target[first] is JsonObject head && head["content"]?.GetValue<string>() is { } body)
+            head["content"] = TurnIdHeader(turn) + body;
     }
+
+    /// <summary>The <c>[turnId=…]</c> first line (with trailing LF) that every turn's first user message carries.</summary>
+    private static string TurnIdHeader(DysonAgentTurn turn) => "[turnId=" + turn.Id.ToString("D") + "]\n";
 
     /// <summary>
     /// In-flight current turn: comments delivered after one or more tool calls, in anchor order.
@@ -1439,8 +1447,8 @@ public static class OpenAiCacheFriendlyTranscriptBuilder
                 to = parsedTo;
         }
 
-        return
-            $"[Harness: agent mode switched from {from} to {to}. Follow the current system instructions for {to} mode from this point on.]";
+        return TurnIdHeader(turn)
+            + $"[Harness: agent mode switched from {from} to {to}. Follow the current system instructions for {to} mode from this point on.]";
     }
 
     /// <summary>

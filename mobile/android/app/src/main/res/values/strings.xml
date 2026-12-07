@@ -23,6 +23,9 @@
     <string name="blocked_update_app_title">Update the app</string>
     <string name="blocked_update_desktop_body">Update Dyson on the desktop.</string>
     <string name="blocked_update_desktop_title">Update Dyson on the desktop</string>
+    <string name="chat_comment_from_agent">Meta Agent</string>
+    <string name="chat_comment_from_user">You</string>
+    <string name="chat_comment_title">Comment on message</string>
     <string name="common_back">Back</string>
     <string name="common_cancel">Cancel</string>
     <string name="common_close">Close</string>

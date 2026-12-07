@@ -178,6 +178,14 @@ Engine behaviour: [meta-agent.md](../engine/meta-agent.md).
 
 All absolute `http://` / `https://` links in chat turn markdown (assistant body, user prompt, harness instruction) and in the file/skill viewer markdown open in the **OS default browser**, not inside the Blazor/WebView host. `DysonOsLauncher.OpenUrlAsync` (Engine; http(s) only; open runs off the circuit) via `DysonUiHost.OpenExternalChatUrlAsync`; `wwwroot/chat-external-links.js` (loaded from `App.razor`) intercepts clicks under `.turn-block__body`, `.turn-block__user-prompt`, `.turn-block__instruction`, and `.file-viewer-modal__markdown`. In-app routes (e.g. settings `<a href="/settings/…">`) are left alone.
 
+## Select + comment
+
+Two surfaces share `wwwroot/text-comment.js` (`dysonTextComment.read(root)`: a stateless selection reader, returns text, `data-comment-key`, optional line range and the selection rect only when the selection sits inside one `[data-comment-key]` element; Blazor calls it from `@onmouseup` / Shift+arrow `@onkeyup` through `DysonCircuitJs`, 2 s cap, so a slow read just shows no button) and the `PendingCommentsDock` component (`Components/Shared`; presentational, the host owns its list, editor and send call).
+
+- **File viewer** (any markdown or code file): selecting text inside one markdown block or code-line range shows a floating **Comment** button; the hover Comment buttons stay as the keyboard path. Items carry `StartLine`/`EndLine`; the dock labels them "Lines a-b" / "Line n" / "Block". Send = `DysonFileViewerComments.FormatPrompt` (Engine; `# File comments on` heading with `**Lines:**`, plan files keep `# Plan comments on`) through `Host.PromptOrInjectAsync`. Pending comments are still dropped on file switch.
+- **Meta chat** (`MetaChatFeed` + `MetaChatComments`): selecting inside one user, injected-comment or Meta Agent bubble (keys `u:`/`c:`/`a:`, parsed by `MetaChatItems.TryParseCommentKey`) shows the floating button; each such bubble also has a focusable **Comment** button quoting the whole bubble. Question cards, A2UI controls, queued bubbles and read-only feeds are not commentable. Send = `DysonMetaSessionComments.FormatPrompt` (Engine) through `Host.PromptOrInjectAsync(…, DysonAgentModes.MetaAgent)`; the batch lives in the page component (lost on reload).
+- **Dock**: a compact "N comments" bar with **Send** usable while collapsed (spinner + disabled while sending, error line in `role="status"`); hover or keyboard focus expands the list upward (pure CSS `grid-template-rows` 0fr→1fr), the count button (`aria-expanded`) pins it open; Discard all confirms inline. At zero it fades out and is `inert`. In the Meta chat it sits bottom-left of the feed above the composer, width-capped to stay left of the scroll-to-latest button; the feed gets bottom padding while it is visible. `prefers-reduced-motion` drops the height/slide transitions.
+
 ## Component map
 
 | Component | Role |

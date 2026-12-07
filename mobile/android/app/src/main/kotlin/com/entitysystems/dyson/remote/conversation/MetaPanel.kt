@@ -279,7 +279,7 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
             }
         }
     }
-    state.planSheet?.let { PlanSheet(it, state.commentDrafts[it.planId].orEmpty(), state.commentsEnabled, actions) }
+    state.planSheet?.let { PlanSheet(it, state.commentDrafts[CommentTarget.Plan(it.planId)].orEmpty(), state.commentsEnabled, actions) }
 }
 
 @Composable
@@ -577,15 +577,17 @@ private const val PlanCommentMenuKey = "dyson.plan.comment"
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, actions: MetaPanelActions) {
+    val ui = sheet.comments
+    val target = CommentTarget.Plan(sheet.planId)
     val selection = rememberSelectionState()
     val snackbar = remember { SnackbarHostState() }
     val sentMessage = stringResource(R.string.plan_comment_sent)
     // A successful send clears the selection and confirms once: the last shown notice is saved, so rotation or coming back to the
     // route does not replay it.
-    var shownNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(sheet.sentNotice) }
-    LaunchedEffect(sheet.sentNotice) {
-        if (sheet.sentNotice > shownNotice) {
-            shownNotice = sheet.sentNotice
+    var shownNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(ui.sentNotice) }
+    LaunchedEffect(ui.sentNotice) {
+        if (ui.sentNotice > shownNotice) {
+            shownNotice = ui.sentNotice
             selection.clear()
             snackbar.showSnackbar(sentMessage)
         }
@@ -602,14 +604,14 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 if (commentsEnabled) {
-                    IconButton(onClick = actions.onCommentHeader, enabled = !sheet.sending, modifier = Modifier.testTag("S10.f.comment")) {
+                    IconButton(onClick = actions.onCommentHeader, enabled = !ui.sending, modifier = Modifier.testTag("S10.f.comment")) {
                         Icon(Icons.Rounded.Create, contentDescription = stringResource(R.string.plan_comment_title))
                     }
                     if (items.isNotEmpty()) {
-                        val pendingState = stringResource(if (sheet.showPending) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+                        val pendingState = stringResource(if (ui.showPending) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
                         IconButton(
-                            onClick = actions.onPendingToggle,
-                            enabled = !sheet.sending,
+                            onClick = { actions.onPendingToggle(target) },
+                            enabled = !ui.sending,
                             modifier = Modifier.testTag("S10.f.pending").semantics { stateDescription = pendingState },
                         ) {
                             BadgedBox(badge = { Badge(Modifier.clearAndSetSemantics {}) { Text(items.size.toString()) } }) {
@@ -619,13 +621,13 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                     }
                 }
             }
-            if (commentsEnabled && sheet.showPending && items.isNotEmpty()) PendingComments(items, sheet.sending, actions)
+            if (commentsEnabled && ui.showPending && items.isNotEmpty()) PendingComments(target, items, ui.sending, actions)
             when (val body = sheet.body) {
                 Loadable.Loading -> Box(Modifier.fillMaxWidth().height(160.dp)) { CenteredLoading() }
                 Loadable.Failed -> ErrorRow(stringResource(R.string.meta_plan_load_error), actions.onRetryPlan)
                 is Loadable.Ready -> {
                     val commentLabel = stringResource(R.string.plan_comment_action)
-                    val canComment = commentsEnabled && !sheet.sending
+                    val canComment = commentsEnabled && !ui.sending
                     Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp)) {
                         // Copy and Select all stay; Comment is appended after them (blank selection or no send path: no item).
                         SelectionContainer(
@@ -634,7 +636,7 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                                 if (canComment && selection.selectedTexts.any { it.text.isNotBlank() }) {
                                     separator()
                                     item(key = PlanCommentMenuKey, label = commentLabel) {
-                                        actions.onCommentStart(selection.selectedTexts.joinToString("\n") { it.text })
+                                        actions.onCommentStart(target, selection.selectedTexts.joinToString("\n") { it.text }, null, false)
                                         close()
                                     }
                                 }
@@ -644,7 +646,7 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                 }
             }
             if (commentsEnabled && items.isNotEmpty()) {
-                if (sheet.sendError) {
+                if (ui.sendError) {
                     Text(
                         stringResource(R.string.plan_comment_error),
                         style = MaterialTheme.typography.bodyMedium,
@@ -653,11 +655,11 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                     )
                 }
                 Button(
-                    onClick = actions.onCommentsSend,
-                    enabled = !sheet.sending,
+                    onClick = { actions.onCommentsSend(target) },
+                    enabled = !ui.sending,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp).testTag("S10.f.send"),
                 ) {
-                    if (sheet.sending) {
+                    if (ui.sending) {
                         Spinner()
                         Spacer(Modifier.width(8.dp))
                     }
@@ -667,37 +669,45 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
             SnackbarHost(snackbar, Modifier.padding(horizontal = 8.dp))
         }
     }
-    sheet.editor?.let { editor ->
+    ui.editor?.let { editor ->
         PlanCommentDialog(
             editor = editor,
+            title = stringResource(R.string.plan_comment_title),
             tooLong = planCommentTooLong(sheet.planId, sheet.title, items, editor),
-            onChange = actions.onEditorChange,
-            onCancel = actions.onEditorCancel,
-            onAdd = actions.onEditorAdd,
+            onChange = { actions.onEditorChange(target, it) },
+            onCancel = { actions.onEditorCancel(target) },
+            onAdd = { actions.onEditorAdd(target) },
         )
     }
-    if (sheet.confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = actions.onDiscardCancel,
-            title = { Text(stringResource(R.string.plan_comment_discard_title, items.size)) },
-            confirmButton = {
-                TextButton(onClick = actions.onDiscardConfirm, modifier = Modifier.testTag("S10.f3.discard.confirm")) {
-                    Text(stringResource(R.string.plan_comment_discard_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = actions.onDiscardCancel, modifier = Modifier.testTag("S10.f3.discard.cancel")) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
-            modifier = Modifier.testTag("S10.f3.discard.dialog"),
-        )
-    }
+    if (ui.confirmDiscard) DiscardCommentsDialog(target, items.size, actions)
 }
 
-/** S10.f3: one row per pending comment (excerpt, text, Edit, Remove) and Discard all. Capped in height so the body stays reachable. */
+/** S10.f3 discard confirmation, shared by the plan sheet and the chat batch. */
 @Composable
-private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, actions: MetaPanelActions) {
+private fun DiscardCommentsDialog(target: CommentTarget, count: Int, actions: MetaPanelActions) {
+    AlertDialog(
+        onDismissRequest = { actions.onDiscardCancel(target) },
+        title = { Text(stringResource(R.string.plan_comment_discard_title, count)) },
+        confirmButton = {
+            TextButton(onClick = { actions.onDiscardConfirm(target) }, modifier = Modifier.testTag("S10.f3.discard.confirm")) {
+                Text(stringResource(R.string.plan_comment_discard_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { actions.onDiscardCancel(target) }, modifier = Modifier.testTag("S10.f3.discard.cancel")) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+        modifier = Modifier.testTag("S10.f3.discard.dialog"),
+    )
+}
+
+/**
+ * S10.f3 / S6.j: one row per pending comment (excerpt, text, Edit, Remove) and Discard all. Capped in height so the body stays reachable.
+ * A chat comment (it has a turn id) also shows who wrote the quoted bubble.
+ */
+@Composable
+internal fun PendingComments(target: CommentTarget, items: List<PlanCommentItem>, sending: Boolean, actions: MetaPanelActions) {
     Column(Modifier.fillMaxWidth().testTag("S10.f3")) {
         Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
             items.forEach { item ->
@@ -707,6 +717,14 @@ private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, acti
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
+                            if (item.turnId != null) {
+                                Text(
+                                    stringResource(if (item.fromAgent) R.string.chat_comment_from_agent else R.string.chat_comment_from_user),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("S10.f3.from"),
+                                )
+                            }
                             Text(
                                 item.excerpt,
                                 style = MaterialTheme.typography.bodySmall,
@@ -716,10 +734,10 @@ private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, acti
                             )
                             Text(item.text, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { actions.onCommentEdit(item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.edit")) {
+                        IconButton(onClick = { actions.onCommentEdit(target, item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.edit")) {
                             Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.plan_comment_edit))
                         }
-                        IconButton(onClick = { actions.onCommentRemove(item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.remove")) {
+                        IconButton(onClick = { actions.onCommentRemove(target, item.id) }, enabled = !sending, modifier = Modifier.testTag("S10.f3.remove")) {
                             Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.plan_comment_remove))
                         }
                     }
@@ -727,22 +745,114 @@ private fun PendingComments(items: List<PlanCommentItem>, sending: Boolean, acti
             }
         }
         TextButton(
-            onClick = actions.onDiscardRequest,
+            onClick = { actions.onDiscardRequest(target) },
             enabled = !sending,
             modifier = Modifier.padding(horizontal = 8.dp).heightIn(min = 48.dp).testTag("S10.f3.discard"),
         ) { Text(stringResource(R.string.plan_comment_discard)) }
     }
 }
 
-/** S10.f2: the quote it is about, a focused multi-line field, Cancel and Add comment / Save. Adding does not send. */
+// ---- S6 Meta chat comments (plan 459): badge S6.i, pending sheet S6.j, editor (S10.f2 reused), discard dialog ----
+
+/** The session id is a 36-char D GUID; the editor only needs the message length, the ViewModel re-checks with the real id on Add. */
+private const val SESSION_ID_PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
+
+/** S6.i: top-bar badge with the pending count; absent at 0 or without a send path. Opens the pending sheet. */
 @Composable
-private fun PlanCommentDialog(editor: PlanCommentEditor, tooLong: Boolean, onChange: (String) -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
+internal fun ChatCommentsBadge(meta: MetaPanelUi) {
+    val items = meta.state.commentDrafts[CommentTarget.Session].orEmpty()
+    if (!meta.state.commentsEnabled || items.isEmpty()) return
+    val ui = meta.state.chatComments
+    val pendingState = stringResource(if (ui.showPending) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+    IconButton(
+        onClick = { meta.actions.onPendingToggle(CommentTarget.Session) },
+        enabled = !ui.sending,
+        modifier = Modifier.testTag("S6.i").semantics { stateDescription = pendingState },
+    ) {
+        BadgedBox(badge = { Badge(Modifier.clearAndSetSemantics {}) { Text(items.size.toString()) } }) {
+            Icon(Icons.Rounded.Create, contentDescription = stringResource(R.string.plan_comment_pending, items.size))
+        }
+    }
+}
+
+/**
+ * The windows of the chat batch: S6.j pending sheet, the editor and the discard confirmation. [snackbar] is the host the Feed shows
+ * (TopCenter), so the success confirmation never covers the composer or the jump button; it is shown once per send.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatComments(meta: MetaPanelUi, snackbar: SnackbarHostState) {
+    if (!meta.state.commentsEnabled) return
+    val ui = meta.state.chatComments
+    val actions = meta.actions
+    val target = CommentTarget.Session
+    val items = meta.state.commentDrafts[target].orEmpty()
+    val sentMessage = stringResource(R.string.plan_comment_sent)
+    // Saved so rotation or coming back to the route does not replay the notice.
+    var shownNotice by rememberSaveable { mutableIntStateOf(ui.sentNotice) }
+    LaunchedEffect(ui.sentNotice) {
+        if (ui.sentNotice > shownNotice) {
+            shownNotice = ui.sentNotice
+            snackbar.showSnackbar(sentMessage)
+        }
+    }
+    if (ui.showPending && items.isNotEmpty()) {
+        ModalBottomSheet(
+            onDismissRequest = { actions.onPendingToggle(target) },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            modifier = Modifier.testTag("S6.j"),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.plan_comment_pending, items.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).semantics { heading() },
+                )
+                PendingComments(target, items, ui.sending, actions)
+                if (ui.sendError) {
+                    Text(
+                        stringResource(R.string.plan_comment_error),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("S6.j.error"),
+                    )
+                }
+                Button(
+                    onClick = { actions.onCommentsSend(target) },
+                    enabled = !ui.sending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp).testTag("S6.j.send"),
+                ) {
+                    if (ui.sending) {
+                        Spinner()
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.plan_comment_send, items.size))
+                }
+            }
+        }
+    }
+    ui.editor?.let { editor ->
+        PlanCommentDialog(
+            editor = editor,
+            title = stringResource(R.string.chat_comment_title),
+            tooLong = sessionCommentTooLong(SESSION_ID_PLACEHOLDER, items, editor),
+            onChange = { actions.onEditorChange(target, it) },
+            onCancel = { actions.onEditorCancel(target) },
+            onAdd = { actions.onEditorAdd(target) },
+        )
+    }
+    if (ui.confirmDiscard) DiscardCommentsDialog(target, items.size, actions)
+}
+
+/** S10.f2: the quote it is about, a focused multi-line field, Cancel and Add comment / Save. Adding does not send. [title] is the add title; editing shows the edit title. */
+@Composable
+internal fun PlanCommentDialog(editor: PlanCommentEditor, title: String, tooLong: Boolean, onChange: (String) -> Unit, onCancel: () -> Unit, onAdd: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val editing = editor.editingId != null
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(stringResource(if (editing) R.string.plan_comment_edit_title else R.string.plan_comment_title)) },
+        title = { Text(if (editing) stringResource(R.string.plan_comment_edit_title) else title) },
         text = {
             Column(Modifier.testTag("S10.f2"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

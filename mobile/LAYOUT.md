@@ -112,7 +112,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0 (unchanged for every session).
   - Leading button: on the Meta root it is a Menu button (S6.a.menu, content description `conv_menu_open`) that opens S11 (F31); every other conversation keeps Back. The Meta root is the stack root, so system back there leaves the app (or closes S10 / S11 first).
   - **Agent log** (F32). Opening an agent from S10 shows the same screen read-only: the title is the agent title (or `#subagentId`), there is no composer and no model button, the feed is live, and Back returns to the Meta root.
-  - Trailing: S6.g, for a Meta root only.
+  - Trailing: S6.i (only while the session comment batch is not empty) then S6.g, for a Meta root only.
 - **S6.b** S0.a.
 - **S6.c Busy strip.** A thin indeterminate progress bar while `isBusy`.
 - **S6.d Feed**, oldest at the top, newest at the bottom:
@@ -121,6 +121,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
     - **S6.d2** User bubble from `instruction`, trailing-aligned, accent. When the turn has `imageCount` > 0 the bubble also shows a text chip (`conv_image_one` / `conv_images`, tag `S6.d2a`); the images themselves are not sent back. A blank `instruction` with images shows only the chip. S6.d2 also renders one bubble per non-blank `comments[]` entry (user comments injected during a Meta turn), after the instruction bubble and before the assistant text; same on Android and iOS.
     - **S6.d3** Agent message from `assistantText` as markdown, leading-aligned, with the chip `conv_tool_calls` ("{1} tool calls") and progress while not complete.
     - **S6.d4** The question card (S7), when present.
+  - **S6.d8 Message comment** (Meta root with a send path only, F40; not on agent logs or non-Meta sessions). Each commentable bubble has its own selection container, so a selection never spans two bubbles and a comment has exactly one turn id. The native selection toolbar shows Copy and Select all, then `plan_comment_action` ("Comment"); it is skipped when the selection is blank, and the bubble's selection clears once Comment is chosen. Commentable: the instruction bubble and each `comments[]` bubble (turn `id`, from user) and the agent message from `assistantText` (turn `id`, from Meta Agent). Not commentable: the question card S7 (its question message is the S6.d3 text above it), pending/failed bubbles S6.d5/d6 and the chip S6.d7. Without a gesture, each commentable bubble exposes a `Comment` accessibility action (TalkBack Actions / VoiceOver custom action) that quotes the whole bubble. Opens the S10.f2 editor titled `chat_comment_title` ("Comment on message"; `plan_comment_edit_title` when editing).
   - **S6.d5** Optimistic bubble, showing `conv_sending` and then `conv_queued_bubble` when queued.
   - **S6.d6** Failed bubble with `conv_send_failed` and `common_retry`.
   - **S6.d7** Agent started chip (Meta roots only): `conv_agent_started` ("Drone #{1} started · {2}", `conv_agent_started_untitled` without a title), one line, drone icon, anchored right after the newest turn when the drone appeared (before the pending bubbles when no turn is held). Live-only: it is not restored after the screen is left. A tap opens S10 on Agents with that card expanded (action label `conv_agent_started_open`). No live region.
@@ -136,6 +137,8 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - **Primary-action rule.** Send is the screen's primary action, except while an unanswered S7 card (no `question.answer`, not submitting) is visible in the viewport. Then Send renders as a secondary (tonal / bordered) action and stays enabled, and S7.e Submit is the primary. Stop keeps its own style in both cases.
   - `conv_char_count` appears near the 20,000 limit. Errors show inline under the field.
 - Empty: `conv_empty`, with the composer active. Loading: centered progress, composer disabled. Error: S0.b.
+- **S6.i Comments badge** (F40; Meta root only, shown only while the session batch has N > 0). A top bar action before S6.g, content description `plan_comment_pending` ("Comments (N)"), `stateDescription` open or closed, at least 48 dp / 44 pt. Opens S6.j. The composer is not touched.
+- **S6.j Pending session comments** (F40), a modal bottom sheet opened by S6.i. Same parts as S10.f3: title `plan_comment_pending`; rows with a small from label (`chat_comment_from_user` "You" / `chat_comment_from_agent` "Meta Agent"), the excerpt (2 lines), the comment text (3 lines), Edit and Remove; `plan_comment_discard` with the same confirmation; `plan_comment_error` inline above Send; a full-width `plan_comment_send` ("Send comments (N)"). States: hidden at 0, has items, sending (spinner, every action ignored), error (items kept; Send retries), sent (the sheet closes and a Snackbar `plan_comment_sent` shows once, top-center in the feed so it never covers the composer or S6.e). Dismissing the sheet keeps the draft; the draft lives in the Meta panel model, so it survives rotation and opening S10, and is lost on process death. It is independent of the per-plan S10.f3 drafts. Sending goes through the conversation `sendMessage` as **one** message in the F40 format, and never touches the composer draft; the optimistic bubble S6.d5 appears.
 - **S6.g Panel expander** (Meta root only; absent for other sessions). A trailing top bar button, content description `meta_panel_open`. It opens the S10 panel, or closes it while open. `stateDescription` is `meta_panel_state_open` or `meta_panel_state_closed`. At least 48 dp / 44 pt.
 - Exit: back to S5, which unsubscribes. While the S10 panel is open as an overlay, back closes the panel first.
 
@@ -220,7 +223,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - **S12.c3** Row `settings_battery`, supporting `settings_battery_body`. Android only; shown only while the app is not exempt from battery optimization; it opens the system list, not the direct prompt.
 - Accessibility: each switch row is one `Switch` item (whole row toggles, at least 48 dp / 44 pt); the state is a thumb icon and is also spoken (`settings_switch_on`, `settings_switch_off`), never color alone; section headers are headings; the interval dialog is a radio group. Permission, alarm and battery state are re-read when the app resumes.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -244,7 +247,9 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
 | Agent card (S10.c1) | `Card` + `CircularProgressIndicator` | `GroupBox`-style row + `ProgressView` |
 | Plan body (S10.f) | `ModalBottomSheet` | `.sheet` |
-| Plan comment editor (S10.f2) | `AlertDialog` + `OutlinedTextField` (`minLines` 3, `maxLines` 8) | `.sheet` + `NavigationStack` + `TextField(axis: .vertical)` (`lineLimit(3...8)`) |
+| Message selection (S6.d8) | one `SelectionContainer` per bubble with `appendTextContextMenuComponents` adding Comment; `semantics { customActions }` for the no-gesture path | one selectable `UITextView` representable per bubble (`textView(_:editMenuForTextIn:suggestedActions:)` adds Comment); `.accessibilityAction(named: "Comment")` |
+| Comments badge S6.i, pending sheet S6.j | `BadgedBox` `IconButton` in the top bar; `ModalBottomSheet` with the S10.f3 rows and a filled Send | toolbar badge button; `.sheet` with a `List` and a `.safeAreaInset(edge: .bottom)` `.borderedProminent` Send |
+| Plan comment editor (S10.f2), also the S6.d8 chat editor | `AlertDialog` + `OutlinedTextField` (`minLines` 3, `maxLines` 8) | `.sheet` + `NavigationStack` + `TextField(axis: .vertical)` (`lineLimit(3...8)`) |
 | Pending comments (S10.f3) | in-sheet list + `BadgedBox` header toggle + bottom `Button` (filled) | `List` (swipe to delete, Edit action) + toolbar badge + `.safeAreaInset(edge: .bottom)` `.borderedProminent` button |
 | Discard comments confirm (S10.f3) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
 | Text fields | `OutlinedTextField` | `TextField` inside a `Form` |

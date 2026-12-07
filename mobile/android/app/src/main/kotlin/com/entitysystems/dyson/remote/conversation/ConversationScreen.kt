@@ -11,6 +11,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -23,6 +27,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -42,6 +48,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,6 +145,43 @@ internal class FollowTracker(var following: Boolean = true) {
     }
 }
 
+private const val ChatCommentMenuKey = "dyson.chat.comment"
+
+/**
+ * S6.d8: the text renderer of one bubble becomes selectable (its own SelectionContainer, so a selection never spans two turns) with a
+ * Comment item after Copy / Select all. The selection is cleared right away (many containers exist). Null [onComment] = plain text.
+ */
+@Composable
+private fun commentWrapper(turnId: String, fromAgent: Boolean, onComment: ((String, Boolean, String) -> Unit)?): TextWrapper {
+    if (onComment == null) return { it() }
+    val label = stringResource(R.string.plan_comment_action)
+    return { content ->
+        val selection = rememberSelectionState()
+        SelectionContainer(
+            state = selection,
+            modifier = Modifier.appendTextContextMenuComponents {
+                if (selection.selectedTexts.any { it.text.isNotBlank() }) {
+                    separator()
+                    item(key = ChatCommentMenuKey, label = label) {
+                        onComment(turnId, fromAgent, selection.selectedTexts.joinToString("\n") { it.text })
+                        selection.clear()
+                        close()
+                    }
+                }
+            },
+        ) { content() }
+    }
+}
+
+/** The no-gesture path (TalkBack Actions, Switch Access): a Comment action that quotes the whole bubble. */
+@Composable
+private fun commentAction(turnId: String, fromAgent: Boolean, text: String, onComment: ((String, Boolean, String) -> Unit)?): Modifier {
+    if (onComment == null || text.isBlank()) return Modifier
+    val label = stringResource(R.string.plan_comment_action)
+    // Merged so the bubble is one TalkBack stop that lists the action (the actions of an unmerged parent are not reachable).
+    return Modifier.semantics(mergeDescendants = true) { customActions = listOf(CustomAccessibilityAction(label) { onComment(turnId, fromAgent, text); true }) }
+}
+
 /** Waits (briefly) until the LazyColumn has composed [expected] items, so a scroll target exists. */
 private suspend fun awaitItems(listState: LazyListState, expected: Int) {
     withTimeoutOrNull(500) { snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it >= expected } }
@@ -174,6 +219,10 @@ fun ConversationScreen(
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
     val pickScope = rememberCoroutineScope()
+    val chatSnackbar = remember { SnackbarHostState() }
+    // Only a Meta root with a send path, and never the read-only agent log, can comment on bubbles.
+    val onComment: ((String, Boolean, String) -> Unit)? =
+        if (meta != null && meta.state.commentsEnabled && !readOnly) { turnId, fromAgent, text -> meta.actions.onCommentStart(CommentTarget.Session, text, turnId, fromAgent) } else null
     val busy = state.isBusy
     // The first load lands at the newest turn; later growth follows only while the user is at the bottom.
     val openCardId by remember(state.turns, state.submitting) {
@@ -207,6 +256,7 @@ fun ConversationScreen(
                 },
                 actions = {
                     if (meta != null) {
+                        if (!readOnly) ChatCommentsBadge(meta)
                         val state = stringResource(if (meta.state.panelOpen) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
                         IconButton(
                             onClick = meta.actions.onToggle,
@@ -229,7 +279,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar) }
                     }
                 }
             }
@@ -259,6 +309,7 @@ fun ConversationScreen(
             if (!readOnly && state.model.sheetOpen) {
                 ModelSheet(state.model, actions.onModelSelect, actions.onModelEffort, actions.onModelApply, actions.onModelDismiss)
             }
+            if (meta != null && !readOnly) ChatComments(meta, chatSnackbar)
         }
     } }
     // Movable: the S6 subtree keeps its state (composer cursor, scroll) when meta flips null -> non-null or the host switches layout.
@@ -277,6 +328,9 @@ private fun Feed(
     onAnswer: (String, List<String>, String?) -> Unit,
     readOnly: Boolean = false,
     onAgentChip: ((String) -> Unit)? = null,
+    /** Non-null only on a Meta root that can send: (turnId, fromAgent, quoted text). */
+    onComment: ((String, Boolean, String) -> Unit)? = null,
+    snackbar: SnackbarHostState? = null,
 ) {
     val scope = rememberCoroutineScope()
     val chips = if (onAgentChip != null) state.agentChips else emptyList()
@@ -363,11 +417,21 @@ private fun Feed(
                     item(key = turnKey(turn)) {
                         Column {
                             if (!turn.instruction.isNullOrBlank() || turn.imageCount > 0) {
-                                UserBubble(turn.instruction.orEmpty(), Modifier.testTag("S6.d2"), imageCount = turn.imageCount)
+                                val text = turn.instruction.orEmpty()
+                                UserBubble(
+                                    text, Modifier.testTag("S6.d2").then(commentAction(turn.id, false, text, onComment)), null, turn.imageCount,
+                                    commentWrapper(turn.id, false, onComment),
+                                )
                             }
-                            turn.comments.filter { it.isNotBlank() }.forEach { UserBubble(it, Modifier.testTag("S6.d2")) }
+                            turn.comments.filter { it.isNotBlank() }.forEach {
+                                UserBubble(it, Modifier.testTag("S6.d2").then(commentAction(turn.id, false, it, onComment)), null, 0, commentWrapper(turn.id, false, onComment))
+                            }
                             turn.assistantText?.takeIf { it.isNotBlank() }?.let {
-                                AgentMessage(turn, it, announce = turn.id == newestCompleted && turn.id == lastId, modifier = Modifier.testTag("S6.d3"))
+                                AgentMessage(
+                                    turn, it, announce = turn.id == newestCompleted && turn.id == lastId,
+                                    modifier = Modifier.testTag("S6.d3").then(commentAction(turn.id, true, it, onComment)),
+                                    textWrapper = commentWrapper(turn.id, true, onComment),
+                                )
                             }
                             turn.question?.let { q ->
                                 Box(Modifier.testTag("S6.d4")) {
@@ -392,6 +456,7 @@ private fun Feed(
                 }
             }
         }
+        if (snackbar != null) SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).padding(8.dp))
         if (!atBottom && (state.turns.isNotEmpty() || state.pending.isNotEmpty())) {
             SmallFloatingActionButton(
                 onClick = { scope.launch { scrollToEnd(animate = true) } },

@@ -105,9 +105,15 @@ public class DysonMetaVisualizationTests
                     }
                     """);
                 Assert.False(posted.IsError, posted.Content);
-                Assert.Equal("""{"ok":true}""", posted.Content);
                 Assert.False(posted.EndsCurrentTurn);
                 var bubble = session.Turns[^1];
+                Assert.Equal($$"""{"ok":true,"turnId":"{{bubble.Id:D}}"}""", posted.Content);
+                Assert.Contains(
+                    bubble.Id.ToString("D"),
+                    DysonContextOptimizer.FormatCompactToolLine(
+                        new DysonToolCall { CallId = "p", ToolName = "PostConversationMessage", Stage = 0, ArgumentsJson = "{}" },
+                        posted),
+                    StringComparison.Ordinal);
                 Assert.Equal(DysonAgentTurnKind.DisplayInfo, bubble.Kind);
                 Assert.Equal(vizId, bubble.VisualizationId);
                 var action = Assert.Single(bubble.ConversationActions);

@@ -211,7 +211,8 @@ public class DysonInjectedTurnCommentTests
             var json = items.ToJsonString();
             if (json.Contains("DROPPED_BODY", StringComparison.Ordinal) || json.Contains("DROPPED_REPLY", StringComparison.Ordinal))
                 throw new InvalidOperationException("Excluded turn body must stay out of the transcript.");
-            if (IndexOfUserContent(items, Msg("kept from dropped")) < 0)
+            // Plan 459 §2.10: the excluded turn's first replayed message carries its [turnId=…] header.
+            if (IndexOfUserContent(items, $"[turnId={dropped.Id:D}]\n" + Msg("kept from dropped")) < 0)
                 throw new InvalidOperationException("Excluded turn must still emit its comment as a marked message.");
             if (CountUserMessagesContaining(items, "kept from dropped") != 1
                 || CountUserMessagesContaining(items, "kept from summary") != 1)

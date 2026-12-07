@@ -46,9 +46,18 @@ internal fun isMarkdownKind(kind: String) = kind in MARKDOWN_KINDS
  */
 internal val LocalMarkdownRenderer = staticCompositionLocalOf<@Composable (String, Modifier) -> Unit> { { text, mod -> Markdown(text, mod) } }
 
+/** Wraps only a bubble's text renderer (never spinner, chips or captions): the caller makes it selectable (S6.d8). */
+internal typealias TextWrapper = @Composable (content: @Composable () -> Unit) -> Unit
+
+private val PlainText: TextWrapper = { it() }
+
 /** S6.d2: the user's prompt, trailing and accent coloured. [imageCount] > 0 adds the attachment chip (S6.d2a). */
 @Composable
-fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null, imageCount: Int = 0) {
+fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null, imageCount: Int = 0) =
+    UserBubble(text, modifier, caption, imageCount, PlainText)
+
+@Composable
+internal fun UserBubble(text: String, modifier: Modifier, caption: String?, imageCount: Int, textWrapper: TextWrapper) {
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), horizontalAlignment = Alignment.End) {
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
@@ -57,7 +66,7 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = n
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.bodyLarge)
+                if (text.isNotBlank()) textWrapper { Text(text, style = MaterialTheme.typography.bodyLarge) }
                 if (imageCount > 0) {
                     // Text chip (no icon: Image lives in material-icons-extended, which the app does not ship).
                     Text(imageCountLabel(imageCount), Modifier.testTag("S6.d2a"), style = MaterialTheme.typography.labelMedium)
@@ -70,7 +79,11 @@ fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = n
 
 /** S6.d3: the agent's reply, leading. [announce] makes it a polite live region (set once, when the turn completes). */
 @Composable
-fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier = Modifier) {
+fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier = Modifier) =
+    AgentMessage(turn, text, announce, modifier, PlainText)
+
+@Composable
+internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier, textWrapper: TextWrapper) {
     Column(
         modifier
             .fillMaxWidth()
@@ -78,7 +91,7 @@ fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modif
             .then(if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge)
+        textWrapper { if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge) }
         if (turn.toolCallCount > 0 || turn.completedUtc == null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (turn.toolCallCount > 0) {

@@ -1,3 +1,72 @@
+/* The hover Comment buttons live inside the commentable block/line: keep their label out of a selection. */
+.file-viewer-comment {
+    user-select: none;
+}
+
+/* Body anchors the shared pending-comments dock (bottom-left) and the selection popup. */
+.file-viewer-modal__body {
+    position: relative;
+}
+
+.file-viewer-modal__content {
+    position: relative;
+}
+
+/* Last lines can scroll clear of the collapsed dock bar. */
+.file-viewer-modal__content.has-dock {
+    padding-bottom: 3.5rem;
+}
+
+.file-viewer-dock {
+    position: absolute;
+    left: var(--sp-4);
+    bottom: var(--sp-3);
+    z-index: 3;
+    width: min(50%, 26rem);
+    pointer-events: none; /* only the dock card itself takes the pointer */
+}
+
+.file-viewer-dock ::deep .pcd {
+    pointer-events: auto;
+}
+
+/* Free-selection Comment button, placed at the selection rect (content-relative px from text-comment.js). */
+.file-viewer-selection-comment {
+    position: absolute;
+    z-index: 2;
+    padding: 3px 10px;
+    font-size: 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-full);
+    background: var(--surface-raised);
+    color: var(--accent-text);
+    box-shadow: var(--shadow-2);
+    cursor: pointer;
+}
+
+.file-viewer-selection-comment:hover {
+    background: var(--accent-soft);
+}
+
+.file-viewer-selection-comment:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring), var(--shadow-2);
+}
+
+/* Draft popup for a selection comment: no block to hang on, so it sits above the dock. */
+.file-viewer-selection-popup {
+    position: absolute;
+    left: var(--sp-4);
+    bottom: 3.5rem;
+    z-index: 4;
+    width: min(360px, calc(100% - 2 * var(--sp-4)));
+}
+
+.file-viewer-selection-popup .file-viewer-comment-popup {
+    position: static;
+    width: 100%;
+}
+
 .file-viewer-zip {
     display: flex;
     flex-direction: column;
