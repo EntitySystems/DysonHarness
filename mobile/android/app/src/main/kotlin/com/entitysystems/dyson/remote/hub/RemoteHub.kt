@@ -1,10 +1,12 @@
 package com.entitysystems.dyson.remote.hub
 
+import com.entitysystems.dyson.remote.protocol.A2uiActionResult
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
 import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
+import com.entitysystems.dyson.remote.protocol.PipelineCardDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.ScratchFileDto
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
@@ -15,12 +17,14 @@ import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryListingDto
 import com.entitysystems.dyson.remote.protocol.WorkFileDto
+import com.google.gson.JsonParser
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Typed hub methods (C11), one line each. EVERY argument is always sent positionally, with null for an absent
@@ -105,6 +109,23 @@ class RemoteHub(private val manager: HubConnectionManager) {
 
     suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?) =
         callVoid("AnswerQuestion", sessionId, questionId, ArrayList(selected), customText)
+
+    /**
+     * C35: a question-bound A2UI Button/Pressable. Only the component id and the local data model travel; the server resolves the
+     * stored event. HubException texts (`unknown_surface`, `not_question_bound`, `already answered`, `checks_failed: ...`) arrive as [HubResult.Failed].
+     */
+    suspend fun submitA2uiAction(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject) =
+        call(A2uiActionResult.serializer(), "SubmitA2uiAction", *a2uiActionArgs(sessionId, turnId, surfaceId, sourceComponentId, localModel))
+
+    /** C36: server snapshot of a PipelineRun component (the server reads run and job ids from the stored surface). */
+    suspend fun getPipelineCard(sessionId: String, turnId: String, componentId: String) =
+        call(PipelineCardDto.serializer(), "GetPipelineCard", sessionId, turnId, componentId)
+
+    internal companion object {
+        /** The positional arguments of C35; the model goes as a Gson tree because the SignalR client serialises with Gson. */
+        fun a2uiActionArgs(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject): Array<Any?> =
+            arrayOf(sessionId, turnId, surfaceId, sourceComponentId, JsonParser.parseString(localModel.toString()))
+    }
 
     private suspend fun <T> call(ser: kotlinx.serialization.KSerializer<T>, method: String, vararg args: Any?): HubResult<T> =
         when (val raw = manager.invokeRaw(method, arrayOf(*args), hasResult = true)) {

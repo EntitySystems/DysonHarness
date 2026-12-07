@@ -48,7 +48,8 @@ public sealed class DysonRemoteHub(
         Guid? beforeTurnId,
         Guid? sinceTurnId,
         int limit = DysonRemoteSessionFacade.DefaultConversationLimit) =>
-        Unwrap(await facade.GetConversationAsync(sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted));
+        Unwrap(await facade.GetConversationAsync(
+            sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted, CallerDeviceId()));
 
     public async Task<ToolCallDetailDto> GetToolCall(Guid sessionId, Guid turnId, string callId) =>
         Unwrap(await facade.GetToolCallAsync(sessionId, turnId, callId, Context.ConnectionAborted));
@@ -107,6 +108,24 @@ public sealed class DysonRemoteHub(
 
     public async Task AnswerQuestion(Guid sessionId, Guid questionId, string[] selected, string? customText) =>
         Unwrap(await facade.AnswerQuestionAsync(sessionId, questionId, selected, customText, Context.ConnectionAborted));
+
+    /// <summary>
+    /// C35. Button or Pressable action of a question-bound agent surface; <c>localModel</c> is the surface's local data model (max 32 KB, depth 32).
+    /// Errors: <c>not_meta_session</c>, <c>unknown_surface</c>, <c>not_question_bound</c>, <c>unknown_component</c>, <c>already answered</c>,
+    /// <c>checks_failed: &lt;message&gt;</c>, <c>local_model_too_large</c>, <c>local_model_too_deep</c>.
+    /// </summary>
+    public async Task<SubmitA2uiActionResultDto> SubmitA2uiAction(
+        Guid sessionId,
+        Guid turnId,
+        string surfaceId,
+        string sourceComponentId,
+        System.Text.Json.Nodes.JsonObject localModel) =>
+        Unwrap(await facade.SubmitA2uiActionAsync(
+            sessionId, turnId, surfaceId, sourceComponentId, localModel, Context.ConnectionAborted));
+
+    /// <summary>C36. Snapshot of a PipelineRun component of a surface (ids come from the stored surface). Errors: <c>not_meta_session</c>, <c>unknown_turn</c>, <c>unknown_surface</c>, <c>unknown_component</c>.</summary>
+    public async Task<PipelineCardDto> GetPipelineCard(Guid sessionId, Guid turnId, string componentId) =>
+        Unwrap(await facade.GetPipelineCardAsync(sessionId, turnId, componentId, Context.ConnectionAborted));
 
     /// <summary>Share to Dyson: prompt carrying files staged through <c>POST /api/remote/uploads</c> (1 to 8 ids, or text alone).</summary>
     public async Task<SendPromptResultDto> SendPromptWithUploads(
@@ -212,12 +231,14 @@ public sealed class DysonRemoteHubConnections : IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(facade);
+        Guid deviceId;
 
         Entry? entry;
         lock (_gate)
         {
             if (!_entries.TryGetValue(connectionId, out entry))
                 return VoidResult<string>.AsError(ClosedError);
+            deviceId = entry.DeviceId;
             if (entry.Subscriptions.ContainsKey(sessionId))
                 return VoidResult<string>.Success;
             if (entry.Subscriptions.Count >= MaxSubscriptionsPerConnection)
@@ -229,7 +250,8 @@ public sealed class DysonRemoteHubConnections : IDisposable
             sessionId,
             (id, turn) => _ = Send(entry, "TurnUpserted", id, turn),
             (id, status) => _ = Send(entry, "SessionStatus", id, status),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            deviceId).ConfigureAwait(false);
         if (leased.IsError)
             return VoidResult<string>.AsError(leased.Error);
 

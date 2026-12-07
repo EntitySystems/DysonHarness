@@ -111,6 +111,16 @@ Plan 465, LAYOUT S14, contract C33. Classes live in `share/`.
 - Limits are checked on the phone before Send (8 files, 25 MB each); the PC compresses images, the phone does not.
 - Device checks (after install, keep data): share 1 photo from Gallery (the Meta chat opens and shows the image, a thumbnail with desktop storage, else the count chip); share 3 PDFs from Files (the turn lists `.dyson/composer-uploads/…` and the files exist on the PC); share a URL from Chrome (text prefilled, edited send arrives); a file over 25 MB (marked, Send disabled); desktop offline (error with Retry, text kept); 2 paired hosts (picker switches host).
 
+## A2UI surfaces (F48–F52, Android)
+
+Plan 462; contract C34–C37 in [docs/remote/README.md](../remote/README.md); LAYOUT S6.k–S6.k4; per-component status in the `## A2UI component matrix` of [mobile/PARITY.md](../../mobile/PARITY.md); rule [rules/rules_a2ui_mobile_parity.md](../../rules/rules_a2ui_mobile_parity.md).
+
+- **Package `remote/a2ui/`.** `A2uiSurface` (host, parser, local data model reset on a new `surfaceId`/`revision`), `A2uiNode` (prop readers, `@path` bindings, templates, checks, actions), `A2uiContext` (hooks from the app), `A2uiRegistry` (one renderer per catalog component; `A2uiRegistryTest` asserts it equals `a2ui-catalog.json`). Group files: `A2uiLayout`, `A2uiText`, `A2uiOverlay`, `A2uiInputs`, `A2uiData`, `A2uiTables`, `A2uiCharts` (+ `ChartGeometry`, checked against `a2ui-chart-cases.json`), `A2uiMedia`, `A2uiDyson`. Bindings and formats are checked against `a2ui-binding-cases.json`; every entry of `a2ui-component-examples.json` must render.
+- **Feed.** A Meta turn with `a2ui` adds a `FeedEntry.Surface` (key `k-<turnId>`) from the same `feedEntries(...)`; no second split. A turn with `questionEmbedded` hides its own question card because the surface draws it in a `QuestionSlot`.
+- **Actions.** A question-bound Button/Pressable sends `SubmitA2uiAction` with the local model (`ConversationViewModel.onA2uiAction`); "already answered" refetches the turn; an old desktop without the method shows "feature unavailable". Funcs go through `files/FuncRouter` like the message action row; PC-only funcs stay disabled.
+- **Media.** Work-directory images, audio and video reuse the plan 464 path (`A2uiAppMediaHooks` → `WorkImageCache`, `MediaPlayerView`) with the server-issued `@media` token; remote URLs are never loaded. No 3D viewer: `Model3D` is an info card.
+- No new bus topic and no new dependency. iOS: not started (plan 397 on hold); PARITY F48–F52 and the matrix bind the future app.
+
 ## Background connection and notifications (Android)
 
 Plan 443. Classes live in `background/`; settings are S12 (F34–F37).

@@ -1,6 +1,7 @@
 package com.entitysystems.dyson.remote.protocol
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 /** kind is the desktop DysonAgentTurnKind name; unknown kinds render as plain text. Replace turns by [id]. */
 @Serializable
@@ -27,6 +28,14 @@ data class TurnDto(
     val interimTexts: List<InterimTextDto> = emptyList(),
     /** C28: message action buttons of a root Meta turn (max 8); omitted by an old server, so no buttons. */
     val actions: List<ActionDto> = emptyList(),
+    /**
+     * C34: the turn's A2UI surface snapshot `{ surfaceId, questionId?, revision, components[], dataModel, lastError?, embeddedQuestions? }`
+     * (root Meta session only; the server omits it when the surface is deleted or outside the newest-50 window). Kept as raw JSON:
+     * components are open-ended `{id, component, ...props}` objects; [com.entitysystems.dyson.remote.a2ui.A2uiSurface] renders it.
+     */
+    val a2ui: JsonObject? = null,
+    /** C34b: true on a question turn whose card is drawn inside another surface (QuestionSlot); hide the standalone card. */
+    val questionEmbedded: Boolean = false,
 )
 
 /**

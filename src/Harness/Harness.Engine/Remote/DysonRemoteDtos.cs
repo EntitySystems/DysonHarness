@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace DysonHarness;
 
 // Remote access wire DTOs (API v1, docs/remote contract). System.Text.Json camelCase; timestamps are UTC DateTime (ISO-8601 Z).
@@ -57,7 +59,45 @@ public sealed record TurnDto(
     IReadOnlyList<TurnImageDto>? Images = null,
     IReadOnlyList<ToolCallDto>? ToolCalls = null,
     IReadOnlyList<InterimTextDto>? InterimTexts = null,
-    IReadOnlyList<TurnActionDto>? Actions = null);
+    IReadOnlyList<TurnActionDto>? Actions = null,
+    JsonObject? A2ui = null,
+    bool? QuestionEmbedded = null);
+
+/// <summary>
+/// <c>GetPipelineCard</c> result (C36): what a PipelineRun component draws, resolved on the PC. <see cref="Message"/> replaces
+/// <see cref="Groups"/> when set; <see cref="IsActive"/> is true while a run or job is queued, waiting or running (poll again).
+/// </summary>
+public sealed record PipelineCardDto(string? Message, IReadOnlyList<PipelineGroupDto> Groups, bool IsActive);
+
+/// <summary>One run (null for the trailing "not found" group) with its job rows and the count of job rows cut off (<see cref="HiddenJobs"/>).</summary>
+public sealed record PipelineGroupDto(PipelineRunDto? Run, IReadOnlyList<PipelineJobDto> Jobs, int HiddenJobs);
+
+/// <summary><see cref="StateClass"/> is the neutral/success/failure style name; <see cref="OpenFunc"/> is an <c>open_url:</c> func (https page) or omitted.</summary>
+public sealed record PipelineRunDto(
+    long RunId,
+    string Header,
+    string Title,
+    string Meta,
+    string StateLabel,
+    string StateClass,
+    bool IsRunning,
+    bool IsActive,
+    string? OpenFunc = null);
+
+/// <summary><see cref="Message"/> set means a placeholder line ("Job 7 not found") and the other fields are empty.</summary>
+public sealed record PipelineJobDto(
+    long Id,
+    string Name,
+    string StateLabel,
+    string StateClass,
+    bool IsRunning,
+    bool IsActive,
+    string? Duration = null,
+    string? OpenFunc = null,
+    string? Message = null);
+
+/// <summary><c>SubmitA2uiAction</c> result (C35).</summary>
+public sealed record SubmitA2uiActionResultDto(bool Ok);
 
 /// <summary>
 /// One message action button of a root Meta turn (C28). <see cref="Label"/> is the button text, <see cref="Func"/> the func key,

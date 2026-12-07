@@ -222,6 +222,10 @@ Update it later with `updateDataModel {"surfaceId":"build_status","path":"/drone
 
 An invalid call returns `{"version":"1.0","error":{"code":"VALIDATION_FAILED","surfaceId","path","message"}}`; `path` points into `messages` (e.g. `/messages/0/createSurface/components/3/text`). Fix it and resend with the same `surfaceId`; the last good render stays.
 
+## 7b. On the phone
+
+Surfaces also render natively in the Android app (iOS is todo). Limits: `Model3D` is an info card with a disabled "Open on PC"; no Explorer button; `Tooltip` is a long-press; `rowSpan` is ignored; `Modal` is a bottom sheet; `Carousel` shows at most 2 items. Rule: `rules/rules_a2ui_mobile_parity.md`.
+
 ## 8. Security
 
 No HTML, script, styles or automatically fetched URLs: text is plain text, unknown props (`html`, `style`, …) are rejected, cosmetic props (`background`, `radius`, `width`, `color`, …) are accepted and ignored, no `openUrl`. Only `ActionButton` `func` and the link props in section 4c open things.

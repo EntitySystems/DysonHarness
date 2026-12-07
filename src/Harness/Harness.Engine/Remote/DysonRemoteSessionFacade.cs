@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DysonHarness;
@@ -9,7 +10,7 @@ namespace DysonHarness;
 /// <see cref="IServiceScopeFactory"/> scope. Prompts go through
 /// <see cref="DysonSessionRuntime.EnqueueAndDrainAsync"/>; live turns are pushed as full snapshots.
 /// </summary>
-public sealed class DysonRemoteSessionFacade
+public sealed partial class DysonRemoteSessionFacade
 {
     public const int MaxPromptLength = 20_000;
     public const int MaxClientMessageIdLength = 64;
@@ -152,15 +153,17 @@ public sealed class DysonRemoteSessionFacade
         Guid? beforeTurnId = null,
         Guid? sinceTurnId = null,
         int limit = DefaultConversationLimit,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid deviceId = default)
     {
         var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError)
             return Result<ConversationDto, string>.AsError(loaded.Error);
 
         var session = loaded.Value.Session;
+        var allTurns = session.Turns.ToArray();
         var window = SelectWindow(
-            session.Turns.ToArray(),
+            allTurns,
             beforeTurnId,
             sinceTurnId,
             limit,
@@ -169,7 +172,20 @@ public sealed class DysonRemoteSessionFacade
             return Result<ConversationDto, string>.AsError(window.Error);
 
         var metaRoot = IsMetaRoot(session);
-        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot)).ToList();
+        // C34: one projection per page (O(turns)), shared by every turn of it.
+        var projection = metaRoot ? DysonA2uiFeedProjection.Build(allTurns) : null;
+        var dtos = window.Value.Turns.Select(t => ToTurnDto(t, ClientMessageIdFor, metaRoot, projection)).ToList();
+        // C37: media tokens are per device, so a page for a known device gets them minted on its copy of the surface.
+        if (deviceId != Guid.Empty && dtos.Any(d => d.A2ui is not null))
+        {
+            var workDirectoryId = await WorkDirectoryIdAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < dtos.Count; i++)
+            {
+                if (dtos[i].A2ui is { } surface)
+                    dtos[i] = dtos[i] with { A2ui = await DecorateMediaAsync(deviceId, workDirectoryId, surface, cancellationToken).ConfigureAwait(false) };
+            }
+        }
+
         return Result<ConversationDto, string>.AsValue(new ConversationDto(dtos, window.Value.HasMore));
     }
 
@@ -599,16 +615,26 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return VoidResult<string>.AsError(loaded.Error);
 
-        var session = loaded.Value.Session;
+        return await AnswerAndQueueAsync(loaded.Value, questionId, selected ?? [], customText).ConfigureAwait(false);
+    }
+
+    /// <summary>Shared by <see cref="AnswerQuestionAsync"/> and <see cref="SubmitA2uiActionAsync"/>.</summary>
+    private async Task<VoidResult<string>> AnswerAndQueueAsync(
+        Loaded loaded,
+        Guid questionId,
+        IReadOnlyList<string> selected,
+        string? customText)
+    {
+        var session = loaded.Session;
         // The flow records the answer first; a phone dropping mid-call must not leave it answered but undelivered,
         // so nothing after this point observes the caller's token.
         var built = await DysonUserQuestionAnswerFlow
-            .BuildAnswerTurnAsync(session, questionId, selected ?? [], customText, CancellationToken.None)
+            .BuildAnswerTurnAsync(session, questionId, selected, customText, CancellationToken.None)
             .ConfigureAwait(false);
         if (built.IsError)
             return VoidResult<string>.AsError(built.Error);
 
-        var queued = await QueueTurnAsync(loaded.Value, built.Value.Turn, CancellationToken.None).ConfigureAwait(false);
+        var queued = await QueueTurnAsync(loaded, built.Value.Turn, CancellationToken.None).ConfigureAwait(false);
         if (queued.IsError)
         {
             session.TryClearUserQuestionAnswer(questionId, built.Value.Answer.AnsweredUtc);
@@ -761,7 +787,8 @@ public sealed class DysonRemoteSessionFacade
         Guid sessionId,
         Action<Guid, TurnDto> onTurn,
         Action<Guid, SessionStatusDto> onStatus,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid deviceId = default)
     {
         ArgumentNullException.ThrowIfNull(onTurn);
         ArgumentNullException.ThrowIfNull(onStatus);
@@ -770,7 +797,8 @@ public sealed class DysonRemoteSessionFacade
         if (loaded.IsError)
             return Result<IDisposable, string>.AsError(loaded.Error);
 
-        var subscriber = new Subscriber(onTurn, onStatus);
+        // deviceId: C37 media tokens are minted for it on each pushed surface. Default = no decoration (tests, no device).
+        var subscriber = new Subscriber(onTurn, onStatus, deviceId);
         lock (_feedGate)
         {
             if (!_feeds.TryGetValue(sessionId, out var feed))
@@ -956,21 +984,29 @@ public sealed class DysonRemoteSessionFacade
     /// report or a pipeline batch), and comments injected during the turn travel as <see cref="TurnDto.Comments"/>.
     /// Without it (C27) the turn also carries its tool-call log and interim texts.
     /// </summary>
-    public static TurnDto ToTurnDto(DysonAgentTurn turn, Func<Guid, string?>? clientMessageId = null, bool metaRoot = false)
+    public static TurnDto ToTurnDto(
+        DysonAgentTurn turn,
+        Func<Guid, string?>? clientMessageId = null,
+        bool metaRoot = false,
+        DysonA2uiFeedProjection? projection = null)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        QuestionDto? question = null;
-        if (turn.UserQuestion is { } q)
-        {
-            var answer = q.Answer is { } a
-                ? new QuestionAnswerDto(a.SelectedChoices, a.CustomText, AsUtc(a.AnsweredUtc))
-                : null;
-            question = new QuestionDto(q.Id, q.Question, q.Choices, q.MultiSelect, q.AllowCustomAnswer, answer);
-        }
-
         // A voice utterance is the user's side: show it as the instruction so clients draw a user bubble (C26).
         var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
+        // C34: the desktop surface rules (window, voice, embedded question) applied by the shared projection. Meta root only.
+        JsonObject? a2ui = null;
+        var embedded = false;
+        if (metaRoot && projection is not null)
+        {
+            embedded = !voice && projection.IsEmbedded(turn);
+            var surface = projection.SurfaceFor(turn, projection.IndexOf(turn), voice);
+            if (surface is { Components.Count: > 0 })
+                a2ui = A2uiToJson(surface, projection);
+        }
+
+        // A question drawn inside another surface (QuestionSlot) has no standalone card (C34b).
+        QuestionDto? question = turn.UserQuestion is { } q && !embedded ? ToQuestionDto(q) : null;
         IReadOnlyList<ToolCallDto>? toolCalls = null;
         IReadOnlyList<InterimTextDto>? interimTexts = null;
         if (!metaRoot)
@@ -1008,11 +1044,22 @@ public sealed class DysonRemoteSessionFacade
             toolCalls,
             interimTexts,
             // C28: root Meta turns only; a voice utterance is the user's bubble and carries no buttons (as the desktop Meta chat).
-            metaRoot && !voice && turn.ConversationActions.Count > 0
+            // The surface wins: a rendered surface's ActionButtons are the actions (desktop rule).
+            metaRoot && !voice && a2ui is null && turn.ConversationActions.Count > 0
                 ? turn.ConversationActions
                     .Select(a => new TurnActionDto(a.Name, a.FuncKey, DysonBuiltInConversationActions.RunsOn(a.FuncKey)))
                     .ToList()
-                : null);
+                : null,
+            a2ui,
+            embedded ? true : null);
+    }
+
+    internal static QuestionDto ToQuestionDto(DysonUserQuestion q)
+    {
+        var answer = q.Answer is { } a
+            ? new QuestionAnswerDto(a.SelectedChoices, a.CustomText, AsUtc(a.AnsweredUtc))
+            : null;
+        return new QuestionDto(q.Id, q.Question, q.Choices, q.MultiSelect, q.AllowCustomAnswer, answer);
     }
 
     /// <summary>The turn's desktop comment bubbles, oldest first. Null when there are none (omitted on the wire).</summary>
@@ -1276,7 +1323,15 @@ public sealed class DysonRemoteSessionFacade
         }
     }
 
-    private sealed record Subscriber(Action<Guid, TurnDto> OnTurn, Action<Guid, SessionStatusDto> OnStatus);
+    private sealed class Subscriber(Action<Guid, TurnDto> onTurn, Action<Guid, SessionStatusDto> onStatus, Guid deviceId)
+    {
+        public Action<Guid, TurnDto> OnTurn { get; } = onTurn;
+        public Action<Guid, SessionStatusDto> OnStatus { get; } = onStatus;
+        public Guid DeviceId { get; } = deviceId;
+
+        /// <summary>Guarded by <c>lock (subscriber)</c>. Keeps decorated (async) pushes in order for this subscriber.</summary>
+        public Task Tail { get; set; } = Task.CompletedTask;
+    }
 
     private sealed record MetaSubscriber(
         Action<Guid, MetaAgentsDto> OnAgents,
@@ -1618,6 +1673,9 @@ public sealed class DysonRemoteSessionFacade
         // A root Meta transcript is projected (C26): hidden turns are never pushed.
         private readonly bool _metaRoot;
         private bool _closed;
+        // C34 push rule state (guarded by _gate): question ids drawn inside a surface and the surface window start at the last push.
+        private HashSet<Guid> _embedded = [];
+        private int _firstSurface;
 
         public SessionFeed(DysonRemoteSessionFacade owner, DysonSessionRuntime runtime, DysonAgentSession session)
         {
@@ -1625,6 +1683,13 @@ public sealed class DysonRemoteSessionFacade
             _runtime = runtime;
             _session = session;
             _metaRoot = IsMetaRoot(session);
+            if (_metaRoot)
+            {
+                var initial = DysonA2uiFeedProjection.Build(session.Turns.ToArray());
+                _embedded = [.. initial.EmbeddedIds];
+                _firstSurface = initial.FirstSurface;
+            }
+
             session.TurnAdded += OnTurnAdded;
             session.TurnUpdated += OnTurnUpdated;
             runtime.Changed += OnRuntimeChanged;
@@ -1672,7 +1737,48 @@ public sealed class DysonRemoteSessionFacade
             if (_metaRoot && !IsRemoteVisible(turn))
                 return;
 
-            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor, _metaRoot);
+            // ponytail: the projection is O(turns) per push (one pass over the in-memory list, as the desktop does per render).
+            var all = _metaRoot ? _session.Turns.ToArray() : null;
+            var projection = all is null ? null : DysonA2uiFeedProjection.Build(all);
+            PushOne(turn, projection);
+            if (all is null || projection is null)
+                return;
+
+            // A surface change can flip other turns without a TurnUpdated of their own: a question turn gains or loses
+            // its card (QuestionSlot added or the layout deleted) and the newest-50 window moves. Re-push those turns.
+            var repush = new List<DysonAgentTurn>();
+            lock (_gate)
+            {
+                var flipped = new HashSet<Guid>(_embedded);
+                flipped.SymmetricExceptWith(projection.EmbeddedIds);
+                var from = Math.Min(_firstSurface, projection.FirstSurface);
+                var to = Math.Max(_firstSurface, projection.FirstSurface);
+                for (var i = 0; i < all.Length; i++)
+                {
+                    var other = all[i];
+                    if (other.Id == turn.Id)
+                        continue;
+                    if ((flipped.Count > 0 && other.UserQuestion is { } q && flipped.Contains(q.Id))
+                        || (i >= from && i < to && DysonA2uiSurfaceWindow.HasLiveSurface(other)))
+                    {
+                        repush.Add(other);
+                    }
+                }
+
+                _embedded = [.. projection.EmbeddedIds];
+                _firstSurface = projection.FirstSurface;
+            }
+
+            foreach (var other in repush)
+            {
+                if (IsRemoteVisible(other))
+                    PushOne(other, projection);
+            }
+        }
+
+        private void PushOne(DysonAgentTurn turn, DysonA2uiFeedProjection? projection)
+        {
+            var dto = ToTurnDto(turn, _owner.ClientMessageIdFor, _metaRoot, projection);
             Subscriber[] subscribers;
             lock (_gate)
                 subscribers = [.. _subscribers];
@@ -1681,7 +1787,7 @@ public sealed class DysonRemoteSessionFacade
             {
                 try
                 {
-                    subscriber.OnTurn(_session.PersistenceId, dto);
+                    _owner.Deliver(subscriber, _session.PersistenceId, dto);
                 }
                 catch (Exception)
                 {

@@ -103,6 +103,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
 - New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
+- New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -293,6 +294,34 @@ All additive: `api` stays 1, nulls are omitted, old servers answer the new metho
 - Other errors are `HubException` messages: `At most 8 uploads per prompt.`, `Prompt text or at least one upload is required.`, `Open this session on the desktop first.` (root Work session without its worktree yet), `Session has no work directory.`, or an image decode message prefixed with the file name.
 - Old desktops: the upload `POST` returns `404` and the hub method is unknown. Clients show "Update Dyson on your PC to share files".
 - Rate limit: 30 upload requests per minute per device.
+
+<a id="c34-c37-a2ui-surfaces"></a>
+**C34-C37: A2UI surfaces (plan 462)**
+
+All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` and answers the new methods with a `HubException` (clients show `feature_unavailable`).
+
+*C34: `TurnDto.a2ui?`* (root Meta turns only; same rules as the desktop Meta chat, via the shared engine `DysonA2uiFeedProjection`)
+- Keys, in order: `surfaceId`, `questionId?` (UUID `D` string; the surface is bound to that question), `components` (`[{ id, component, ...props }]`, the stored component objects, `@path` / `@call` / `@checks` / `@catalogId` kept as stored), `dataModel`, `revision`, `lastError?`, `embeddedQuestions?`.
+- Only a surface with at least one component is sent: a stub (failed create, error only) is omitted. A voice utterance carries none. Only the newest 50 live surfaces are sent; an older turn loses its `a2ui` on its next snapshot. The phone pages all history, so there is no 100-interaction display cut.
+- The surface wins over `actions`: a turn with `a2ui` carries no `actions`.
+- `embeddedQuestions?` lists each `QuestionSlot` question of the surface: `{ id, question, choices, multiSelect, allowCustomAnswer, answer? { selected, customText?, answeredUtc } }` (the `question` object shape), or `{ id, withdrawn: true }` when the question was withdrawn or is unknown. An answered question renders read-only.
+- A deleted surface (`deleteSurface`, a withdrawn or replaced bound question) is a `TurnUpserted` snapshot without `a2ui`: id-replace removes it.
+- *C34b: `TurnDto.questionEmbedded?`*: `true` on a question turn whose card is drawn inside another surface (a `QuestionSlot`). Its `question` is then omitted (no standalone card). When the layout is deleted the turn is re-pushed with `question` and no `questionEmbedded`.
+- Push rule: besides the changed turn, the server re-pushes other turns whose rendering flipped (embedded question set changed, or the newest-50 window moved). All pushes are full snapshots, so clients just id-replace; extra pushes are harmless.
+
+*C35: `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)`* returns `{ ok: true }`.
+- Argument order is exactly that; `localModel` is the surface's local data model object (client state, e.g. text field values). The server reads the event, context and `@checks` from the STORED surface; only the component id and the model are client input. The answer is recorded and the answer turn queued like `AnswerQuestion`.
+- Limits: `localModel` at most 32,768 UTF-8 bytes and depth 32. Fixture: `hub-submit-a2ui-action-args.json` (the positional args array).
+- Errors (`HubException` message): `not_meta_session`, `unknown_session`, `unknown_surface` (surface or turn not found, question unknown), `not_question_bound`, `unknown_component` (no Button / Pressable with that id), `already answered`, `checks_failed: <message>` (the failing `@checks` message), `local_model_too_large`, `local_model_too_deep`, `A2UI: data model is required.`; other `A2UI:` / `PostUserQuestion:` messages pass through.
+
+*C36: `GetPipelineCard(sessionId, turnId, componentId)`* returns `{ message?, groups: [{ run?, jobs: [...], hiddenJobs }], isActive }` for a `PipelineRun` component, resolved on the PC (`gh` runs there). `run` is `{ runId, header, title, meta, stateLabel, stateClass, isRunning, isActive, openFunc? }`; a job is `{ id, name, stateLabel, stateClass, isRunning, isActive, duration?, openFunc?, message? }` (`message` set: a placeholder line such as "Job 7 not found"; `run` is omitted for the trailing not-found group). `message` set at card level replaces `groups` (for example "No GitHub repository for this work directory"). `stateClass` is `neutral`, `success` or `failure`; `openFunc` is an `open_url:` func. `runId` / `jobIds` come from the stored component. While `isActive` the client polls again. Errors: `not_meta_session`, `unknown_session`, `unknown_turn`, `unknown_surface` (turn has no surface), `unknown_component` (not a PipelineRun).
+
+*C37: `@media` / `@mediaError`* (inside `a2ui`, only in `GetConversation` and the live feed of a device-authenticated call, never on stored surfaces).
+- `Image`, `AudioPlayer` and `LocalVideo` with `path` (no `url`) get a sibling `"@media": { token, contentType, size, kind (image|audio|video), etag?, width?, height? }` or `"@mediaError": "<card text>"`. Fetch with the C32 endpoint using `token` (bound to the calling device).
+- `ImageGallery` gets component-level maps keyed by the item's path string: `"@media": { "<path>": {...} }` and `"@mediaError": { "<path>": "<text>" }`; url items (http(s) or other scheme) get neither.
+- `@mediaError` texts: `Invalid file path`, `File not found: <path>`, `Unknown work directory`, `File is too large: <path>` (also over 20 MB image / 500 MB audio), `Not an image: <path>` / `Not an audio file: <path>` / `Not a video file: <path>`, `Too many media files in this view` (more than 60 distinct paths per surface).
+- Tokens expire (C32); on a `404` the client refetches the turn (`GetConversation(sinceTurnId)`) for fresh tokens.
+- Fixtures: `hub-event-turn-upserted-a2ui.json`, `hub-event-turn-upserted-a2ui-question.json`, `hub-event-turn-upserted-a2ui-deleted.json`, `hub-conversation-a2ui.json`, `hub-submit-a2ui-action-args.json`, `hub-pipeline-card.json`.
 
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.

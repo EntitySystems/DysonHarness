@@ -47,6 +47,11 @@
       "Description": "Android and iOS clients keep feature parity in native code; contract first, then server, then both apps"
     },
     {
+      "Path": "rules/rules_a2ui_mobile_parity.md",
+      "Mode": "AgentOptional",
+      "Description": "Every desktop A2UI catalog component/function/func is implemented natively in Android and iOS (iOS may be a PARITY todo until the app exists); guarded by a2ui-catalog fixture tests"
+    },
+    {
       "Path": "rules/rules_android_event_bus.md",
       "Mode": "AgentOptional",
       "Description": "Android app: cross-component reactivity goes through AppEventBus topics (hub pushes, connection changes, notifications); UI-only state and current values stay in Compose/ViewModel StateFlow"

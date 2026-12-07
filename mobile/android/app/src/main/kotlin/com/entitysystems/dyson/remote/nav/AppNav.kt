@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
@@ -30,6 +31,14 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.entitysystems.dyson.remote.AppContainer
 import com.entitysystems.dyson.remote.BuildConfig
+import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.a2ui.A2uiAppMediaHooks
+import com.entitysystems.dyson.remote.a2ui.A2uiContext
+import com.entitysystems.dyson.remote.conversation.A2UI_NOT_CONNECTED
+import com.entitysystems.dyson.remote.conversation.A2UI_UNAVAILABLE
+import com.entitysystems.dyson.remote.conversation.Loadable
+import com.entitysystems.dyson.remote.conversation.a2uiBinding
+import com.entitysystems.dyson.remote.conversation.a2uiFuncHandler
 import com.entitysystems.dyson.remote.conversation.ConversationScreen
 import com.entitysystems.dyson.remote.conversation.ConversationViewModel
 import com.entitysystems.dyson.remote.conversation.MetaPanelUi
@@ -66,7 +75,9 @@ import com.entitysystems.dyson.remote.pairing.PairingScreen
 import com.entitysystems.dyson.remote.pairing.PairingUiState
 import com.entitysystems.dyson.remote.pairing.PairingViewModel
 import com.entitysystems.dyson.remote.pairing.defaultDeviceName
+import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.SessionDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import com.entitysystems.dyson.remote.sessions.SessionsScreen
 import com.entitysystems.dyson.remote.settings.SettingsRoute
@@ -82,6 +93,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Why S8 (Host blocked) is shown: S8.a revoked, S8.b identity changed, S8.c app or desktop too old. */
 @Serializable
@@ -361,6 +374,37 @@ private fun ConversationRoute(
             }
         }
     }
+    // A2UI surfaces (Meta root only; they need the files VM for media and func routes).
+    val a2uiMedia = files?.let { f ->
+        remember(f, workDirId) {
+            A2uiAppMediaHooks(workDirId, WorkImageCache.create(container.appContext, hostId, container.httpClients, container.hostStore), f)
+        }
+    }
+    val unavailableText = stringResource(R.string.a2ui_feature_unavailable)
+    val offlineText = stringResource(R.string.share_error_offline)
+    val agentTree = ((meta?.state?.agents) as? Loadable.Ready)?.value.orEmpty()
+    val a2uiContext: ((TurnDto) -> A2uiContext)? = if (a2uiMedia == null) null else { turn ->
+        val surface = turn.a2ui
+        val binding = surface?.let { a2uiBinding(it, state.turns) }
+        val surfaceId = (surface?.get("surfaceId") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        A2uiContext(
+            questionBound = binding?.questionBound == true,
+            answered = binding?.answered == true,
+            busy = turn.id in state.a2uiBusy,
+            error = state.a2uiErrors[turn.id]?.let { when (it) { A2UI_UNAVAILABLE -> unavailableText; A2UI_NOT_CONNECTED -> offlineText; else -> it } },
+            onAction = { sourceId, localModel -> vm.onA2uiAction(turn.id, surfaceId, sourceId, localModel) },
+            onFunc = a2uiFuncHandler(onAction),
+            onAnswer = vm::onAnswer,
+            submittingQuestions = state.submitting,
+            errorQuestions = state.questionErrors,
+            media = a2uiMedia,
+            listDirectory = { path -> container.hub.listWorkDirectoryEntries(workDirId, path) },
+            pipelineCard = { componentId -> vm.pipelineCard(turn.id, componentId) },
+            agents = agentTree,
+            onOpenAgent = { id -> findAgent(agentTree, id)?.let { backStack.add(Route.AgentLog(hostId, workDirId, it.id, agentLogTitle(it))) } },
+            workDirectoryId = workDirId,
+        )
+    }
     val screen: @Composable () -> Unit = {
         ConversationScreen(
             title = title,
@@ -382,6 +426,7 @@ private fun ConversationRoute(
             readOnly = readOnly,
             onAgentChip = if (isMeta) ({ id -> panelVm?.openAgent(id) }) else null,
             onAction = onAction,
+            a2uiContext = a2uiContext,
         )
         files?.let { f -> FilesHost(f, media = { file -> MediaPlayerView(file, f) }) }
     }
@@ -408,6 +453,10 @@ private fun ConversationRoute(
         content = screen,
     )
 }
+
+/** The agent with [id] anywhere in the C21 tree, or null. */
+private fun findAgent(nodes: List<AgentNodeDto>, id: String): AgentNodeDto? =
+    nodes.firstNotNullOfOrNull { n -> if (n.id == id) n else findAgent(n.children, id) }
 
 /** S1 with the S2 Manual entry and S9 About sheets. No host is active on S1: the hub is pointed at none. */
 @Composable
