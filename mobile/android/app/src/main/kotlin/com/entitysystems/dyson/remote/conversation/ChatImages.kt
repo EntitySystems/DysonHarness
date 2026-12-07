@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -71,13 +72,17 @@ internal val LocalChatImageLoader = staticCompositionLocalOf<suspend (String) ->
 /**
  * Minimal loader for the chat's presigned storage URLs (no image library is installed, so OkHttp + BitmapFactory + a small LRU).
  * https only; these URLs are public presigned links, so no auth header and no host pinning. ponytail: the blocking call is not
- * cancelled when the tile leaves composition (bounded by the timeouts), and nothing is cached on disk.
+ * cancelled when the tile leaves composition (bounded by the call timeout), concurrent loads of one URL are not merged, a failed tile is not
+ * retried, EXIF rotation is ignored, and nothing is cached on disk.
  */
 internal object ChatImageLoader {
     private const val MAX_BYTES = 25L * 1024 * 1024
-    private const val MAX_EDGE = 2048
-    private val client by lazy { OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build() }
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private const val MAX_EDGE = 1280
+    private val client by lazy {
+        OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
+            .followSslRedirects(false).build()
+    }
+    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
@@ -87,8 +92,10 @@ internal object ChatImageLoader {
         val bitmap = withContext(Dispatchers.IO) {
             runCatching {
                 client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    val body = r.body
-                    if (!r.isSuccessful || body.contentLength() > MAX_BYTES) null else decode(body.bytes())
+                    // contentLength() is -1 for chunked bodies, so the cap is enforced on the bytes actually read.
+                    val source = r.body.source()
+                    source.request(MAX_BYTES + 1)
+                    if (!r.isSuccessful || source.buffer.size > MAX_BYTES) null else decode(source.buffer.readByteArray())
                 }
             }.getOrNull()
         }
@@ -197,14 +204,19 @@ private fun ZoomableImage(image: TurnImageDto, onTap: () -> Unit) {
     val label = imageLabel(image)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     Box(
         Modifier
             .fillMaxSize()
+            .onSizeChanged { size = it }
             .pointerZoom(
                 zoomed = { scale > 1f },
                 onChange = { zoom, pan ->
                     scale = (scale * zoom).coerceIn(1f, 5f)
-                    offset = if (scale > 1f) offset + pan else Offset.Zero
+                    // Keep the picture on screen: at most half of the extra scaled size either way.
+                    val maxX = size.width * (scale - 1f) / 2f
+                    val maxY = size.height * (scale - 1f) / 2f
+                    offset = if (scale > 1f) Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY)) else Offset.Zero
                 },
             )
             .clickable(interactionSource = null, indication = null) { if (scale <= 1f) onTap() },
