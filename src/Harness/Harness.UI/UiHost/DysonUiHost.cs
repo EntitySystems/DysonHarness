@@ -5447,7 +5447,7 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         // pendingFiles are local non-images only (uploaded images are not path-queued).
         if (pendingFiles.Count > 0)
-            turn.HiddenInstruction = FormatLocalAttachedPaths(pendingFiles);
+            turn.HiddenInstruction = DysonComposerUploads.FormatAttachedPaths(pendingFiles);
 
         if (_session is { } activeSession)
             AppendAwaitingUserAnswerReminders(turn, activeSession);
@@ -8699,20 +8699,6 @@ public sealed class DysonUiHost : IAsyncDisposable
                 () => _sessions.AppendLogAsync(statusLog, cancellationToken),
                 cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Path block for <see cref="DysonAgentTurn.HiddenInstruction"/>.
-    /// Same lines as OpenAiCompatibleAgentSession.AppendPathsToLastUser.
-    /// Round 0 skips a second append when this block is already in the user text.
-    /// </summary>
-    private static string FormatLocalAttachedPaths(IReadOnlyList<string> paths)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("Attached paths:");
-        foreach (var path in paths)
-            sb.AppendLine($"- {path}");
-        return sb.ToString().TrimEnd();
     }
 
     private static bool TurnHasQueuedAttachments(DysonAgentTurn turn) =>

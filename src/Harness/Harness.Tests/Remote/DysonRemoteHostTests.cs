@@ -63,7 +63,8 @@ public class DysonRemoteHostTests
 
             var forwardServices = new ServiceCollection()
                 .AddSingleton(service.Service)
-                .AddSingleton(service.Bus);
+                .AddSingleton(service.Bus)
+                .AddSingleton(new DysonRemoteUploadStaging(Path.Combine(dir, "uploads"), null));
             DysonSessionRuntimeRegistry? registry = null;
             string? workDir = null;
             Guid workDirectoryId = default;
@@ -222,6 +223,117 @@ public class DysonRemoteHostTests
         delete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(delete)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Get(host.Client, "/api/remote/me", token)).StatusCode);
+    }
+
+    private static async Task<HttpResponseMessage> PostUpload(HttpClient http, string? token, HttpContent body, string query = "?fileName=report.pdf")
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/remote/uploads" + query) { Content = body };
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await http.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Upload_without_token_is_401()
+    {
+        await using var host = await HostFixture.StartAsync();
+
+        var response = await PostUpload(host.Client, null, new ByteArrayContent([1, 2, 3]));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Upload_streams_past_the_global_64KB_body_limit_and_returns_201()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+        var bytes = new byte[200 * 1024]; // > Kestrel's global 64 KB: [RequestSizeLimit] must override it
+
+        var response = await PostUpload(host.Client, token, new ByteArrayContent(bytes));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.NotEqual(Guid.Empty, body.GetProperty("uploadId").GetGuid());
+        Assert.Equal("report.pdf", body.GetProperty("fileName").GetString());
+        Assert.Equal(bytes.Length, body.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task Upload_over_max_raw_bytes_is_413()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+
+        // Non-seekable stream => chunked, no Content-Length: the limit is enforced while reading, not from the header.
+        var response = await PostUpload(
+            host.Client, token, new StreamContent(new ZeroStream(DysonComposerUploads.MaxRawBytes + 1L)));
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    /// <summary>Non-seekable read-only stream of <c>length</c> zero bytes (a counted generator, no big allocation).</summary>
+    private sealed class ZeroStream(long length) : Stream
+    {
+        private long _left = length;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = (int)Math.Min(count, _left);
+            Array.Clear(buffer, offset, n);
+            _left -= n;
+            return n;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Upload_without_file_name_or_empty_body_is_400()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await PostUpload(host.Client, token, new ByteArrayContent([1]), query: "")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await PostUpload(host.Client, token, new ByteArrayContent([]))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Ninth_staged_upload_for_a_device_is_429()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+
+        for (var i = 0; i < DysonRemoteUploadStaging.MaxPerDevice; i++)
+            Assert.Equal(HttpStatusCode.Created, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Hub_max_receive_message_size_is_50_MB()
+    {
+        await using var host = await HostFixture.StartAsync();
+
+        var options = host.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.SignalR.HubOptions>>().Value;
+
+        Assert.Equal(50 * 1024 * 1024, DysonRemoteAccessHost.HubMaxReceiveMessageBytes);
+        Assert.Equal(50 * 1024 * 1024, options.MaximumReceiveMessageSize);
     }
 
     [Fact]

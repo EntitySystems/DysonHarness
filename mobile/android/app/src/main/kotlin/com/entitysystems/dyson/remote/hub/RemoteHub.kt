@@ -77,6 +77,10 @@ class RemoteHub(private val manager: HubConnectionManager) {
             ArrayList(images.map { linkedMapOf("fileName" to it.fileName, "dataBase64" to it.dataBase64) }),
         )
 
+    /** C-SHARE: sends staged uploads (POST /api/remote/uploads ids, 1 to 8). An old desktop answers with a "method does not exist" [HubResult.Failed]. */
+    suspend fun sendPromptWithUploads(sessionId: String, text: String?, clientMessageId: String?, uploadIds: List<String>) =
+        call(SendPromptResult.serializer(), "SendPromptWithUploads", sessionId, text, clientMessageId, ArrayList(uploadIds))
+
     /** C24. A HubException `model_switch_unsupported` arrives as [HubResult.Failed]. */
     suspend fun getSessionModel(sessionId: String) = call(SessionModelDto.serializer(), "GetSessionModel", sessionId)
 

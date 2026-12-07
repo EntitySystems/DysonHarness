@@ -96,6 +96,19 @@ public sealed class DysonRemoteHub(
     public async Task AnswerQuestion(Guid sessionId, Guid questionId, string[] selected, string? customText) =>
         Unwrap(await facade.AnswerQuestionAsync(sessionId, questionId, selected, customText, Context.ConnectionAborted));
 
+    /// <summary>Share to Dyson: prompt carrying files staged through <c>POST /api/remote/uploads</c> (1 to 8 ids, or text alone).</summary>
+    public async Task<SendPromptResultDto> SendPromptWithUploads(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        Guid[] uploadIds)
+    {
+        if (!Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var deviceId))
+            throw new HubException("A valid device token is required.");
+        return Unwrap(await facade.SendPromptWithUploadsAsync(
+            deviceId, sessionId, text, clientMessageId, uploadIds, Context.ConnectionAborted));
+    }
+
     // The hub is the transport boundary: this is where Result errors turn into the exception SignalR reports.
     private static T Unwrap<T>(Result<T, string> result) =>
         result.IsError ? throw new HubException(result.Error) : result.Value;

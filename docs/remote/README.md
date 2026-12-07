@@ -52,6 +52,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 | `DELETE /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `204`. The phone cancels its own request while it is `pending`; the desktop modal closes via the bus event. Later polls return `404`. Returns `404` if the ticket is unknown or already terminal. |
 | `GET /api/remote/me` | bearer | | `200 { deviceId, name, platform, createdUtc }`. `401` if revoked or invalid. |
 | `DELETE /api/remote/me` | bearer | | `204`. The device unpairs itself (revokes its token). |
+| `POST /api/remote/uploads?fileName=` | bearer | Raw file bytes (`application/octet-stream`), streamed, at most 25 MB. `fileName` is the leaf name (the server keeps only the sanitized leaf). | `201 { uploadId, fileName, size }`. `400` `bad_name` / `empty_file`, `413` `too_large`, `429` `too_many` (8 staged uploads per device) or rate-limited, `401` without bearer. An old desktop answers `404`. See [C28](#c28-share-to-dyson-uploads). |
 
 Poll `status` values:
 - `pending` (with `retryAfterMs: 2000`): poll again after that delay.
@@ -73,6 +74,7 @@ Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
 - Failed bearer auth: 10 per minute.
 - At most 3 pending requests overall.
 - At most 3 hub connections per device.
+- `POST /api/remote/uploads` (C28): 30 per minute per device (partitioned by the `deviceId` claim; authentication runs before the rate limiter).
 
 ### SignalR hub `/hubs/remote` (v1)
 
@@ -99,6 +101,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - `Subscribe(sessionId)` / `Unsubscribe(sessionId)`: joins or leaves the push group for that session. Any number of subscriptions, capped at 10.
 - New in plan 446 (additive, see [Mobile improvements](#mobile-improvements-additive-plan-446)): `SendPromptWithImages(sessionId, text?, clientMessageId?, images)` (C23), `GetSessionModel(sessionId)` and `SetSessionModel(sessionId, slug, effort?)` (C24), `OpenMetaSession(workDirectoryId)` (C25).
 - New in plan 463 (additive): `GetToolCall(sessionId, turnId, callId)` (C27) returns one tool call's full arguments and result. See [C27](#c27-tool-call-log-classic-sessions).
+- New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C28) sends a prompt with files staged through `POST /api/remote/uploads`. See [C28](#c28-share-to-dyson-uploads).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -200,7 +203,8 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - `images` is `[{ fileName?, dataBase64 }]`, 1 to 4 entries. `dataBase64` is the raw image bytes in base64 (no `data:` prefix), at most 5 MB decoded. The server re-encodes each image to JPEG (`DysonUserImageFactory.CreateFromBytes`) and attaches it to the turn like a desktop composer image.
 - `text` may be blank or null when at least one image is sent (the turn's `instruction` is then `""`). Otherwise the `SendPrompt` limits apply (20,000 chars, `clientMessageId` at most 64 chars).
 - Errors are `HubException` messages: `At least one image is required.`, `At most 4 images per prompt.`, `Image N is empty.`, `Image N is not valid base64.`, `Image N is too large (max 5 MB).`, `Image N: Could not decode image: ...`.
-- The hub's maximum receive message size rises from 256 KB to 8 MB (paired, authenticated devices only). Clients downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, because SignalR closes the connection on an oversized message instead of returning an error. So the real per-prompt total is that message cap, not 4 × 5 MB.
+- The hub's maximum receive message size is 50 MB (raised from 256 KB to 8 MB in plan 446, then to 50 MB in plan 465; paired, authenticated devices only). SignalR closes the connection on an oversized message instead of returning an error. Clients still downscale first (max edge 1600, JPEG) and keep the base64 of one prompt's images under 7 MB, so an old desktop (8 MB cap) keeps working. Files go through C28, not the hub.
+- When file storage (S3) is configured on the desktop, the server also uploads each image like a desktop composer image (plan 465), so `TurnDto.images[].url` is set for phone-sent images too. Without storage the images stay inline and only `imageCount` shows.
 - `TurnDto.imageCount?` is the number of attached images, in every `TurnUpserted` and `GetConversation` result. Image bytes are never sent back; clients show the images from `TurnDto.images[].url` when present, else an attachment chip.
 
 **C24: model and effort**
@@ -247,6 +251,18 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - **Live and reconnect: no new event.** Every tool status change (Queued, Working, terminal) already pushes `TurnUpserted` (250 ms throttle, leading and trailing), so a call's start and result arrive within 250 ms. Catch-up is unchanged: `toolCalls` and `interimTexts` are on every `TurnDto`, so `GetConversation` pages carry the log. Clients refetch an expanded call's detail when its `status` changes.
 - Fixtures: `hub-conversation-tool-calls.json`, `hub-tool-call.json`, `hub-event-turn-upserted-tool-calls.json`.
 
+<a id="c28-share-to-dyson-uploads"></a>
+**C28: Share to Dyson (uploads)**
+- Two steps. First, one `POST /api/remote/uploads?fileName=<leaf>` per file (HTTP table above): the body is streamed into a device-bound staging area in the desktop's OS temp folder (never a work directory) and the response is `201 { uploadId, fileName, size }`. Then one hub call `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` builds and queues the turn and returns the same `{ turnId, queued, clientMessageId? }` as `SendPrompt`.
+- Limits: 1 to 8 `uploadIds`, each file at most 25 MB (the desktop composer limits). `text` may be blank or null when at least one upload is sent; otherwise the `SendPrompt` limits apply. A text-only share uses plain `SendPrompt`.
+- Upload ids are random GUIDs, bound to the calling device, single-use, and expire 15 minutes after staging. At most 8 staged uploads per device. The ids are validated all-or-nothing before anything is written: an unknown, foreign or expired id fails the call with `upload_not_found` and queues nothing. Staged files are deleted after every call, success or failure.
+- Server effect, exactly as the desktop composer:
+  - an image (by file extension, `DysonComposerUploads.LooksLikeImage`) is re-encoded to JPEG and attached as a user image (with an S3 URL when storage is configured), so it counts in `imageCount` / `images`;
+  - any other file is written to `<work root>/.dyson/composer-uploads/` (name sanitized and de-duplicated; the work root is the session worktree, else its work directory), and the turn's hidden instruction lists it as `Attached paths:` lines.
+- Other errors are `HubException` messages: `At most 8 uploads per prompt.`, `Prompt text or at least one upload is required.`, `Open this session on the desktop first.` (root Work session without its worktree yet), `Session has no work directory.`, or an image decode message prefixed with the file name.
+- Old desktops: the upload `POST` returns `404` and the hub method is unknown. Clients show "Update Dyson on your PC to share files".
+- Rate limit: 30 upload requests per minute per device.
+
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
 
@@ -265,7 +281,7 @@ All additive: `api` stays 1, nulls are omitted, old clients ignore the new field
 - Blocking `AskQuestion` / `PromptUserDialog` answers.
 - `RequestSecureData`.
 - Todo lists and scratch.
-- File attachments (images shipped in C23).
+- File attachments in the conversation composer (images shipped in C23; files from the system share sheet shipped in C28, which the composer can reuse).
 - Mode switching (model and effort switching shipped in C24).
 - Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
 - Push notifications. Server-side push (FCM or similar) is not planned; the Android app posts attention notifications itself, only while its process holds a connection and only for sessions it subscribed to (docs/mobile/README.md, "Background connection and notifications"). A host-wide "session needs attention" hub event would need a contract change first.
@@ -319,7 +335,7 @@ App settings (`DysonAppSettingKeys`): `remote_access_enabled` (missing = off), `
 - **TLS + pinning** (the contract above). `DysonRemoteCertificate.LoadOrCreate` makes an ECDSA P-256 self-signed cert (CN `Dyson {installId}`, 10-year validity) stored as PKCS#12 at `{app-data}/remote/remote-cert.pfx`. The PFX password is random and protected with the existing `DysonPluginVariableProtector` key pattern. It is loaded with `X509CertificateLoader.LoadPkcs12FromFile`. Plain HTTP was rejected: the bearer would be sniffable on shared Wi-Fi and it grants prompt execution.
 - **Token storage.** Only the hex SHA-256 of the 32-byte random secret is stored. Validation looks up by `TokenId`, hashes the presented secret, compares with `CryptographicOperations.FixedTimeEquals`, and rejects when `RevokedUtc != null`. SHA-256 rather than a slow KDF because the secret has 256 bits of entropy. Tickets are handled the same way.
 - **Pairing abuse.** Rate limits and pending caps are in the contract. The pairing code is compared by a human. A `deviceName` with control chars or bidi overrides (U+202A–U+202E, U+2066–U+2069) is rejected. Tickets expire in 5 minutes; an accepted token is delivered once, then the row becomes `Collected`.
-- **Surface.** The remote app maps only remote controllers and the hub. No static files, so even with a bug it cannot serve Razor pages, previews or the CLIProxy keys. Request body limit is 64 KB.
+- **Surface.** The remote app maps only remote controllers and the hub. No static files, so even with a bug it cannot serve Razor pages, previews or the CLIProxy keys. Request body limit is 64 KB, except `POST /api/remote/uploads` (25 MB, enforced again while streaming; staging lives in the OS temp folder, and a file reaches a work directory only through C28 into `.dyson/composer-uploads/`).
 - **Privilege.** A paired device can run prompts, which can run tools, which can run shells. The pairing gate is the security boundary.
 - **Logging.** Never log tickets, tokens or secrets. Log `deviceId` and name only.
 - **Bind scope.** `ListenAnyIP` exposes the port on every interface, including public Wi-Fi. Pairing still needs desktop approval and TLS. A follow-up may restrict to private-network addresses.

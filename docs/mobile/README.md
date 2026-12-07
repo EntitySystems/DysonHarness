@@ -76,7 +76,7 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 | `connection` (`Topics.Connection`) | `ConnectionEvent`: `HubConnection(hostId, state, epoch)` (only on change; backoff countdowns change every second), `SourceChanged(sourceId, SourceState)` (coarse, only on change), `UserDisconnect(hostId, reason)` (S1 = `Hosts`, notification Disconnect = `Notification`) | 64 | `HubConnectionManager.setState`; `DesktopConnectionSource` (`SourceChanged`); `AppNav` `HostsRoute`, `ConnectionService` `ACTION_DISCONNECT` (`UserDisconnect`) | `DesktopConnectionSource` (`HubConnection`, `UserDisconnect`); `ConnectionKeeper` (`SourceChanged`, `UserDisconnect`); `AttentionNotifier` (`HubConnection`: host id, and `Connected` as the baseline reset) |
 | `app` (`Topics.App`) | `AppVisibility(visible)` | 8 | `HubLifecycle` ON_START / ON_STOP | `ConnectionKeeper`, `AttentionNotifier` |
 | `keeper` (`Topics.Keeper`) | `KeeperChanged(state, hostName)` (Off, Held, Waiting, Probing) | 8 | `ConnectionKeeper` | none yet (the service reads `keeper.model`) |
-| `notifications` (`Topics.Notifications`) | `NotificationEvent.Opened(hostId, workDirId?, sessionId?)` (an attention notification was tapped) | 8 | `MainActivity` (`onCreate` / `onNewIntent` with the notification extras) | `AppNav` (resets the stack to that conversation) |
+| `notifications` (`Topics.Notifications`) | `NotificationEvent.Opened(hostId, workDirId?, sessionId?)` (an attention notification was tapped) | 8 | `MainActivity` (`onCreate` / `onNewIntent` with the notification extras; also used by Share to Dyson, F44, which starts `MainActivity` with the same extras after a send) | `AppNav` (resets the stack to that conversation) |
 
 Every new topic updates this table.
 
@@ -89,6 +89,16 @@ Classic sessions (not the Meta root; S10 agent logs included) show the live tool
 - Rows live in `conversation/ToolLog.kt`. Expansion state (`expandedCalls`, `expandedTurnLogs`) and the loaded details (`toolDetails`) are UI state in the `ConversationViewModel` `StateFlow`; `GetToolCall` is an invocation fetched on first expand and again when the call's status changes.
 - No new bus topic: `TurnUpserted` already reaches the ViewModel through `Topics.session(id)`. The topic table above is unchanged.
 - Copy uses the platform clipboard (`LocalClipboard` + `ClipData`), the app's first clipboard use, with `ClipDescription.EXTRA_IS_SENSITIVE` set so Android 13+ hides the preview.
+
+## Share to Dyson (F44, Android)
+
+Plan 465, LAYOUT S13, contract C28. Classes live in `share/`.
+- `ShareActivity` is exported with `SEND` / `SEND_MULTIPLE` filters for `*/*` (text included), `excludeFromRecents`. No new permission: shared content URIs carry a temporary read grant.
+- `ShareIntentReader` (pure) reads `EXTRA_TEXT` (with `EXTRA_SUBJECT` on its own line first), `EXTRA_STREAM` and `clipData` URIs (de-duplicated). Each file is copied right away into `cacheDir/share/` because the grant can end; only `content://` URIs are accepted; the copies are deleted when the share screen's ViewModel is cleared, and on app start (`DysonApp`).
+- `ShareViewModel` holds the state (not paired, picking, uploading, error, done) behind small `ShareHub` / `ShareUpload` seams for tests. Picking a host reuses `HubConnectionManager.setEndpoint`, like the app's host switch (foreground is already handled process-wide by `HubLifecycle`). `ShareUploader` posts each file to `/api/remote/uploads` through the pinned `HttpClients.forHost` client with the bearer token, then `RemoteHub.sendPromptWithUploads` sends the prompt to the work directory's Meta root (`openMetaSession`).
+- After a send it starts `MainActivity` with the notification extras (`hostId`, `workDirId`, `sessionId`), so the existing `NotificationEvent.Opened` path opens the conversation. No new bus topic.
+- Limits are checked on the phone before Send (8 files, 25 MB each); the PC compresses images, the phone does not.
+- Device checks (after install, keep data): share 1 photo from Gallery (the Meta chat opens and shows the image, a thumbnail with desktop storage, else the count chip); share 3 PDFs from Files (the turn lists `.dyson/composer-uploads/…` and the files exist on the PC); share a URL from Chrome (text prefilled, edited send arrives); a file over 25 MB (marked, Send disabled); desktop offline (error with Retry, text kept); 2 paired hosts (picker switches host).
 
 ## Background connection and notifications (Android)
 

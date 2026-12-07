@@ -11,6 +11,8 @@ class DysonApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // Copies of shared files from a share that died with the process (plan 465).
+        java.io.File(cacheDir, "share").deleteRecursively()
         Notifications.createChannels(this)
         container.keeper.start() // subscribes before any connection or visibility event
         container.attentionNotifier.start()

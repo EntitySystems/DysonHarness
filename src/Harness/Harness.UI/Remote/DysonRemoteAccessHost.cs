@@ -32,6 +32,10 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
     public const int DefaultPort = 47100;
     internal const string CreatePolicy = "dyson-remote-create";
     internal const string PollPolicy = "dyson-remote-poll";
+    internal const string UploadPolicy = "dyson-remote-upload";
+
+    /// <summary>SignalR <c>MaximumReceiveMessageSize</c>; over it the connection drops instead of returning an error.</summary>
+    public const int HubMaxReceiveMessageBytes = 50 * 1024 * 1024;
 
     private readonly IServiceProvider _main;
     private readonly DysonRemoteAccessService _access;
@@ -63,6 +67,7 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         services.AddSingleton(sp => new DysonRemoteAccessService(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetService<DysonMessageBus>()));
+        services.AddSingleton<DysonRemoteUploadStaging>();
         services.AddSingleton<DysonRemoteSessionFacade>();
         services.AddSingleton<DysonRemoteAccessHost>();
         services.AddHostedService(sp => sp.GetRequiredService<DysonRemoteAccessHost>());
@@ -330,11 +335,15 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             // Optional so host tests without a session facade still start; the hub needs it on first use.
             if (forwardFrom.GetService<DysonRemoteSessionFacade>() is { } facade)
                 services.AddSingleton(facade);
+            // The upload controller and the facade must share one staging instance (ids staged by HTTP are claimed by the hub).
+            if (forwardFrom.GetService<DysonRemoteUploadStaging>() is { } uploads)
+                services.AddSingleton(uploads);
             // JSON hub protocol, default keep-alive (15 s) and client timeout (30 s); nulls omitted like the HTTP API.
             // 20,000-char prompts can exceed the 32 KB default as JSON (non-ASCII/escapes), and SendPromptWithImages
             // carries up to 4 base64 images; over the limit SignalR drops the whole connection instead of returning
             // an error. Only paired, authenticated devices reach the hub. Clients downscale images first (C23).
-            services.AddSignalR(o => o.MaximumReceiveMessageSize = 8 * 1024 * 1024)
+            // 50 MB leaves headroom for image batches; files go through POST /api/remote/uploads instead.
+            services.AddSignalR(o => o.MaximumReceiveMessageSize = HubMaxReceiveMessageBytes)
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
             services.AddSingleton<DysonRemoteHubConnections>();
             services.AddSingleton(new DysonRemoteServerInfo(
@@ -354,8 +363,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             services.AddRateLimiter(ConfigureRateLimiter);
 
             app = builder.Build();
-            app.UseRateLimiter();
+            // Authentication first: the upload policy partitions by the authenticated deviceId claim.
             app.UseAuthentication();
+            app.UseRateLimiter();
             app.UseAuthorization();
             app.MapControllers();
             // [Authorize] on the hub => negotiate and the upgrade both get the DysonDeviceAuthHandler 401 challenge.
@@ -397,6 +407,10 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
         o.AddPolicy(PollPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
             RemoteIp(ctx) + "|" + ctx.Request.RouteValues["ticketId"],
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 1, Window = TimeSpan.FromSeconds(1), QueueLimit = 0 }));
+        // ponytail: simple fixed window, 30 uploads/min per device (remote IP when unauthenticated); upgrade to a token bucket if bursts of shares matter.
+        o.AddPolicy(UploadPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
+            ctx.User.FindFirst("deviceId")?.Value ?? RemoteIp(ctx),
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         // Failed bearer auth (10/min per IP) lives in DysonFailedBearerLimiter, because it counts auth outcomes.
     }
 
