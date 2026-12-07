@@ -9,6 +9,7 @@ public sealed record StagedUpload(Guid Id, Guid DeviceId, string FileName, strin
 /// Device-bound staging area for phone shares: <c>POST /api/remote/uploads</c> streams here (OS temp dir, never a
 /// work directory), the next hub call claims the files and moves them into the composer uploads store.
 /// Upload ids are random Guids, single-use, bound to the uploading device and expire after <see cref="Lifetime"/>.
+/// A claim whose send failed is <see cref="Release"/>d so the phone can retry with the same ids.
 /// </summary>
 public sealed class DysonRemoteUploadStaging
 {
@@ -31,12 +32,21 @@ public sealed class DysonRemoteUploadStaging
     private readonly Dictionary<Guid, StagedUpload> _live = [];
     private readonly Dictionary<Guid, int> _pending = [];
 
+    /// <summary>
+    /// Stages under <c>%TEMP%/DysonHarness/remote-uploads/&lt;pid&gt;</c>: every Dyson process of the user (installed exe,
+    /// debug UI) owns its own subdirectory, so one never wipes another's files. Sibling directories of dead processes
+    /// (or older than a day) are removed.
+    /// </summary>
     public DysonRemoteUploadStaging()
-        : this(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DysonHarness", "remote-uploads"), null)
+        : this(System.IO.Path.Combine(DefaultBase(), Environment.ProcessId.ToString()), null)
     {
+        DeleteStaleSiblings(DefaultBase(), Environment.ProcessId);
     }
 
-    /// <param name="root">Staging directory; wiped now (files from a previous run are orphans).</param>
+    private static string DefaultBase() =>
+        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DysonHarness", "remote-uploads");
+
+    /// <param name="root">Staging directory used as is; wiped now (files from a previous run are orphans).</param>
     /// <param name="utcNow">Clock for expiry; defaults to <see cref="DateTime.UtcNow"/>.</param>
     public DysonRemoteUploadStaging(string root, Func<DateTime>? utcNow)
     {
@@ -57,10 +67,61 @@ public sealed class DysonRemoteUploadStaging
         }
     }
 
+    private static void DeleteStaleSiblings(string baseDir, int ownPid)
+    {
+        try
+        {
+            if (!Directory.Exists(baseDir))
+                return;
+            foreach (var dir in Directory.GetDirectories(baseDir))
+            {
+                try
+                {
+                    var name = System.IO.Path.GetFileName(dir);
+                    if (int.TryParse(name, out var pid) && pid == ownPid)
+                        continue;
+                    var stale = Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow - TimeSpan.FromDays(1)
+                        || (int.TryParse(name, out pid) && !IsRunning(pid));
+                    if (stale)
+                        Directory.Delete(dir, recursive: true);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Streams <paramref name="body"/> to disk. The size limit is enforced while copying (a declared length is only
-    /// an early reject, never trusted). Errors: <see cref="BadName"/>, <see cref="TooLarge"/>, <see cref="TooMany"/>,
-    /// <see cref="Empty"/>, <see cref="Failed"/>.
+    /// an early reject, never trusted). At <see cref="MaxPerDevice"/> live uploads the device's oldest one is evicted
+    /// to make room. Errors: <see cref="BadName"/>, <see cref="TooLarge"/>, <see cref="Empty"/>, <see cref="Failed"/>.
     /// </summary>
     public async Task<Result<StagedUpload, string>> StageAsync(
         Guid deviceId,
@@ -78,9 +139,17 @@ public sealed class DysonRemoteUploadStaging
         lock (_gate)
         {
             SweepLocked();
-            var count = _pending.GetValueOrDefault(deviceId) + _live.Values.Count(u => u.DeviceId == deviceId);
-            if (count >= MaxPerDevice)
-                return Result<StagedUpload, string>.AsError(TooMany);
+            // ponytail: evict the oldest instead of refusing: an abandoned share (cancel) otherwise blocks the next share
+            // for 15 min. Claimed (in-flight) uploads are not in _live, so a running send is never evicted.
+            while (_pending.GetValueOrDefault(deviceId) + _live.Values.Count(u => u.DeviceId == deviceId) >= MaxPerDevice)
+            {
+                var oldest = _live.Values.Where(u => u.DeviceId == deviceId).OrderBy(u => u.StagedUtc).FirstOrDefault();
+                if (oldest is null)
+                    break; // only in-flight stagings remain; bounded by the upload rate limiter
+                _live.Remove(oldest.Id);
+                TryDelete(oldest.Path);
+            }
+
             _pending[deviceId] = _pending.GetValueOrDefault(deviceId) + 1;
         }
 
@@ -146,7 +215,7 @@ public sealed class DysonRemoteUploadStaging
     /// <summary>
     /// All-or-nothing: every id must be live (unexpired), unique and owned by <paramref name="deviceId"/>, else
     /// <see cref="NotFound"/> and nothing is claimed. Claimed entries leave the map; the caller owns their files
-    /// and must <see cref="Delete"/> them.
+    /// and must <see cref="Delete"/> them after a successful send or <see cref="Release"/> them after a failed one.
     /// </summary>
     public Result<IReadOnlyList<StagedUpload>, string> Claim(Guid deviceId, IReadOnlyList<Guid> ids)
     {
@@ -166,6 +235,20 @@ public sealed class DysonRemoteUploadStaging
             foreach (var upload in claimed)
                 _live.Remove(upload.Id);
             return Result<IReadOnlyList<StagedUpload>, string>.AsValue(claimed);
+        }
+    }
+
+    /// <summary>
+    /// Puts claimed uploads back (a failed send, so the phone can retry with the same ids). They keep their original
+    /// <see cref="StagedUpload.StagedUtc"/>, so expiry still applies.
+    /// </summary>
+    public void Release(IReadOnlyList<StagedUpload> uploads)
+    {
+        ArgumentNullException.ThrowIfNull(uploads);
+        lock (_gate)
+        {
+            foreach (var upload in uploads)
+                _live[upload.Id] = upload;
         }
     }
 

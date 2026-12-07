@@ -47,7 +47,7 @@ fun RemoteHub.asShareHub(): ShareHub {
     }
 }
 
-enum class ShareErrorKind { Offline, Unpaired, Identity, UpdateDesktop, UpdateApp, TooLarge, TooMany, Server, Desktop }
+enum class ShareErrorKind { Offline, Unpaired, Identity, UpdateDesktop, UpdateApp, TooLarge, TooMany, BadFile, Server, Desktop }
 
 /** [message] is the desktop's own text for [ShareErrorKind.Desktop] (e.g. the open-on-desktop hint). */
 data class ShareError(val kind: ShareErrorKind, val message: String? = null)
@@ -121,7 +121,7 @@ internal fun hubError(r: HubResult<*>): ShareError = when (r) {
 
 internal fun apiError(r: ApiResult<*>): ShareError = when (r) {
     is ApiResult.Ok -> ShareError(ShareErrorKind.Server)
-    is ApiResult.HttpError -> ShareError(if (r.code == 413) ShareErrorKind.TooLarge else ShareErrorKind.Server)
+    is ApiResult.HttpError -> ShareError(if (r.code == 413) ShareErrorKind.TooLarge else if (r.code == 400) ShareErrorKind.BadFile else ShareErrorKind.Server)
     is ApiResult.RateLimited -> ShareError(ShareErrorKind.TooMany)
     ApiResult.NotFound -> ShareError(ShareErrorKind.UpdateDesktop) // an old desktop has no uploads route
     ApiResult.ServerError -> ShareError(ShareErrorKind.Server)
@@ -204,7 +204,13 @@ class ShareViewModel(
         val s = _state.value
         if (s.uploading || id == s.hostId) return
         val host = s.hosts.firstOrNull { it.id == id } ?: return
-        _state.update { it.copy(hostId = id, dirs = emptyList(), dirId = null, dirsLoading = true, dirsError = false, error = null) }
+        // Upload ids are bound to the host that staged them: after a switch every file goes up again.
+        _state.update {
+            it.copy(
+                hostId = id, dirs = emptyList(), dirId = null, dirsLoading = true, dirsError = false, error = null,
+                items = it.items.map { item -> item.copy(uploadId = null) },
+            )
+        }
         selectHost(host)
     }
 

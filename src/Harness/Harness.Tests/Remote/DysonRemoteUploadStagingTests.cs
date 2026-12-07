@@ -110,18 +110,75 @@ public class DysonRemoteUploadStagingTests : IDisposable
     }
 
     [Fact]
-    public async Task Ninth_upload_of_a_device_is_refused_and_other_devices_are_unaffected()
+    public async Task Ninth_upload_of_a_device_evicts_its_oldest_and_other_devices_are_unaffected()
     {
         var staging = NewStaging();
         var device = Guid.NewGuid();
+        var staged = new List<StagedUpload>();
         for (var i = 0; i < DysonRemoteUploadStaging.MaxPerDevice; i++)
-            Assert.True((await staging.StageAsync(device, $"f{i}.txt", Bytes(), null)).IsSuccess);
+        {
+            _now += TimeSpan.FromSeconds(1);
+            staged.Add((await staging.StageAsync(device, $"f{i}.txt", Bytes(), null)).Value);
+        }
 
+        var other = (await staging.StageAsync(Guid.NewGuid(), "other.txt", Bytes(), null)).Value;
+        _now += TimeSpan.FromSeconds(1);
         var ninth = await staging.StageAsync(device, "f9.txt", Bytes(), null);
-        Assert.Equal(DysonRemoteUploadStaging.TooMany, ninth.Error);
-        Assert.Equal(DysonRemoteUploadStaging.MaxPerDevice, StagedFileCount());
 
-        Assert.True((await staging.StageAsync(Guid.NewGuid(), "other.txt", Bytes(), null)).IsSuccess);
+        Assert.True(ninth.IsSuccess, ninth.IsError ? ninth.Error : null);
+        Assert.False(File.Exists(staged[0].Path));
+        Assert.Equal(DysonRemoteUploadStaging.NotFound, staging.Claim(device, [staged[0].Id]).Error);
+        Assert.True(staging.Claim(device, [staged[1].Id, ninth.Value.Id]).IsSuccess);
+        Assert.True(staging.Claim(other.DeviceId, [other.Id]).IsSuccess);
+    }
+
+    [Fact]
+    public async Task Eviction_never_touches_claimed_uploads_and_release_makes_them_claimable_again()
+    {
+        var staging = NewStaging();
+        var device = Guid.NewGuid();
+        var first = (await staging.StageAsync(device, "first.txt", Bytes(), null)).Value;
+        var claimed = staging.Claim(device, [first.Id]).Value;
+
+        // A second claim of the same id while the send is in flight fails.
+        Assert.Equal(DysonRemoteUploadStaging.NotFound, staging.Claim(device, [first.Id]).Error);
+
+        for (var i = 0; i < DysonRemoteUploadStaging.MaxPerDevice + 1; i++)
+            Assert.True((await staging.StageAsync(device, $"f{i}.txt", Bytes(), null)).IsSuccess);
+        Assert.True(File.Exists(first.Path)); // in-flight, not in the live map: never evicted
+
+        staging.Release(claimed);
+        var again = staging.Claim(device, [first.Id]);
+        Assert.True(again.IsSuccess, again.IsError ? again.Error : null);
+        Assert.Equal(first.StagedUtc, Assert.Single(again.Value).StagedUtc);
+    }
+
+    [Fact]
+    public async Task Default_root_is_a_per_process_directory_and_stale_sibling_dirs_are_removed()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "DysonHarness", "remote-uploads");
+        var dead = Path.Combine(baseDir, "2147483646"); // no such pid
+        var other = Path.Combine(baseDir, "not-a-pid");
+        Directory.CreateDirectory(dead);
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(dead, "x.bin"), "x");
+        try
+        {
+            var staging = new DysonRemoteUploadStaging();
+            var staged = (await staging.StageAsync(Guid.NewGuid(), "a.txt", Bytes(), null)).Value;
+
+            Assert.Equal(
+                Path.Combine(baseDir, Environment.ProcessId.ToString()),
+                Path.GetDirectoryName(staged.Path));
+            Assert.False(Directory.Exists(dead));
+            Assert.True(Directory.Exists(other)); // not a pid and fresh: left alone
+            staging.Delete(staged);
+        }
+        finally
+        {
+            if (Directory.Exists(other))
+                Directory.Delete(other, recursive: true);
+        }
     }
 
     [Fact]

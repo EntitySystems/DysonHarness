@@ -192,7 +192,40 @@ class ShareViewModelTest {
     }
 
     @Test
+    fun switchingHostForgetsUploadIdsSoFilesGoUpAgain() = runTest {
+        val hub = FakeHub().apply { send = HubResult.NotConnected }
+        val up = FakeUpload()
+        val v = vm(hosts = listOf(host("h1"), host("h2")), hub = hub, up = up, last = "h1", input = ShareInput("t", listOf(item("a"))))
+        runCurrent()
+        v.onSend()
+        runCurrent()
+        assertEquals(SharePhase.Error, v.state.value.phase)
+        assertEquals("up-1", v.state.value.items.single().uploadId)
+        v.onHost("h2")
+        assertNull(v.state.value.items.single().uploadId)
+        epoch.value += 1 // the new host connects: its directories load again
+        runCurrent()
+        hub.send = HubResult.Ok(SendPromptResult("t1"))
+        v.onSend()
+        runCurrent()
+        assertEquals(listOf("a.pdf", "a.pdf"), up.names)
+        assertEquals(SharePhase.Done, v.state.value.phase)
+    }
+
+    @Test
+    fun emptyFileKeepsSendDisabled() = runTest {
+        val v = vm(input = ShareInput("hi", listOf(ShareItem("e", null, "e.txt", "text/plain", 0, ShareIssue.Empty))))
+        runCurrent()
+        assertEquals(ShareIssue.Empty, v.state.value.issueOf(0))
+        assertFalse(v.state.value.canSend)
+        v.onRemove("e")
+        assertTrue(v.state.value.canSend)
+    }
+
+    @Test
     fun errorMappingCoversEveryOutcome() {
+        assertEquals(ShareErrorKind.BadFile, apiError(ApiResult.HttpError(400, null)).kind)
+        assertEquals(ShareErrorKind.Server, apiError(ApiResult.HttpError(500, null)).kind)
         assertEquals(ShareErrorKind.TooLarge, apiError(ApiResult.HttpError(413, null)).kind)
         assertEquals(ShareErrorKind.TooMany, apiError(ApiResult.RateLimited(5, false)).kind)
         assertEquals(ShareErrorKind.Unpaired, apiError(ApiResult.Unauthorized(false)).kind)

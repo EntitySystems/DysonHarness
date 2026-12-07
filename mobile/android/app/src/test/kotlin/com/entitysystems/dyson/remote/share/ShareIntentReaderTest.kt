@@ -105,6 +105,52 @@ class ShareIntentReaderTest {
         }
     }
 
+    @Test
+    fun emptyFileIsMarkedEmptyAndNotKept() {
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val empty = uri("empty.txt")
+        shadowOf(ctx.contentResolver).registerInputStream(empty, ByteArrayInputStream(ByteArray(0)))
+        val dir = File(ctx.cacheDir, "share-test-${System.nanoTime()}")
+        try {
+            val (a) = ShareIntentReader.load(ctx.contentResolver, SharedContent("", listOf(empty)), dir, newId = counter()).items
+            assertEquals(ShareIssue.Empty, a.issue)
+            assertNull(a.file)
+            assertEquals(0L, a.size)
+            assertTrue(dir.list()!!.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun onlyTheFirstEightAreCopiedTheRestAreOverCountUnopened() {
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val uris = (1..10).map { uri("f$it.bin") }
+        uris.forEach { shadowOf(ctx.contentResolver).registerInputStream(it, ByteArrayInputStream(ByteArray(3))) }
+        val dir = File(ctx.cacheDir, "share-test-${System.nanoTime()}")
+        try {
+            val items = ShareIntentReader.load(ctx.contentResolver, SharedContent("", uris), dir, newId = counter()).items
+            assertEquals(10, items.size)
+            assertTrue(items.take(MAX_SHARE_FILES).all { it.issue == null && it.file!!.isFile })
+            assertTrue(items.drop(MAX_SHARE_FILES).all { it.issue == ShareIssue.OverCount && it.file == null })
+            assertEquals(MAX_SHARE_FILES, dir.list()!!.size) // the extra two were never opened or copied
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun extensionlessNamesGetOneFromTheMimeType() {
+        val map = mapOf("image/jpeg" to "jpg", "application/pdf" to "pdf")
+        val ext = { m: String -> map[m] }
+        assertEquals("image:1234.jpg", ShareIntentReader.withExtension("image:1234", "image/jpeg", ext))
+        assertEquals("IMG_1.jpg", ShareIntentReader.withExtension("IMG_1", "image/jpeg; charset=x", ext))
+        assertEquals("a.pdf", ShareIntentReader.withExtension("a.pdf", "image/jpeg", ext)) // has one already
+        assertEquals("blob", ShareIntentReader.withExtension("blob", "application/x-unknown", ext))
+        assertEquals("blob", ShareIntentReader.withExtension("blob", null, ext))
+        assertEquals("x.png", ShareIntentReader.withExtension("x", "image/png")) // the real MimeTypeMap
+    }
+
     private fun counter(): () -> String {
         var n = 0
         return { (n++).toString() }

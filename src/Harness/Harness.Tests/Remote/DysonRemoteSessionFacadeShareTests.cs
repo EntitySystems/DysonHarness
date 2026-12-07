@@ -176,7 +176,7 @@ public class DysonRemoteSessionFacadeShareTests
     }
 
     [Fact]
-    public async Task Root_work_session_without_worktree_gives_open_on_desktop_error_and_still_deletes_staged_files()
+    public async Task Failed_send_keeps_the_uploads_claimable_and_the_files_on_disk()
     {
         await using var f = await Fixture.StartAsync(DysonAgentModes.Work, worktreePending: true);
         await f.StageAsync("report.pdf", "%PDF"u8.ToArray());
@@ -186,7 +186,8 @@ public class DysonRemoteSessionFacadeShareTests
 
         Assert.Equal(DysonRemoteSessionFacade.OpenOnDesktopError, sent.Error);
         Assert.Empty(f.Session.Prompted);
-        Assert.False(File.Exists(staged.Path)); // finally cleans up even on failure
+        Assert.True(File.Exists(staged.Path)); // released, not deleted: the phone's Retry can claim it again
+        Assert.True(f.Staging.Claim(f.DeviceId, [staged.Id]).IsSuccess);
     }
 
     [Fact]

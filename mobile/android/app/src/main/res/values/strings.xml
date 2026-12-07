@@ -209,6 +209,7 @@
     <string name="share_attachment_remove">Attachment %1$s, %2$s, remove</string>
     <string name="share_attachments">Attachments</string>
     <string name="share_desktop">Desktop</string>
+    <string name="share_error_bad_file">The PC rejected this file</string>
     <string name="share_error_identity">The desktop\'s certificate changed. Open Dyson to pair again.</string>
     <string name="share_error_offline">Can\'t reach the desktop. Check the connection and try again.</string>
     <string name="share_error_too_large">A file is too large for the desktop (25 MB at most).</string>
@@ -216,6 +217,7 @@
     <string name="share_error_unpaired">This phone was unpaired</string>
     <string name="share_error_update_app">Update the Dyson app to share files.</string>
     <string name="share_error_update_desktop">Update Dyson on your PC to share files</string>
+    <string name="share_issue_empty">Empty file</string>
     <string name="share_message">Message</string>
     <string name="share_not_paired_open">Open Dyson</string>
     <string name="share_not_paired_title">Pair Dyson with a PC first</string>

@@ -60,6 +60,7 @@ private fun errorText(e: ShareError): String = when (e.kind) {
     ShareErrorKind.UpdateApp -> stringResource(R.string.share_error_update_app)
     ShareErrorKind.TooLarge -> stringResource(R.string.share_error_too_large)
     ShareErrorKind.TooMany -> stringResource(R.string.share_error_too_many)
+    ShareErrorKind.BadFile -> stringResource(R.string.share_error_bad_file)
     ShareErrorKind.Server -> stringResource(R.string.common_server_error)
     ShareErrorKind.Desktop -> e.message?.takeIf { it.isNotBlank() } ?: stringResource(R.string.common_server_error)
 }
@@ -104,12 +105,12 @@ fun ShareScreen(
 ) {
     val context = LocalContext.current
     Scaffold(
-        modifier = modifier.testTag("S13"),
+        modifier = modifier.testTag("S14"),
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.share_to_dyson)) },
                 navigationIcon = {
-                    IconButton(onClick = onCancel, modifier = Modifier.testTag("S13.a")) {
+                    IconButton(onClick = onCancel, modifier = Modifier.testTag("S14.a")) {
                         Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_cancel))
                     }
                 },
@@ -118,7 +119,7 @@ fun ShareScreen(
     ) { padding ->
         when (state.phase) {
             SharePhase.Loading -> Box(Modifier.padding(padding)) { CenteredLoading() }
-            SharePhase.NotPaired -> Box(Modifier.padding(padding).testTag("S13.b")) {
+            SharePhase.NotPaired -> Box(Modifier.padding(padding).testTag("S14.b")) {
                 EmptyState(
                     title = stringResource(R.string.share_not_paired_title),
                     body = "",
@@ -136,7 +137,7 @@ fun ShareScreen(
                     if (state.hosts.size > 1) {
                         Picker(
                             stringResource(R.string.share_desktop), host?.name.orEmpty(),
-                            state.hosts.map { it.id to it.name }, !state.uploading, onHost, "S13.c",
+                            state.hosts.map { it.id to it.name }, !state.uploading, onHost, "S14.c",
                         )
                     }
                     when {
@@ -144,7 +145,7 @@ fun ShareScreen(
                         state.dirsLoading -> Text(stringResource(R.string.common_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else -> Picker(
                             stringResource(R.string.share_work_dir), state.dirs.firstOrNull { it.id == state.dirId }?.name.orEmpty(),
-                            state.dirs.map { it.id to it.name }, !state.uploading, onDir, "S13.d",
+                            state.dirs.map { it.id to it.name }, !state.uploading, onDir, "S14.d",
                         )
                     }
                     OutlinedTextField(
@@ -156,7 +157,7 @@ fun ShareScreen(
                         maxLines = 10,
                         isError = state.textTooLong,
                         supportingText = { Text(stringResource(R.string.conv_char_count, state.text.length, MAX_MESSAGE_CHARS)) },
-                        modifier = Modifier.fillMaxWidth().testTag("S13.e"),
+                        modifier = Modifier.fillMaxWidth().testTag("S14.e"),
                     )
                     if (state.items.isNotEmpty()) {
                         Text(stringResource(R.string.share_attachments), style = MaterialTheme.typography.titleSmall)
@@ -167,11 +168,12 @@ fun ShareScreen(
                                 ShareIssue.TooLarge -> stringResource(R.string.share_too_large)
                                 ShareIssue.OverCount -> stringResource(R.string.share_over_count)
                                 ShareIssue.Unreadable -> stringResource(R.string.share_unreadable)
+                                ShareIssue.Empty -> stringResource(R.string.share_issue_empty)
                                 null -> null
                             }
                             val remove = stringResource(R.string.share_attachment_remove, item.name, size)
                             ListItem(
-                                modifier = Modifier.testTag("S13.f"),
+                                modifier = Modifier.testTag("S14.f"),
                                 leadingContent = { Icon(Icons.Rounded.Share, contentDescription = null) },
                                 headlineContent = { Text(item.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
                                 supportingContent = {
@@ -181,7 +183,7 @@ fun ShareScreen(
                                     )
                                 },
                                 trailingContent = {
-                                    IconButton(onClick = { onRemove(item.id) }, enabled = !state.uploading, modifier = Modifier.testTag("S13.f.remove")) {
+                                    IconButton(onClick = { onRemove(item.id) }, enabled = !state.uploading, modifier = Modifier.testTag("S14.f.remove")) {
                                         Icon(Icons.Rounded.Close, contentDescription = remove)
                                     }
                                 },
@@ -194,10 +196,10 @@ fun ShareScreen(
                         val label = if (state.items.isEmpty()) stringResource(R.string.share_sending)
                         else stringResource(R.string.share_uploading, (state.uploadIndex + 1).coerceAtMost(state.items.size), state.items.size)
                         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.semantics { contentDescription = label })
-                        LinearProgressIndicator(progress = { state.overallProgress }, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}.testTag("S13.g.progress"))
+                        LinearProgressIndicator(progress = { state.overallProgress }, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}.testTag("S14.g.progress"))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = onSend, enabled = state.canSend, modifier = Modifier.testTag("S13.g")) { Text(stringResource(R.string.conv_send)) }
+                        Button(onClick = onSend, enabled = state.canSend, modifier = Modifier.testTag("S14.g")) { Text(stringResource(R.string.conv_send)) }
                     }
                 }
             }

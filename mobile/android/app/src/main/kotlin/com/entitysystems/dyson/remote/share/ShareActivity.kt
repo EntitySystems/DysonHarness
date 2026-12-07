@@ -56,7 +56,8 @@ class ShareActivity : ComponentActivity() {
         )
         val shared = ShareIntentReader.read(intent)
         // Copies the files before anything else: the read grant can end with this activity.
-        vm.read { dir -> ShareIntentReader.load(contentResolver, shared, dir) }
+        val resolver = applicationContext.contentResolver // not the Activity's: the lambda outlives it in viewModelScope
+        vm.read { dir -> ShareIntentReader.load(resolver, shared, dir) }
         val container = (application as DysonApp).container
         setContent {
             DysonTheme {

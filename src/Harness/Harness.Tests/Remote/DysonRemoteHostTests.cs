@@ -314,15 +314,24 @@ public class DysonRemoteHostTests
     }
 
     [Fact]
-    public async Task Ninth_staged_upload_for_a_device_is_429()
+    public async Task Ninth_staged_upload_for_a_device_is_201_and_evicts_the_first()
     {
         await using var host = await HostFixture.StartAsync();
-        var (token, _) = await host.PairAsync();
+        var (token, deviceId) = await host.PairAsync();
 
+        Guid first = default;
         for (var i = 0; i < DysonRemoteUploadStaging.MaxPerDevice; i++)
-            Assert.Equal(HttpStatusCode.Created, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+        {
+            var created = await PostUpload(host.Client, token, new ByteArrayContent([1]));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            if (i == 0)
+                first = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("uploadId").GetGuid();
+            await Task.Delay(5); // distinct StagedUtc so "oldest" is deterministic
+        }
 
-        Assert.Equal(HttpStatusCode.TooManyRequests, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+        var staging = host.App.Services.GetRequiredService<DysonRemoteUploadStaging>();
+        Assert.Equal(DysonRemoteUploadStaging.NotFound, staging.Claim(deviceId, [first]).Error);
     }
 
     [Fact]

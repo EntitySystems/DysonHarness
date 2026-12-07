@@ -298,9 +298,7 @@ public sealed class DysonRemoteSessionFacade
             return Result<SendPromptResultDto, string>.AsError(sendable.Error);
 
         // S5: with file storage configured phone images get RemoteUrl/ObjectKey like desktop composer images.
-        var stored = await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
-        if (stored.IsError)
-            return Result<SendPromptResultDto, string>.AsError(stored.Error);
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
 
         return await QueueNewTurnAsync(loaded.Value, text, clientMessageId, images, [], cancellationToken)
             .ConfigureAwait(false);
@@ -311,7 +309,8 @@ public sealed class DysonRemoteSessionFacade
     /// Images become user images (like a desktop composer image); other files are written under the session work
     /// root's composer uploads and listed in the turn's hidden instruction (like a desktop composer attachment).
     /// 1 to <see cref="MaxPromptUploads"/> ids (text may then be blank), or text alone. Unknown, foreign or expired ids
-    /// give <see cref="DysonRemoteUploadStaging.NotFound"/> and nothing is queued. Staged files are always deleted.
+    /// give <see cref="DysonRemoteUploadStaging.NotFound"/> and nothing is queued. Staged files are deleted after a
+    /// successful send; a failed send releases them so the same ids can be retried (until they expire).
     /// </summary>
     public async Task<Result<SendPromptResultDto, string>> SendPromptWithUploadsAsync(
         Guid deviceId,
@@ -341,15 +340,25 @@ public sealed class DysonRemoteSessionFacade
             staged = claimed.Value;
         }
 
+        var sent = false;
         try
         {
-            return await SendUploadsCoreAsync(sessionId, text, clientMessageId, staged, cancellationToken)
+            var result = await SendUploadsCoreAsync(sessionId, text, clientMessageId, staged, cancellationToken)
                 .ConfigureAwait(false);
+            sent = result.IsSuccess;
+            return result;
         }
         finally
         {
-            foreach (var upload in staged)
-                _uploads!.Delete(upload);
+            if (sent)
+            {
+                foreach (var upload in staged)
+                    _uploads!.Delete(upload);
+            }
+            else if (staged.Count > 0)
+            {
+                _uploads!.Release(staged);
+            }
         }
     }
 
@@ -389,9 +398,7 @@ public sealed class DysonRemoteSessionFacade
             images.Add(created.Value);
         }
 
-        var stored = await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
-        if (stored.IsError)
-            return Result<SendPromptResultDto, string>.AsError(stored.Error);
+        await EnsureRemoteUrlsAsync(images, cancellationToken).ConfigureAwait(false);
 
         var paths = new List<string>(files.Count);
         if (files.Count > 0)
@@ -486,38 +493,41 @@ public sealed class DysonRemoteSessionFacade
 
     /// <summary>
     /// Uploads images to the configured S3 storage (desktop composer behaviour). No storage, or no settings source in
-    /// this host: a no-op, the images stay inline base64. An unreadable or invalid storage setting is an error.
+    /// this host: a no-op, the images stay inline base64. A storage setting or upload error is logged and never fails
+    /// the send (the image stays inline), like the desktop session's vision step.
     /// </summary>
-    private async Task<VoidResult<string>> EnsureRemoteUrlsAsync(
+    private async Task EnsureRemoteUrlsAsync(
         IReadOnlyList<DysonBinaryAttachment> images,
         CancellationToken cancellationToken)
     {
         if (images.Count == 0)
-            return VoidResult<string>.Success;
+            return;
 
         DysonS3FileStorage? storage;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             var settings = scope.ServiceProvider.GetService<IDysonSubjectSettingsRepository>();
             if (settings is null)
-                return VoidResult<string>.Success;
+                return;
             var resolved = await DysonS3FileStorage.ResolveAsync(settings, cancellationToken).ConfigureAwait(false);
             if (resolved.IsError)
-                return VoidResult<string>.AsError(resolved.Error);
+            {
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {resolved.Error}");
+                return;
+            }
+
             storage = resolved.Value;
         }
 
         if (storage is null)
-            return VoidResult<string>.Success;
+            return;
 
         foreach (var image in images)
         {
             var uploaded = await storage.EnsureRemoteUrlAsync(image, cancellationToken).ConfigureAwait(false);
             if (uploaded.IsError)
-                return VoidResult<string>.AsError(uploaded.Error);
+                System.Diagnostics.Debug.WriteLine($"Remote file storage: {uploaded.Error}");
         }
-
-        return VoidResult<string>.Success;
     }
 
     private static async Task<Result<byte[], string>> ReadStagedAsync(StagedUpload upload, CancellationToken cancellationToken)

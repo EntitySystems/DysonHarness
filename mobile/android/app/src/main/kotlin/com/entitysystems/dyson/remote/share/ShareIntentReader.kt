@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.UUID
@@ -12,9 +13,9 @@ import java.util.UUID
 const val MAX_SHARE_FILES = 8
 const val MAX_SHARE_FILE_BYTES = 25L * 1024 * 1024
 
-enum class ShareIssue { TooLarge, Unreadable, OverCount }
+enum class ShareIssue { TooLarge, Unreadable, OverCount, Empty }
 
-/** One shared file, already copied to the app cache ([file] is null when [issue] is TooLarge or Unreadable). [uploadId] is set once uploaded. */
+/** One shared file, already copied to the app cache ([file] is null when [issue] is set, e.g. TooLarge, Unreadable, Empty or OverCount). [uploadId] is set once uploaded. */
 data class ShareItem(
     val id: String,
     val file: File?,
@@ -48,6 +49,13 @@ object ShareIntentReader {
     fun leafName(raw: String?): String =
         raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()?.takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: "file"
 
+    /** The desktop tells image from file by extension: a name without one (`image:1234`, `IMG_1`) gets the MIME type's. */
+    fun withExtension(name: String, mime: String?, extFor: (String) -> String? = { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }): String {
+        if (name.substringAfterLast('.', "").isNotEmpty()) return name
+        val ext = mime?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let(extFor)?.takeIf { it.isNotEmpty() } ?: return name
+        return "${name.trimEnd('.')}.$ext"
+    }
+
     /** Only `content://` URIs are accepted: a `file://` URI could point at the app's own private files. */
     fun read(intent: Intent): SharedContent {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return SharedContent("", emptyList())
@@ -60,8 +68,9 @@ object ShareIntentReader {
     }
 
     /**
-     * Copies every URI into [dir] straight away (the read grant can end with the activity). A file over [maxBytes] is not kept
-     * (TooLarge); one that cannot be opened is Unreadable. Blocking: call on Dispatchers.IO.
+     * Copies the first [MAX_SHARE_FILES] URIs into [dir] straight away (the read grant can end with the activity); the rest are
+     * listed as OverCount without being opened. A file over [maxBytes] is not kept (TooLarge); one that cannot be opened is
+     * Unreadable; one with no bytes is Empty. Blocking: call on Dispatchers.IO.
      */
     fun load(
         resolver: ContentResolver,
@@ -71,10 +80,13 @@ object ShareIntentReader {
         newId: () -> String = { UUID.randomUUID().toString() },
     ): ShareInput {
         dir.mkdirs()
-        return ShareInput(content.text, content.uris.map { describe(resolver, it, dir, maxBytes, newId()) })
+        return ShareInput(
+            content.text,
+            content.uris.mapIndexed { i, uri -> describe(resolver, uri, dir, maxBytes, newId(), copy = i < MAX_SHARE_FILES) },
+        )
     }
 
-    private fun describe(resolver: ContentResolver, uri: Uri, dir: File, maxBytes: Long, id: String): ShareItem {
+    private fun describe(resolver: ContentResolver, uri: Uri, dir: File, maxBytes: Long, id: String, copy: Boolean): ShareItem {
         var name: String? = null
         var size: Long? = null
         runCatching {
@@ -86,14 +98,16 @@ object ShareIntentReader {
             }
         }
         val mime = runCatching { resolver.getType(uri) }.getOrNull()
-        val leaf = leafName(name ?: uri.lastPathSegment)
+        val leaf = withExtension(leafName(name ?: uri.lastPathSegment), mime)
         val declared = size
+        if (!copy) return ShareItem(id, null, leaf, mime, declared ?: 0, ShareIssue.OverCount)
         if (declared != null && declared > maxBytes) return ShareItem(id, null, leaf, mime, declared, ShareIssue.TooLarge)
         val file = File(dir, id)
         val copied = runCatching { resolver.openInputStream(uri)?.use { copyBounded(it, file, maxBytes) } }.getOrNull()
         return when {
             copied == null -> { file.delete(); ShareItem(id, null, leaf, mime, declared ?: 0, ShareIssue.Unreadable) }
             copied < 0 -> { file.delete(); ShareItem(id, null, leaf, mime, maxBytes + 1, ShareIssue.TooLarge) }
+            copied == 0L -> { file.delete(); ShareItem(id, null, leaf, mime, 0, ShareIssue.Empty) }
             else -> ShareItem(id, file, leaf, mime, copied)
         }
     }
