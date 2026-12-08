@@ -76,7 +76,7 @@ public sealed class DysonAppUpdateService(HttpClient http)
 
     /// <summary>
     /// True when this stamped build can install in-app: Windows, or macOS with rid
-    /// <c>osx-arm64</c> / <c>osx-x64</c>. Dev builds stay lookup-only.
+    /// <c>osx-arm64</c> (an Intel <c>osx-x64</c> build finds no asset and stays lookup-only). Dev builds stay lookup-only.
     /// </summary>
     public static bool IsInAppInstallSupported(DysonAppVersionInfo local) =>
         local.IsStampedRelease
@@ -178,7 +178,7 @@ public sealed class DysonAppUpdateService(HttpClient http)
 
     /// <summary>
     /// Installer asset suffix for this host. macOS uses the stamped <c>version.json</c> rid
-    /// (<c>-osx-arm64.pkg</c> / <c>-osx-x64.pkg</c>). Windows uses the running process architecture:
+    /// (<c>-osx-arm64.pkg</c>). Windows uses the running process architecture:
     /// an arm64 process looks for <c>-win-arm64.msi</c>, every other Windows process looks for the
     /// existing <c>-win-x64.msi</c>. An x64 install running under emulation on an ARM device stays on
     /// the x64 MSI; it does not switch until the user installs the arm64 package.

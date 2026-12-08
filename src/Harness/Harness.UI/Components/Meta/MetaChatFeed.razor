@@ -102,7 +102,7 @@
                                              Surface="surface"
                                              TurnId="item.TurnId!.Value"
                                              Live="_live.Contains(item.Key)"
-                                             Busy="_a2ui.IsBusy(surface.SurfaceId)"
+                                             Busy="_a2ui.IsBusy(surface!.SurfaceId)"
                                              Error="@_a2ui.ErrorFor(surface.SurfaceId)"
                                              OnAction="RaiseA2uiActionAsync"
                                              OnOpen="onOpen"
@@ -201,8 +201,11 @@
 </button>
 
 @code {
-    /// <summary>Stick to the bottom only when the user is within this many px of it.</summary>
-    private const int NearBottomPx = 80;
+    /// <summary>
+    /// Follow new content (messages, stream growth, late images) only while the view was within
+    /// this many px of the bottom before the change. Also the jump-button threshold.
+    /// </summary>
+    private const int NearBottomPx = 400;
 
     private ElementReference _feedEl;
     private ElementReference _jumpEl;
@@ -404,15 +407,12 @@
         if (keys.Length > 0 && !primed)
             _entryScroll = true;
         _renderVersion++;
-        // Before the render grows the log. After it, the new item's height looks like a scroll-away.
-        if (_attached && !_entryScroll)
-            _ = DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.noteNearBottom", _feedEl, NearBottomPx);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         var attached = _attached;
-        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, NearBottomPx) is null)
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, NearBottomPx, true) is null)
         {
             _attached = true;
             attached = true;
@@ -439,8 +439,9 @@
             // (markdown, images) may still grow. Live updates stay the stick-gated jump.
             var entry = _entryScroll;
             _entryScroll = false;
-            // Stick was captured in OnParametersSet, before this render grew the log.
-            // Entry / session change passes instant and jumps regardless (commit 4094b2f).
+            // JS owns stick (only a user scroll up past NearBottomPx drops it; growth never does)
+            // and its ResizeObserver also follows late growth. Entry / session change passes
+            // instant and jumps regardless (commit 4094b2f).
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
         }
     }

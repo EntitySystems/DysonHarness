@@ -69,10 +69,6 @@ jobs:
             os: ubuntu-latest
           - rid: osx-arm64
             os: macos-latest
-          # macos-13 retired Dec 2025; cross-publish osx-x64 from arm64 macOS.
-          # The macOS shell's Swift dylib is compiled with swiftc -target x86_64-apple-macos14 on that runner.
-          - rid: osx-x64
-            os: macos-latest
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -487,7 +483,7 @@ jobs:
           | **Commit** | \`${GITHUB_SHA}\` (\`${SHORT_SHA}\`) |
           | **Workflow** | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |
 
-          **Windows:** prefer the MSI for a per-user install (Start Menu shortcut + Apps & Features as **Dyson Harness**, manufacturer **Entity Systems**). \`DysonHarness-${VERSION}-win-x64.msi\` is the existing x64 install. \`DysonHarness-${VERSION}-win-arm64.msi\` is a separate ARM64 install (its own upgrade code and \`%LocalAppData%\\Programs\\DysonHarness-arm64\`). Zips remain portable. Windows needs the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and current Windows 10). An x64 install running under emulation on an ARM device stays on the x64 MSI. **Linux:** unzip and run \`Harness.UI\`. **macOS:** install \`DysonHarness-${VERSION}-osx-arm64.pkg\` (Apple Silicon) or \`DysonHarness-${VERSION}-osx-x64.pkg\` (Intel). The package is Developer ID signed and notarized. A stable package installs **Dyson Harness** (\`/Applications/Dyson Harness.app\`); a preview package installs **Dyson Harness (Preview)** (\`/Applications/Dyson Harness (Preview).app\`). The zip is that same stapled app. See [docs/packaging/releases.md](https://github.com/${GITHUB_REPOSITORY}/blob/master/docs/packaging/releases.md).
+          **Windows:** prefer the MSI for a per-user install (Start Menu shortcut + Apps & Features as **Dyson Harness**, manufacturer **Entity Systems**). \`DysonHarness-${VERSION}-win-x64.msi\` is the existing x64 install. \`DysonHarness-${VERSION}-win-arm64.msi\` is a separate ARM64 install (its own upgrade code and \`%LocalAppData%\\Programs\\DysonHarness-arm64\`). Zips remain portable. Windows needs the Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and current Windows 10). An x64 install running under emulation on an ARM device stays on the x64 MSI. **Linux:** unzip and run \`Harness.UI\`. **macOS:** install \`DysonHarness-${VERSION}-osx-arm64.pkg\` (Apple Silicon only; Intel Macs are no longer supported). The package is Developer ID signed and notarized. A stable package installs **Dyson Harness** (\`/Applications/Dyson Harness.app\`); a preview package installs **Dyson Harness (Preview)** (\`/Applications/Dyson Harness (Preview).app\`). The zip is that same stapled app. See [docs/packaging/releases.md](https://github.com/${GITHUB_REPOSITORY}/blob/master/docs/packaging/releases.md).
           EOF
           sed -i 's/^          //' "${RUNNER_TEMP}/continuous-notes.md"
 
@@ -509,8 +505,8 @@ jobs:
           zip_count="$(gh release view "${VERSION}" --json assets --jq '[.assets[] | select(.name | endswith(".zip"))] | length')"
           msi_count="$(gh release view "${VERSION}" --json assets --jq '[.assets[] | select(.name | endswith(".msi"))] | length')"
           pkg_count="$(gh release view "${VERSION}" --json assets --jq '[.assets[] | select(.name | endswith(".pkg"))] | length')"
-          if [[ "${zip_count}" -ne 5 ]] || [[ "${msi_count}" -ne 2 ]] || [[ "${pkg_count}" -ne 2 ]]; then
-            echo "Expected 5 zips + 2 MSIs + 2 pkgs, found ${zip_count} zips + ${msi_count} MSI + ${pkg_count} pkgs" >&2
+          if [[ "${zip_count}" -ne 4 ]] || [[ "${msi_count}" -ne 2 ]] || [[ "${pkg_count}" -ne 1 ]]; then
+            echo "Expected 4 zips + 2 MSIs + 1 pkg, found ${zip_count} zips + ${msi_count} MSI + ${pkg_count} pkgs" >&2
             exit 1
           fi
 

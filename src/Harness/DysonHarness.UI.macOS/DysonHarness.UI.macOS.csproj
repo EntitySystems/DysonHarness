@@ -39,11 +39,10 @@
     </ItemGroup>
   </Target>
 
-  <!-- libDysonWebKit.dylib next to the apphost. osx-x64 cross-publish uses the Intel slice; this Mac builds arm64. -->
+  <!-- libDysonWebKit.dylib next to the apphost. arm64 only (Intel osx-x64 is no longer built). -->
   <Target Name="CompileDysonWebKit" BeforeTargets="AssignTargetPaths" Condition="$([MSBuild]::IsOSPlatform('OSX'))">
     <PropertyGroup>
-      <_DysonArch Condition="'$(RuntimeIdentifier)' == 'osx-x64'">x86_64</_DysonArch>
-      <_DysonArch Condition="'$(RuntimeIdentifier)' != 'osx-x64'">arm64</_DysonArch>
+      <_DysonArch>arm64</_DysonArch>
       <_DysonWebKitDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\native\macos'))</_DysonWebKitDir>
       <_Dylib>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)libDysonWebKit.dylib'))</_Dylib>
       <_DylibDir>$([System.IO.Path]::GetDirectoryName('$(_Dylib)'))</_DylibDir>

@@ -138,6 +138,12 @@ class ProtocolFixturesTest {
             assertEquals(5, a.size)
             a
         },
+        // C39-C42 (plan 468): desktop-only consumers, PARITY.md rows C39-C42 (Android n/a); here only that the fixtures parse.
+        "auth-request-body-desktop.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject },
+        "hub-scratch-files.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },
+        "hub-event-scratch-changed.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },
+        "hub-session-todos.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },
+        "hub-stop-agent-args.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },
     )
 
     private fun upserted(s: String): Pair<kotlinx.serialization.json.JsonElement, TurnDto> {
