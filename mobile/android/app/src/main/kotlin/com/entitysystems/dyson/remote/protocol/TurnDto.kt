@@ -101,6 +101,15 @@ data class QuestionDto(
     val answer: QuestionAnswerDto? = null,
 )
 
+/** C38 `ListPendingQuestions` item: an open question card of the Meta root; [turnId] is the chat turn that holds it, [message] its text (server-capped). */
+@Serializable
+data class PendingQuestionDto(
+    val turnId: String,
+    val message: String = "",
+    val postedUtc: String,
+    val question: QuestionDto,
+)
+
 @Serializable
 data class QuestionAnswerDto(
     val selected: List<String> = emptyList(),

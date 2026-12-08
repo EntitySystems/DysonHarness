@@ -65,8 +65,8 @@ class RangeDataSourceTest {
         return HttpRangeFetch(HttpClients("test", false).forHost(ep.id, ep.fingerprint), ep, bearer)
     }
 
-    private fun source(token: String = "tok", windowBytes: Int = RangeDataSource.WINDOW_BYTES, refresh: suspend () -> String? = { null }) =
-        RangeDataSource(fetcher(), token, refresh, windowBytes)
+    private fun source(token: String = "tok", windowBytes: Int = RangeDataSource.WINDOW_BYTES, readAhead: Int = 0, refresh: suspend () -> String? = { null }) =
+        RangeDataSource(fetcher(), token, refresh, windowBytes, readAhead = readAhead)
 
     private fun RangeDataSource.read(position: Long, n: Int): ByteArray {
         val buf = ByteArray(n)
@@ -103,6 +103,38 @@ class RangeDataSourceTest {
         assertArrayEquals(expect(1000, 5000), s.read(1000, 5000))
         s.read(300_000, 1000)
         assertEquals(1, server.ranges.size)
+    }
+
+    @Test
+    fun readingAWindowPrefetchesTheNextOnesInTheBackground() {
+        val s = source(windowBytes = 1024, readAhead = 3)
+        s.read(0, 10)
+        val deadline = System.currentTimeMillis() + 5000
+        while (server.ranges.size < 4 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(setOf("bytes=0-1023", "bytes=1024-2047", "bytes=2048-3071", "bytes=3072-4095"), server.ranges.toSet())
+        // The prefetched windows are served from the ring, in order, without another request for the same window.
+        assertArrayEquals(expect(2048, 100), s.read(2048, 100))
+        assertEquals(1, server.ranges.count { it == "bytes=2048-3071" })
+        s.close()
+    }
+
+    @Test
+    fun closeWakesAReaderWaitingOnAQueuedPrefetch() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val started = AtomicInteger()
+        val slow = RangeFetch { _, start, end ->
+            if (start > 0) { started.incrementAndGet(); release.await() } // both prefetch threads block here, window 3 stays queued
+            RangeResult.Bytes(ByteArray((end - start + 1).toInt()), 10_000)
+        }
+        val s = RangeDataSource(slow, "tok", { null }, windowBytes = 1000, readAhead = 3)
+        s.readAt(0, ByteArray(10), 0, 10)
+        while (started.get() < 2) Thread.sleep(5)
+        val reader = Thread { runCatching { s.readAt(3000, ByteArray(10), 0, 10) } }.apply { start() }
+        Thread.sleep(100)
+        s.close()
+        reader.join(2000)
+        release.countDown()
+        assertTrue("reader still blocked after close", !reader.isAlive)
     }
 
     @Test

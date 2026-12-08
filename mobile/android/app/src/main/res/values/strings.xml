@@ -156,6 +156,7 @@
     <string name="meta_panel_tab_agents">Agents</string>
     <string name="meta_panel_tab_count">%1$s (%2$d)</string>
     <string name="meta_panel_tab_plans">Plans</string>
+    <string name="meta_panel_tab_questions">Questions</string>
     <string name="meta_panel_title">Meta</string>
     <string name="meta_plan_load_error">Couldn\'t load this plan.</string>
     <string name="meta_plan_status_building">Building</string>
@@ -166,6 +167,9 @@
     <string name="meta_plans_empty_body">Plans the Meta Agent writes show up here.</string>
     <string name="meta_plans_empty_title">No plans yet</string>
     <string name="meta_plans_untitled">Untitled plan</string>
+    <string name="meta_question_show_in_chat">Show in chat</string>
+    <string name="meta_questions_empty_body">Questions the Meta Agent asks show up here until you answer them.</string>
+    <string name="meta_questions_empty_title">No open questions</string>
     <string name="model_apply">Apply</string>
     <string name="model_apply_failed">Couldn\'t change the model. Try again.</string>
     <string name="model_effort_title">Effort</string>

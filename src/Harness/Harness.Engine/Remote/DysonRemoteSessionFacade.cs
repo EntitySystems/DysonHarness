@@ -231,6 +231,39 @@ public sealed partial class DysonRemoteSessionFacade
             await ProjectAgentsAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false));
     }
 
+    /// <summary>Longest <see cref="PendingQuestionDto.Message"/> sent; the phone shows a two-line preview.</summary>
+    public const int MaxPendingMessageChars = 400;
+
+    /// <summary>
+    /// C38: the Meta root's open question cards (unanswered, not withdrawn, embedded ones included), oldest first.
+    /// Error <see cref="NotMetaSessionError"/> for any other session. Live changes arrive as the usual <c>TurnUpserted</c>.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<IReadOnlyList<PendingQuestionDto>, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+        if (!IsMetaRoot(loaded.Value.Session))
+            return Result<IReadOnlyList<PendingQuestionDto>, string>.AsError(NotMetaSessionError);
+
+        IReadOnlyList<PendingQuestionDto> pending = loaded.Value.Session.Turns.ToArray()
+            .Where(t => t.Kind == DysonAgentTurnKind.DisplayInfo && t.SecureDataRequest is null && t.UserQuestion is { Answer: null })
+            .OrderBy(t => t.StartedUtc)
+            .Select(t =>
+            {
+                var message = (t.AssistantText ?? "").Trim();
+                return new PendingQuestionDto(
+                    t.Id,
+                    message.Length <= MaxPendingMessageChars ? message : message[..MaxPendingMessageChars],
+                    AsUtc(t.StartedUtc),
+                    ToQuestionDto(t.UserQuestion!));
+            })
+            .ToList();
+        return Result<IReadOnlyList<PendingQuestionDto>, string>.AsValue(pending);
+    }
+
     /// <summary>Plans of the work directory incl. archived, repository order (newest first). Unknown directory: empty.</summary>
     public async Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(
         Guid workDirectoryId,

@@ -5,6 +5,7 @@ import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
 import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PendingQuestionDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
 import com.entitysystems.dyson.remote.protocol.PipelineCardDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
@@ -42,6 +43,9 @@ class RemoteHub(private val manager: HubConnectionManager) {
     suspend fun listMetaAgents(sessionId: String) = call(MetaAgentsDto.serializer(), "ListMetaAgents", sessionId)
     suspend fun listPlans(workDirectoryId: String) = call(ListSerializer(PlanDto.serializer()), "ListPlans", workDirectoryId)
     suspend fun getPlan(workDirectoryId: String, planId: Long) = call(PlanDetailDto.serializer(), "GetPlan", workDirectoryId, planId)
+
+    /** C38: the Meta root's open question cards, oldest first. An old server answers "method does not exist" as [HubResult.Failed]. */
+    suspend fun listPendingQuestions(sessionId: String) = call(ListSerializer(PendingQuestionDto.serializer()), "ListPendingQuestions", sessionId)
 
     // File viewer (C29-C31): read-only. An old server answers "method does not exist" as [HubResult.Failed] (feature unavailable).
     suspend fun getScratchFile(workDirectoryId: String, scratchId: Long) =

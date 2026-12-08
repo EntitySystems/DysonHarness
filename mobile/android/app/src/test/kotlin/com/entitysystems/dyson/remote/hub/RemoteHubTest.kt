@@ -96,9 +96,14 @@ class RemoteHubTest {
             replies["ListMetaAgents"] = { Reply.Result(fixture("hub-meta-agents")) }
             replies["ListPlans"] = { Reply.Result(fixture("hub-plans")) }
             replies["GetPlan"] = { Reply.Result(fixture("hub-plan")) }
+            replies["ListPendingQuestions"] = { Reply.Result(fixture("hub-pending-questions")) }
         }
         HubRig(server).use { r ->
             r.start(); r.connect()
+            val pending = (r.hub.listPendingQuestions("s1") as HubResult.Ok).value
+            assertEquals(2, pending.size)
+            assertTrue(pending[1].question.multiSelect)
+            assertEquals("""["s1"]""", args(r, "ListPendingQuestions"))
             assertEquals(2, (r.hub.listMetaAgents("s1") as HubResult.Ok).value.agents.size)
             assertEquals("""["s1"]""", args(r, "ListMetaAgents"))
             assertEquals(5, (r.hub.listPlans("wd1") as HubResult.Ok).value.size)

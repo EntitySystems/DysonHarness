@@ -168,7 +168,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 
 **S10 Meta panel** (F25), a side panel over S6, for a Meta Agent root. Nothing here changes an agent or a plan: plan comments (S10.f1–f3, F39) are sent as Meta chat messages, and the plan itself is not edited from mobile. Contract: C21 (agents) and C22 (plans) in [docs/remote/README.md](../docs/remote/README.md#meta-panel-additive); comments are plain `SendPrompt` messages (C11, Plan comment messages). UI follows [skills/modern-fluid-ui-ux-styling/SKILL.md](../skills/modern-fluid-ui-ux-styling/SKILL.md). Regions in order:
 - **S10.a Header.** `meta_panel_title` ("Meta") and a close button (`meta_panel_close`).
-- **S10.b Tabs.** `meta_panel_tab_agents` and `meta_panel_tab_plans`, in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
+- **S10.b Tabs.** `meta_panel_tab_agents`, `meta_panel_tab_plans` and `meta_panel_tab_questions` (F53), in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
 - **S10.c Agents list.** Keyed by agent `id`. Top level is newest first; the order is the server's.
   - **S10.c1 Agent card.** In order:
     - A leading mode icon (drone, explore, review, other) with a small status dot: `Active` success, `Blocked` warning, `Failed` error, `Completed` / `Stopped` / `Interrupted` neutral.
@@ -186,11 +186,17 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S10.d Plans list.** Keyed by plan `id`. An active section first, then a collapsed section `meta_plans_archived` ("Archived ({1})").
   - Each row: a status glyph (spinner for Building, check for Completed, warning for Stale, dot for Draft), the title (fallback `meta_plans_untitled`), and a supporting line "#id · status · relative time". Status text: `meta_plan_status_draft`, `meta_plan_status_building`, `meta_plan_status_completed`, `meta_plan_status_stale`.
   - Tapping a row opens S10.f.
+- **S10.g Questions list** (F53; C38 `ListPendingQuestions`). The Meta root's open question cards, oldest first, keyed by `question.id`. The tab label counts them ("Questions (2)").
+  - Row: the question text (2 lines), the turn's message preview (2 lines, hidden when empty or equal to the question) and the relative posted time. Tapping toggles the row open (only one at a time).
+  - Open row: the S7 question card unchanged (choices, multi-select, custom answer, Submit, submitting and error states) and a `meta_question_show_in_chat` ("Show in chat") button that closes the panel and scrolls S6 to that turn (skipped when the turn is not in the loaded page).
+  - After a successful answer, or an "already answered" failure, the row disappears and the count drops. A failed answer keeps the row with the S7 error.
+  - Live: `TurnUpserted` pushes of the session add, replace or remove rows; the list is fetched again on every (re)connect and for a turn with `questionEmbedded`.
 - **S10.e States** (per tab):
   - Loading: a centered progress indicator.
   - Error: S0.b with `common_retry`.
   - Empty agents: S0.c with `meta_agents_empty_title` and `meta_agents_empty_body`.
   - Empty plans: S0.c with `meta_plans_empty_title` and `meta_plans_empty_body`.
+  - Empty questions: S0.c with `meta_questions_empty_title` and `meta_questions_empty_body`. An old server without C38 also shows this.
   - Offline: the S0.a banner of S6 stays. The panel keeps its last snapshot while disconnected.
 - **S10.f Plan body sheet.** A sheet over the panel that calls `GetPlan` and shows the plan markdown; the plan text itself is not editable. Loading: a centered progress indicator. Error: S0.b with `meta_plan_load_error` and `common_retry`. Comments (F39) are shown only when sending is available (not in read-only previews).
   - **S10.f1 Selection.** The body is selectable with the native handles. The native selection toolbar shows Copy and Select all, then `plan_comment_action` ("Comment"); it is skipped when the selection is blank. A header Comment button (content description `plan_comment_title`) is the way in without a gesture; it quotes the plan title.
@@ -205,7 +211,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - Accessibility: each card and row reads as one item. The status is spoken as text and set as the state description on the dot. Spinners are hidden from screen readers. Tabs expose the selected state. List refreshes are not announced, so pushes do not spam the screen reader. Targets are at least 48 dp / 44 pt.
 - Layout: on compact widths the panel is a modal side panel from the end edge (scrim, back closes). On wide widths (840 dp and up) it is a permanent pane on the end side, toggled by S6.g. Reduced motion skips the slide animation.
 
-**S11 Work directory drawer** (F31), a start-side modal drawer over the Meta root S6, opened by S6.a.menu. Closing: scrim tap (the scrim is the TalkBack-reachable dismiss, "Close navigation menu"), swipe toward the start edge, system back (closes the drawer first), or choosing a row (S11.b, S11.c, S11.d closes it, then navigates). An edge swipe does not open it. Reduced motion snaps instead of sliding. The sheet is not composed while closed.
+**S11 Work directory drawer** (F31), a start-side modal drawer over the Meta root S6, opened by S6.a.menu. Closing: scrim tap (the scrim is the TalkBack-reachable dismiss, "Close navigation menu"), swipe toward the start edge, system back (closes the drawer first), or choosing a row (S11.b, S11.c, S11.d closes it, then navigates). A drag from the start edge opens it too (F54): a 32 dp wide, 200 dp tall strip (S6.a.edge, vertically centred, Meta root only) opens the drawer once the drag passes 24 dp and excludes itself from the system back gesture (Android honours at most 200 dp of exclusion per edge; the rest of the left edge and the whole end edge still go back). Drags elsewhere, e.g. inside A2UI carousels or tables, never open it; taps and vertical scrolls that start in the strip still reach the chat. Not offered while the Meta panel (S10) is open. Reduced motion snaps instead of sliding. The sheet is not composed while closed.
 - **S11.a Header.** The host name (heading) and `workdirs_title`.
 - **S11.b Work directories.** The host's directories in the S4 order. The current one is selected and also shows a check (`drawer_current`), so selection is never color alone. Tapping another one calls `OpenMetaSession` and resets the stack to that directory's Meta root. While opening it shows a progress badge (S11.b.opening) and ignores taps. A failure shows S0.b above the list with `common_retry`.
 - **S11.c All sessions** (`drawer_all_sessions`). Pushes S5 for the current directory (an S5 already on the stack is popped back to instead of duplicated).
@@ -260,7 +266,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S14.h Error.** Inline S0.b with Retry; the text and attachments are kept. Messages: host unreachable; `401` "This phone was unpaired"; `404` or unknown method "Update Dyson on your PC to share files"; `400` "The PC rejected this file"; `413` too large; `429` rate-limited; the server's message otherwise. A retry does not re-upload files that already uploaded (unless the server says `upload_not_found`).
 - Native rendering: Android `Scaffold` + `TopAppBar`, `ExposedDropdownMenuBox` pickers, `OutlinedTextField`, `LazyColumn` rows, `LinearProgressIndicator`; iOS (todo) a Share Extension `UIHostingController` with a SwiftUI `Form` (`Picker`s, `TextField(axis: .vertical)`, `List`, `ProgressView`).
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46 · S14 F47 · S6.k F48–F52 (S6.k1–S6.k4 included; plan 464 S13 rows reuse). F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39, F53 · S11 F31, F54 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46 · S14 F47 · S6.k F48–F52 (S6.k1–S6.k4 included; plan 464 S13 rows reuse). F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 

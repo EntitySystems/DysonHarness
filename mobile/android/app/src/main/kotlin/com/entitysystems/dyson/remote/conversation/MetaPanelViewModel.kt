@@ -5,12 +5,15 @@ import androidx.lifecycle.viewModelScope
 import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.events.PlansEvent
 import com.entitysystems.dyson.remote.hub.ConnState
+import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.hub.RemoteHub
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PendingQuestionDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -22,16 +25,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+/** Longest message preview a pushed question row keeps (the server caps the listed ones at 400). */
+private const val QUESTION_PREVIEW_CHARS = 400
+private const val RELIST_TRIES = 3
 
 /** The read-only hub calls the Meta panel (S10) needs. [RemoteHub] is final, so tests implement this; [asMetaPanelHub] adapts the real one. */
 interface MetaPanelHub {
     suspend fun listMetaAgents(sessionId: String): HubResult<MetaAgentsDto>
     suspend fun listPlans(workDirectoryId: String): HubResult<List<PlanDto>>
     suspend fun getPlan(workDirectoryId: String, planId: Long): HubResult<PlanDetailDto>
+    suspend fun listPendingQuestions(sessionId: String): HubResult<List<PendingQuestionDto>>
+    /** The one write the panel has besides comments: answers an open question card (S10.g, same call as S7). */
+    suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit>
     suspend fun subscribe(sessionId: String, owner: Any): HubResult<Unit>
     suspend fun unsubscribe(sessionId: String, owner: Any): HubResult<Unit>
 }
@@ -42,6 +53,9 @@ fun RemoteHub.asMetaPanelHub(): MetaPanelHub {
         override suspend fun listMetaAgents(sessionId: String) = hub.listMetaAgents(sessionId)
         override suspend fun listPlans(workDirectoryId: String) = hub.listPlans(workDirectoryId)
         override suspend fun getPlan(workDirectoryId: String, planId: Long) = hub.getPlan(workDirectoryId, planId)
+        override suspend fun listPendingQuestions(sessionId: String) = hub.listPendingQuestions(sessionId)
+        override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?) =
+            hub.answerQuestion(sessionId, questionId, selected, customText)
         override suspend fun subscribe(sessionId: String, owner: Any) = hub.subscribe(sessionId, owner)
         override suspend fun unsubscribe(sessionId: String, owner: Any) = hub.unsubscribe(sessionId, owner)
     }
@@ -54,7 +68,7 @@ sealed interface Loadable<out T> {
     data class Ready<T>(val value: T) : Loadable<T>
 }
 
-enum class MetaTab { Agents, Plans }
+enum class MetaTab { Agents, Plans, Questions }
 
 /**
  * The UI half of one comment batch (editor, pending list toggle, send state). One per [CommentTarget]: the open plan sheet's
@@ -81,6 +95,15 @@ data class PlanSheetState(
 data class MetaPanelUiState(
     val agents: Loadable<List<AgentNodeDto>> = Loadable.Loading,
     val plans: Loadable<List<PlanDto>> = Loadable.Loading,
+    /** S10.g: the open question cards (C38), oldest first. */
+    val questions: Loadable<List<PendingQuestionDto>> = Loadable.Loading,
+    /** The question row showing its answer card (one at a time), or null. */
+    val expandedQuestion: String? = null,
+    /** Question ids with an AnswerQuestion in flight / whose last answer failed. */
+    val questionSubmitting: Set<String> = emptySet(),
+    val questionErrors: Set<String> = emptySet(),
+    /** S10.g Show in chat: the turn S6 should scroll to; S6 calls [MetaPanelViewModel.onScrolledToTurn] once it did. */
+    val scrollToTurn: String? = null,
     val panelOpen: Boolean = false,
     val selectedTab: MetaTab = MetaTab.Agents,
     /** Agent ids whose activity shows 3 lines instead of 1. */
@@ -104,6 +127,7 @@ data class MetaPanelUiState(
  * and one for the chat), sent as one ordinary chat message through [sendMessage] (no new hub method). After every (re)connect: Subscribe, then list agents and plans in
  * parallel; pushes replace the held snapshot wholesale (foreign ids ignored). The event flows are collected before the first
  * hub call, so no push is missed. [appScope] outlives the ViewModel so the Unsubscribe still goes out.
+ * Questions (S10.g, C38) are listed the same way and kept live from the session's own `TurnUpserted` pushes ([sessionEvents]).
  */
 class MetaPanelViewModel(
     private val sessionId: String,
@@ -118,6 +142,8 @@ class MetaPanelViewModel(
     private val publishStarted: (MetaAgentsEvent.Started) -> Unit = {},
     /** Sends one chat message on this Meta root (ConversationViewModel.sendMessage); null disables comments. */
     private val sendMessage: (suspend (String) -> Boolean)? = null,
+    /** The Meta root's `session/<id>` topic: a turn carrying a question adds, answers or withdrawals remove a Questions row. */
+    sessionEvents: Flow<HubEvent> = emptyFlow(),
 ) : ViewModel() {
     private val _state = MutableStateFlow(MetaPanelUiState(commentsEnabled = sendMessage != null))
     val state: StateFlow<MetaPanelUiState> = _state.asStateFlow()
@@ -132,6 +158,7 @@ class MetaPanelViewModel(
     /** Push snapshots seen per tab: a list result that started before one of them is older than it and must not overwrite it. */
     private var agentPushes = 0
     private var planPushes = 0
+    private var questionPushes = 0
 
     /** S6.d7: the first applied snapshot of each connection is history (silent); [known] only grows. */
     private var silentNext = true
@@ -156,6 +183,9 @@ class MetaPanelViewModel(
                     is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)) } }
                 }
             }
+        }
+        viewModelScope.launch {
+            sessionEvents.collect { e -> if (e is HubEvent.TurnUpserted && e.sessionId == sessionId) applyTurn(e.turn) }
         }
         // Only a transition into Connected (a new epoch) re-lists: Connection events repeat during backoff countdowns.
         viewModelScope.launch {
@@ -187,10 +217,13 @@ class MetaPanelViewModel(
         // Invocation results are not ordered with pushes: a push that lands during the call is newer than the list result.
         val agentPushesAtStart = agentPushes
         val planPushesAtStart = planPushes
+        val questionPushesAtStart = questionPushes
         val agents = async { hub.listMetaAgents(sessionId) }
         val plans = async { hub.listPlans(workDirId) }
+        val questions = async { hub.listPendingQuestions(sessionId) }
         val a = agents.await()
         val p = plans.await()
+        val q = questions.await()
         if (agentPushes == agentPushesAtStart && a is HubResult.Ok) announceStarts(a.value.agents)
         _state.update { s ->
             s.copy(
@@ -204,8 +237,17 @@ class MetaPanelViewModel(
                     p is HubResult.Ok -> Loadable.Ready(p.value)
                     else -> s.plans.keepOrFail()
                 },
+                questions = when {
+                    // Pushes are deltas: a list that raced one is stale, so the held list stays and the relist below replaces it.
+                    questionPushes != questionPushesAtStart && s.questions is Loadable.Ready -> s.questions
+                    q is HubResult.Ok -> Loadable.Ready(q.value)
+                    // An old server has no C38: the tab simply stays empty.
+                    q is HubResult.Failed && q.message.contains("method does not exist", ignoreCase = true) -> Loadable.Ready(emptyList())
+                    else -> s.questions.keepOrFail()
+                },
             )
         }
+        if (questionPushes != questionPushesAtStart && q is HubResult.Ok) relistQuestions()
     }
 
     private fun <T> Loadable<T>.keepOrFail(): Loadable<T> = if (this is Loadable.Ready) this else Loadable.Failed
@@ -216,10 +258,80 @@ class MetaPanelViewModel(
             s.copy(
                 agents = if (s.agents is Loadable.Failed) Loadable.Loading else s.agents,
                 plans = if (s.plans is Loadable.Failed) Loadable.Loading else s.plans,
+                questions = if (s.questions is Loadable.Failed) Loadable.Loading else s.questions,
             )
         }
         viewModelScope.launch { refresh() }
     }
+
+    // ---- S10.g questions ----
+
+    /**
+     * One pushed turn. An open question is added (or replaced by id); an answered one is dropped. A turn that lost its question
+     * (withdrawn) is dropped by turn id. A turn whose card is drawn inside an A2UI surface (`questionEmbedded`) carries no question on
+     * the wire, so the list is fetched again instead.
+     */
+    private fun applyTurn(turn: TurnDto) {
+        val q = turn.question
+        if (q == null && turn.questionEmbedded) {
+            viewModelScope.launch { relistQuestions() }
+            return
+        }
+        // Most pushed turns have nothing to do with questions: leave those alone (and do not invalidate an in-flight list).
+        if (q == null && (_state.value.questions as? Loadable.Ready)?.value?.none { it.turnId == turn.id } != false) return
+        questionPushes++
+        _state.update { s ->
+            val list = (s.questions as? Loadable.Ready)?.value ?: return@update s
+            val kept = list.filterNot { it.question.id == q?.id || (q == null && it.turnId == turn.id) }
+            if (q == null || q.answer != null) return@update s.copy(questions = Loadable.Ready(kept))
+            val row = PendingQuestionDto(turn.id, turn.assistantText.orEmpty().trim().take(QUESTION_PREVIEW_CHARS), turn.startedUtc, q)
+            val at = list.indexOfFirst { it.question.id == q.id }
+            s.copy(questions = Loadable.Ready(if (at >= 0) list.toMutableList().also { it[at] = row } else kept + row))
+        }
+    }
+
+    /** A fresh list replaces the held one; a push during the call makes it stale, so it is fetched again. */
+    private suspend fun relistQuestions() {
+        repeat(RELIST_TRIES) { // ponytail: under a steady push storm the push-merged list is kept after 3 tries
+            val pushesAtStart = questionPushes
+            val r = hub.listPendingQuestions(sessionId) as? HubResult.Ok ?: return
+            if (questionPushes == pushesAtStart) {
+                _state.update { it.copy(questions = Loadable.Ready(r.value)) }
+                return
+            }
+        }
+    }
+
+    private fun dropQuestion(questionId: String) {
+        questionPushes++
+        _state.update { s ->
+            s.copy(
+                questions = (s.questions as? Loadable.Ready)?.let { Loadable.Ready(it.value.filterNot { r -> r.question.id == questionId }) } ?: s.questions,
+                questionSubmitting = s.questionSubmitting - questionId,
+                questionErrors = s.questionErrors - questionId,
+                expandedQuestion = s.expandedQuestion?.takeIf { it != questionId },
+            )
+        }
+    }
+
+    fun onToggleQuestion(questionId: String) = _state.update { it.copy(expandedQuestion = if (it.expandedQuestion == questionId) null else questionId) }
+
+    /** Same call and rules as S7: the row disappears on success, or when it was answered elsewhere first. */
+    fun onAnswerQuestion(questionId: String, selected: List<String>, customText: String?) {
+        if (questionId in _state.value.questionSubmitting) return
+        val custom = customText?.takeIf { it.isNotBlank() }
+        _state.update { it.copy(questionSubmitting = it.questionSubmitting + questionId, questionErrors = it.questionErrors - questionId) }
+        viewModelScope.launch {
+            val r = hub.answerQuestion(sessionId, questionId, selected, custom)
+            if (r is HubResult.Ok || (r is HubResult.Failed && r.message.contains("already answered", ignoreCase = true))) dropQuestion(questionId)
+            else _state.update { it.copy(questionSubmitting = it.questionSubmitting - questionId, questionErrors = it.questionErrors + questionId) }
+        }
+    }
+
+    /** Closes the panel and asks S6 to scroll to that turn. */
+    fun onShowQuestionInChat(turnId: String) = _state.update { it.copy(panelOpen = false, planSheet = null, scrollToTurn = turnId) }
+
+    fun onScrolledToTurn() = _state.update { it.copy(scrollToTurn = null) }
 
     fun onTogglePanel() = if (_state.value.panelOpen) onClosePanel() else _state.update { it.copy(panelOpen = true) }
 
@@ -413,6 +525,11 @@ class MetaPanelActions(
     val onOpenPlan: (PlanDto) -> Unit,
     val onRetryPlan: () -> Unit,
     val onDismissPlan: () -> Unit,
+    // S10.g questions; defaults keep previews and tests simple
+    val onToggleQuestion: (String) -> Unit = {},
+    val onAnswerQuestion: (String, List<String>, String?) -> Unit = { _, _, _ -> },
+    val onShowQuestionInChat: (String) -> Unit = {},
+    val onScrolledToTurn: () -> Unit = {},
     /** Card or nested row tap: open that agent's session log (read-only S6). Navigation, so the route supplies it. */
     val onOpenAgent: (AgentNodeDto) -> Unit = {},
     // Comment batches (S10.f1-f3 plan, S6 chat); defaults keep previews and tests simple
@@ -442,6 +559,10 @@ fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaP
     onOpenPlan = ::onOpenPlan,
     onRetryPlan = ::onRetryPlan,
     onDismissPlan = ::onDismissPlan,
+    onToggleQuestion = ::onToggleQuestion,
+    onAnswerQuestion = ::onAnswerQuestion,
+    onShowQuestionInChat = ::onShowQuestionInChat,
+    onScrolledToTurn = ::onScrolledToTurn,
     onOpenAgent = onOpenAgent,
     onCommentStart = ::onCommentStart,
     onCommentHeader = ::onCommentHeader,

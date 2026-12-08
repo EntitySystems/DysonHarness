@@ -13,6 +13,11 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.protocol.SessionDto
@@ -173,6 +178,78 @@ class WorkDirDrawerUiTest {
         open = true
         compose.waitForIdle()
         compose.onNodeWithTag("S11").assertIsDisplayed()
+    }
+
+    private fun edgeHost(open: androidx.compose.runtime.MutableState<Boolean>) = compose.setContent {
+        DysonTheme {
+            WorkDirDrawerHost(
+                open = open.value, onClose = { open.value = false }, onOpen = { open.value = true },
+                drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) },
+                content = { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) { androidx.compose.material3.Text("body") } },
+            )
+        }
+    }
+
+    @Test
+    fun aRightwardDragFromTheLeftEdgeStripOpensTheDrawer() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        edgeHost(open)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(1f, centerY), androidx.compose.ui.geometry.Offset(width + 120f, centerY)) } // a real drag leaves the 32 dp strip
+        compose.waitForIdle()
+        assertEquals(true, open.value)
+        compose.onNodeWithTag("S11").assertIsDisplayed()
+        compose.onAllNodesWithTag("S6.a.edge").assertCountEquals(0) // the strip steps aside while the drawer is open
+    }
+
+    @Test
+    fun aTapOrVerticalOrLeftwardDragOnTheEdgeStripKeepsTheDrawerClosedAndReachesTheContent() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        var taps = 0
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(
+                    open = open.value, onClose = { open.value = false }, onOpen = { open.value = true },
+                    drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) },
+                    content = { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body").clickable { taps++ }) },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { swipeLeft() }
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(4f, centerY - 60f), androidx.compose.ui.geometry.Offset(8f, centerY + 60f)) }
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { click(androidx.compose.ui.geometry.Offset(4f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        // The strip only excludes the system gesture: nothing was consumed, so the chat saw all three gestures (short drags read as taps here).
+        assertEquals(3, taps)
+    }
+
+    @Test
+    fun withoutOnOpenThereIsNoEdgeStripAndAnEdgeDragDoesNothing() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(open.value, { open.value = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) }, onOpen = null) {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body"))
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.a.edge").assertCountEquals(0)
+        compose.onNodeWithTag("body").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(1f, centerY), androidx.compose.ui.geometry.Offset(200f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+    }
+
+    @Test
+    fun aRightwardDragInTheMiddleOfTheContentDoesNotOpenTheDrawer() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        edgeHost(open)
+        compose.waitForIdle()
+        compose.onNodeWithText("body").performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
     }
 
     /** Host open from the start, [open] mirrors AppNav's menuOpen; picks close it like AppNav does. */

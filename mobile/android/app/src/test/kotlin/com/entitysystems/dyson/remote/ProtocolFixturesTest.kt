@@ -89,6 +89,7 @@ class ProtocolFixturesTest {
         },
         "hub-meta-agents.json" to { s -> DysonJson.decodeFromString<MetaAgentsDto>(s) },
         "hub-plans.json" to { s -> DysonJson.decodeFromString<List<PlanDto>>(s) },
+        "hub-pending-questions.json" to { s -> DysonJson.decodeFromString<List<com.entitysystems.dyson.remote.protocol.PendingQuestionDto>>(s) },
         "hub-plan.json" to { s -> DysonJson.decodeFromString<PlanDetailDto>(s) },
         "hub-session-model.json" to { s -> DysonJson.decodeFromString<SessionModelDto>(s) },
         "hub-send-prompt-images-args.json" to { s ->

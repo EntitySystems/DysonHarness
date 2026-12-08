@@ -57,6 +57,10 @@ public sealed class DysonRemoteHub(
     public async Task<MetaAgentsDto> ListMetaAgents(Guid sessionId) =>
         Unwrap(await facade.ListMetaAgentsAsync(sessionId, Context.ConnectionAborted));
 
+    /// <summary>C38. Open question cards of a Meta root, oldest first. Errors: <c>not_meta_session</c>, <c>unknown_session</c>.</summary>
+    public async Task<IReadOnlyList<PendingQuestionDto>> ListPendingQuestions(Guid sessionId) =>
+        Unwrap(await facade.ListPendingQuestionsAsync(sessionId, Context.ConnectionAborted));
+
     public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
         Unwrap(await facade.ListPlansAsync(workDirectoryId, Context.ConnectionAborted));
 

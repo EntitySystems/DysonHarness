@@ -6,6 +6,11 @@ import com.entitysystems.dyson.remote.net.HostEndpoint
 import com.entitysystems.dyson.remote.net.HttpClients
 import com.entitysystems.dyson.remote.storage.HostStore
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -81,13 +86,17 @@ class HttpRangeFetch(
 }
 
 /**
- * A seekable [MediaDataSource] over the PC's media endpoint. `readAt` is served from aligned [windowBytes] windows (512 KiB) kept in a
- * small LRU ring ([windowCount], 4 = 2 MiB), so sequential reads cost one request per window and a seek far ahead fetches only the
- * window at the new position, never the file up to it. [getSize] comes from the first response (Content-Range total, or the
+ * A seekable [MediaDataSource] over the PC's media endpoint. `readAt` is served from aligned [windowBytes] windows (1 MiB) kept in a
+ * small LRU ring ([windowCount], 8 = 8 MiB), so sequential reads cost one request per window and a seek far ahead fetches only the
+ * window at the new position, never the file up to it. Root cause of the buffering: `MediaPlayer` calls `readAt` synchronously and
+ * buffers little itself, so every window used to be a full blocking HTTP round trip on the player's own thread. After each window
+ * [readAhead] following windows are fetched in the background (two workers, so requests overlap on the pinned client's kept-alive
+ * connections); a read that reaches a window already in flight waits for it instead of fetching twice. A failed prefetch is
+ * dropped silently: the foreground read retries it and owns the 404 token refresh. [getSize] comes from the first response (Content-Range total, or the
  * Content-Length of a 200). 416 / past the end is -1; network errors throw [IOException] (the player's error path).
  * A 404 calls [refreshToken] (GetWorkFile for a fresh media token) and retries that window once; a second 404 is an error.
  * The calls block the player's own thread, as [MediaDataSource] expects; [refreshToken] runs under `runBlocking` on that thread.
- * ponytail: one in-flight request at a time per reader and no read-ahead; raise [windowBytes] if slow links stutter.
+ * ponytail: read-ahead is a fixed window count, not adaptive to bitrate or link speed; make it time-based if slow links stutter.
  */
 class RangeDataSource(
     private val fetcher: RangeFetch,
@@ -95,11 +104,16 @@ class RangeDataSource(
     private val refreshToken: suspend () -> String?,
     private val windowBytes: Int = WINDOW_BYTES,
     windowCount: Int = WINDOW_COUNT,
+    private val readAhead: Int = READ_AHEAD,
 ) : MediaDataSource() {
     @Volatile private var token = mediaToken
     @Volatile private var total = -1L
     @Volatile private var closed = false
+    /** After a failed prefetch (network error, expired token) read-ahead pauses briefly instead of re-requesting on every readAt. */
+    @Volatile private var prefetchPausedUntil = 0L
     private val windows = LruCache<Long, ByteArray>(windowCount)
+    private val inFlight = ConcurrentHashMap<Long, Future<*>>()
+    private val pool: ExecutorService? = if (readAhead > 0) Executors.newFixedThreadPool(PREFETCH_THREADS) { r -> Thread(r, "media-readahead").apply { isDaemon = true } } else null
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (closed) throw IOException("closed")
@@ -128,12 +142,56 @@ class RangeDataSource(
 
     override fun close() {
         closed = true
+        // shutdownNow drops queued tasks without completing their futures: cancel them so a reader blocked in awaitInFlight wakes up.
+        inFlight.values.forEach { it.cancel(true) }
+        pool?.shutdownNow()
         windows.evictAll()
     }
 
-    /** The window [index] from the ring or the PC; null = at or past the end of the file. */
+    /** The window [index] from the ring or the PC, then the next [readAhead] windows are queued; null = at or past the end of the file. */
     private fun window(index: Long): ByteArray? {
-        windows.get(index)?.let { return it }
+        val w = windows.get(index) ?: awaitInFlight(index) ?: load(index)
+        if (w != null) prefetchAhead(index)
+        return w
+    }
+
+    private fun awaitInFlight(index: Long): ByteArray? {
+        inFlight[index]?.let { runCatching { it.get() } } // its failure is the foreground's to retry
+        return windows.get(index) // also covers a prefetch that landed between the ring miss and here
+    }
+
+    private fun prefetchAhead(index: Long) {
+        val pool = pool ?: return
+        if (System.currentTimeMillis() < prefetchPausedUntil) return
+        for (next in index + 1..index + readAhead) {
+            val known = total
+            if (known >= 0 && next * windowBytes >= known) return
+            if (windows.get(next) != null || closed) continue
+            try {
+                inFlight.computeIfAbsent(next) {
+                    pool.submit {
+                        try {
+                            val r = fetcher.fetch(token, next * windowBytes, next * windowBytes + windowBytes - 1)
+                            if (r is RangeResult.Bytes && !closed) {
+                                r.total?.let { total = it }
+                                if (r.data.isNotEmpty()) windows.put(next, r.data)
+                            } else if (r is RangeResult.NotFound) {
+                                prefetchPausedUntil = System.currentTimeMillis() + PREFETCH_PAUSE_MS
+                            }
+                        } catch (_: IOException) {
+                            prefetchPausedUntil = System.currentTimeMillis() + PREFETCH_PAUSE_MS
+                        } finally {
+                            inFlight.remove(next)
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                return // closed meanwhile; the next readAt throws "closed"
+            }
+        }
+    }
+
+    private fun load(index: Long): ByteArray? {
         val start = index * windowBytes
         val known = total
         if (known >= 0 && start >= known) return null
@@ -161,8 +219,11 @@ class RangeDataSource(
     }
 
     companion object {
-        const val WINDOW_BYTES = 512 * 1024
-        const val WINDOW_COUNT = 4
+        const val WINDOW_BYTES = 1024 * 1024
+        const val WINDOW_COUNT = 8
+        const val READ_AHEAD = 4
+        private const val PREFETCH_THREADS = 2
+        private const val PREFETCH_PAUSE_MS = 2000L
 
         /** The app's source for one file: pinned client, current address and bearer token from the [hostStore]. Null = host or token unknown. */
         suspend fun create(

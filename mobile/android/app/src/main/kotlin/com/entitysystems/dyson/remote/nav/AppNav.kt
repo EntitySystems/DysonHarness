@@ -334,6 +334,7 @@ private fun ConversationRoute(
                         hub = container.hub.asMetaPanelHub(),
                         agentEvents = container.bus.subscribe(Topics.metaAgents(sessionId)),
                         planEvents = container.bus.subscribe(Topics.plans(workDirId)),
+                        sessionEvents = container.bus.subscribe(Topics.session(sessionId)),
                         connState = container.hubManager.state,
                         connectedEpoch = container.hubManager.connectedEpoch,
                         appScope = container.appScope,
@@ -437,6 +438,8 @@ private fun ConversationRoute(
     WorkDirDrawerHost(
         open = menuOpen,
         onClose = { menuOpen = false },
+        // Not while the Meta panel is open: the edge would open the drawer under it, and back would close the panel first.
+        onOpen = if (meta?.state?.panelOpen == true) null else ({ menuOpen = true }),
         drawerContent = {
             WorkDirDrawerSheet(
                 hostName = conn.hostName,
