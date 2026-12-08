@@ -222,6 +222,8 @@ else
                                 @onmousedown:preventDefault="true"
                                 @onmousedown:stopPropagation="true"
                                 @onmouseup:stopPropagation="true"
+                                title="Comment on selection"
+                                aria-label="Comment on selection"
                                 @onclick="CommentSelection"
                                 @onclick:stopPropagation="true">Comment</button>
                     }
@@ -264,6 +266,7 @@ else
     private ElementReference _backdropEl;
     private ElementReference _contentEl;
     private TextCommentSelection? _selection;
+    private DotNetObjectReference<FileViewerOverlay>? _self;
     private string? _submitError;
     private readonly List<FileComment> _comments = [];
     private CommentDraft? _draft;
@@ -546,7 +549,20 @@ else
     private async Task ReadSelectionAsync()
     {
         _selection = await TextCommentJs.ReadAsync(Js, _contentEl);
+        if (_selection is not null)
+            await TextCommentJs.WatchAsync(Js, _contentEl, _self ??= DotNetObjectReference.Create(this));
     }
+
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the selection is collapsed, left the viewer, or Esc was pressed.</summary>
+    [JSInvokable]
+    public Task SelectionGone() => InvokeAsync(() =>
+    {
+        if (_selection is null)
+            return;
+
+        _selection = null;
+        StateHasChanged();
+    });
 
     private Task OnContentKeyUpAsync(KeyboardEventArgs e) =>
         e.ShiftKey || e.Key.StartsWith("Arrow", StringComparison.Ordinal) ? ReadSelectionAsync() : Task.CompletedTask;
@@ -802,5 +818,11 @@ else
     {
         _hostSub?.Dispose();
         _hostSub = null;
+        if (_self is not null)
+        {
+            _self.Dispose();
+            _self = null;
+            _ = TextCommentJs.UnwatchAsync(Js, _contentEl); // async, capped, benign failures swallowed
+        }
     }
 }
