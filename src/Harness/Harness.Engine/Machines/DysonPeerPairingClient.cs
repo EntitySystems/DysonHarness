@@ -21,7 +21,8 @@ public sealed class DysonPairingGrant(string token, Guid deviceId)
 /// <summary>
 /// Client half of the pairing handshake (<c>POST /api/remote/auth/requests</c>, poll, <c>DELETE</c> on cancel), over the
 /// transport's pinned HTTP. Errors: <c>denied</c>, <c>expired</c>, <c>cancelled</c>, <c>too_many_pending</c>,
-/// <c>ticket_lost</c> (the peer forgot the ticket: start over, never retry the same one), <c>unreachable</c>, <c>invalid_request</c>.
+/// <c>ticket_lost</c> (the peer forgot the ticket: start over, never retry the same one), <c>unreachable</c>, <c>invalid_request</c>,
+/// <c>desktop_unsupported</c> (a host older than C39 answers <c>400 invalid_request</c> with a <c>platform</c> detail).
 /// </summary>
 public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
 {
@@ -32,6 +33,7 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
     public const string TicketLostError = "ticket_lost";
     public const string UnreachableError = "unreachable";
     public const string InvalidRequestError = "invalid_request";
+    public const string DesktopUnsupportedError = "desktop_unsupported";
 
     private const int MaxTransientPollFailures = 3;
     private static readonly TimeSpan MaxPollDelay = TimeSpan.FromSeconds(30);
@@ -126,7 +128,7 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 return Fail<(DysonPairingTicket, int)>(TooManyPendingError);
             if (response.StatusCode == HttpStatusCode.BadRequest)
-                return Fail<(DysonPairingTicket, int)>(InvalidRequestError);
+                return Fail<(DysonPairingTicket, int)>(await BadRequestErrorAsync(response, ct).ConfigureAwait(false));
             if (response.StatusCode != HttpStatusCode.Created)
                 return Fail<(DysonPairingTicket, int)>(UnreachableError);
 
@@ -145,6 +147,22 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
         catch (Exception ex) when (IsTransient(ex, ct))
         {
             return Fail<(DysonPairingTicket, int)>(UnreachableError);
+        }
+    }
+
+    // A pre-C39 host (2026.12.211 and older) answers {"title":"invalid_request","detail":"platform must be \"android\" or \"ios\"."}.
+    private static async Task<string> BadRequestErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = await ReadJsonAsync(response, ct).ConfigureAwait(false);
+            return Str(doc.RootElement, "detail")?.StartsWith("platform", StringComparison.Ordinal) == true
+                ? DesktopUnsupportedError
+                : InvalidRequestError;
+        }
+        catch (Exception ex) when (IsTransient(ex, ct))
+        {
+            return InvalidRequestError;
         }
     }
 

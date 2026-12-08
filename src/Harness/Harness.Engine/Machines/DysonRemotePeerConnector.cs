@@ -5,11 +5,15 @@ using Microsoft.Extensions.Logging;
 
 namespace DysonHarness;
 
-/// <summary>What the connector needs from the host app (all resolved lazily; the app version lives in the UI project).</summary>
+/// <summary>
+/// What the connector needs from the host app (all resolved lazily; the app version lives in the UI project).
+/// <c>LocalFingerprint</c> is this instance's serving remote-access certificate (null while it does not listen).
+/// </summary>
 public sealed record DysonRemotePeerConnectorOptions(
     Func<CancellationToken, Task<string?>> LocalInstallId,
     Func<CancellationToken, Task<string>> LocalDisplayName,
-    Func<string> AppVersion);
+    Func<string> AppVersion,
+    Func<string?>? LocalFingerprint = null);
 
 /// <summary>A paired peer for the UI list: the stored row plus its live connection state. Never carries the token.</summary>
 public sealed record DysonRemotePeerView(
@@ -119,6 +123,10 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
             : Result<IReadOnlyList<DysonRemotePeerView>, string>.AsValue(listed.Value.Select(View).ToList());
     }
 
+    /// <summary>True when a discovered row serves this instance's own certificate (discovery already drops this install id).</summary>
+    public bool IsThisInstance(DysonPeerAnnouncement announcement) =>
+        announcement.Info is { } info && IsSelf(info, null, _options.LocalFingerprint?.Invoke());
+
     public DysonMachineConnectionState GetState(Guid peerId) =>
         _registry.Get(DysonMachineId.Remote(peerId)) is { IsSuccess: true } machine
             ? machine.Value.State
@@ -159,7 +167,7 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
             return Result<(DysonPeerInfo, Guid), string>.AsError(DysonLanHubTransport.UnsupportedApiError);
         if (!Guid.TryParse(info.PeerId, out var peerId) || peerId == Guid.Empty)
             return Result<(DysonPeerInfo, Guid), string>.AsError("invalid_info");
-        if (await IsSelfAsync(info.PeerId, ct).ConfigureAwait(false))
+        if (await IsSelfAsync(info, ct).ConfigureAwait(false))
             return Result<(DysonPeerInfo, Guid), string>.AsError(SelfPeerError);
         return Result<(DysonPeerInfo, Guid), string>.AsValue((info, peerId));
     }
@@ -285,7 +293,7 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
             return Settle(peerId, DysonMachineConnectionState.IdentityChanged, DysonLanHubTransport.IdentityChangedError);
         if (info.Api != SupportedApi)
             return Settle(peerId, DysonMachineConnectionState.Offline, DysonLanHubTransport.UnsupportedApiError);
-        if (await IsSelfAsync(info.PeerId, ct).ConfigureAwait(false))
+        if (await IsSelfAsync(info, ct).ConfigureAwait(false))
             return Settle(peerId, DysonMachineConnectionState.Offline, SelfPeerError);
 
         var channel = await transport.ConnectAsync(endpoint, row.Fingerprint, opened.Value, ct).ConfigureAwait(false);
@@ -491,11 +499,16 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
 
     private IDysonPeerTransport? TransportFor(DysonPeerEndpoint endpoint) => _transports.FirstOrDefault(t => t.CanReach(endpoint));
 
-    private async Task<bool> IsSelfAsync(string peerId, CancellationToken ct)
-    {
-        var self = await _options.LocalInstallId(ct).ConfigureAwait(false);
-        return self is not null && string.Equals(self.Trim(), peerId, StringComparison.OrdinalIgnoreCase);
-    }
+    private async Task<bool> IsSelfAsync(DysonPeerInfo info, CancellationToken ct) =>
+        IsSelf(info, await _options.LocalInstallId(ct).ConfigureAwait(false), _options.LocalFingerprint?.Invoke());
+
+    /// <summary>
+    /// This running instance: same install id or same serving certificate. Another Dyson on the same PC has its own data root, so its
+    /// own id and certificate, and is not self: it may be paired.
+    /// </summary>
+    internal static bool IsSelf(DysonPeerInfo info, string? localInstallId, string? localFingerprint) =>
+        (!string.IsNullOrWhiteSpace(localInstallId) && string.Equals(localInstallId.Trim(), info.PeerId, StringComparison.OrdinalIgnoreCase))
+        || (!string.IsNullOrWhiteSpace(localFingerprint) && string.Equals(localFingerprint.Trim(), info.Fingerprint, StringComparison.OrdinalIgnoreCase));
 
     private async Task<DysonPeerEndpoint?> RediscoverAsync(Guid peerId, CancellationToken ct)
     {

@@ -223,7 +223,8 @@ public static class DysonUiWebHost
                         .GetSettingAsync(DysonAppSettingKeys.RemoteAccessDisplayName, ct).ConfigureAwait(false);
                     return name.IsSuccess && !string.IsNullOrWhiteSpace(name.Value) ? name.Value.Trim() : Environment.MachineName;
                 },
-                () => DysonAppVersionInfo.Local.Version));
+                () => DysonAppVersionInfo.Local.Version,
+                () => sp.GetService<global::Harness.UI.Remote.DysonRemoteAccessHost>()?.Fingerprint));
             builder.Services.AddSingleton<DysonRemotePeerConnector>();
         }
         builder.Services.AddSingleton<DysonGitRepoChangePublisher>();

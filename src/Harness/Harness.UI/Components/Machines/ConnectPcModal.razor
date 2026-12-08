@@ -107,14 +107,16 @@
                     @foreach (var a in _found)
                     {
                         var paired = _peers.Any(p => string.Equals(p.PeerId.ToString("D"), a.Endpoint.PeerId, StringComparison.OrdinalIgnoreCase));
+                        var self = _connector.IsThisInstance(a);
                         <div class="connect-pc__row" @key="a.Endpoint.PeerId">
                             <div class="connect-pc__row-text">
                                 <span class="connect-pc__name">@(a.Info?.Name ?? a.Endpoint.Host)</span>
                                 <span class="connect-pc__meta mono" title="@a.Info?.Fingerprint">@a.Endpoint.Host:@a.Endpoint.Port · @DysonRemotePeerText.ShortFingerprint(a.Info?.Fingerprint)</span>
                             </div>
-                            <button type="button" class="btn btn-sm btn-primary" disabled="@(paired || _pairing is not null)"
+                            <button type="button" class="btn btn-sm btn-primary" disabled="@(paired || self || _pairing is not null)"
+                                    title="@(self ? DysonRemotePeerText.Describe(DysonRemotePeerConnector.SelfPeerError) : null)"
                                     @onclick="() => PairAsync(a.Endpoint, a.Info?.Name ?? a.Endpoint.Host, a.Info?.Fingerprint)">
-                                @(paired ? "Paired" : "Pair")
+                                @(self ? "This Dyson" : paired ? "Paired" : "Pair")
                             </button>
                         </div>
                     }

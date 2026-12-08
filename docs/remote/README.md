@@ -394,6 +394,11 @@ Discovery: the client browses `_dysonharness._tcp` through the OS responder (Win
 4. Client: work-directory switcher → Connect to PC → pick the mDNS row or enter `127.0.0.1:<port>` → Pair. Manual entry first shows the host's certificate fingerprint: compare it with Settings → Remote access on the host, then Confirm and pair (an mDNS row is checked against its TXT `fp` automatically). Check the 6-digit code matches and Allow on the host.
 5. Open the host's work directory from the client.
 
+### Troubleshooting pairing
+
+- **"That PC runs an older Dyson that can't pair with desktops yet."** The host predates C39 (stable 2026.12.211 and older). It answers `400` `application/problem+json` with `title: "invalid_request"` and `detail: "platform must be \"android\" or \"ios\"."`; the client maps a `platform…` detail to `desktop_unsupported`. Update Dyson on the host. Any other `400` stays `invalid_request` ("…It may run an older Dyson…").
+- **"That's this Dyson."** The target is this running instance: same install id or the same certificate fingerprint as this instance's Settings → Remote access (`DysonRemotePeerConnector.IsSelf`). The mDNS row's button reads "This Dyson" and is disabled. Another Dyson on the same PC (installed copy vs a debug build, each with its own data root) has its own id and certificate and can be paired.
+
 ### Future transports (intent)
 
 Not designed or built; this records the direction so the seams stay clean. A new way to find or reach a PC is a new `IDysonPeerDiscovery` and/or `IDysonPeerTransport` registered next to the LAN ones. The master machines, the UI and this hub contract stay unchanged, because they only speak the DTOs over an `IDysonPeerChannel`. Candidate providers:

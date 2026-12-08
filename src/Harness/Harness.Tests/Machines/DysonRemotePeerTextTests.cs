@@ -43,6 +43,25 @@ public class DysonRemotePeerTextTests
     }
 
     [Fact]
+    public void Old_host_rejection_says_update_dyson()
+    {
+        Assert.Contains("Update Dyson on that PC", DysonRemotePeerText.Describe(DysonPeerPairingClient.DesktopUnsupportedError));
+        Assert.Contains("older Dyson", DysonRemotePeerText.Describe(DysonPeerPairingClient.InvalidRequestError));
+    }
+
+    [Fact]
+    public void IsSelf_matches_install_id_or_own_certificate_only()
+    {
+        var info = new DysonPeerInfo("57f8f24b-b3fc-4451-bfb6-c330023c8fb0", "PC", "1", 1, "6f9236fc" + new string('a', 56));
+
+        Assert.True(DysonRemotePeerConnector.IsSelf(info, null, "6F9236FC" + new string('A', 56)));
+        Assert.True(DysonRemotePeerConnector.IsSelf(info, "57F8F24B-B3FC-4451-BFB6-C330023C8FB0", null));
+        // Another instance on the same PC: own id and certificate.
+        Assert.False(DysonRemotePeerConnector.IsSelf(info, Guid.NewGuid().ToString(), new string('b', 64)));
+        Assert.False(DysonRemotePeerConnector.IsSelf(info, null, null));
+    }
+
+    [Fact]
     public void Formats_code_and_fingerprint()
     {
         Assert.Equal("123 456", DysonRemotePeerText.FormatCode("123456"));

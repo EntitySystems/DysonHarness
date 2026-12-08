@@ -146,4 +146,16 @@ public sealed class DysonPeerPairingClientTests
         Assert.Null(ticket);
         Assert.Single(handler.Requests);
     }
+
+    [Theory]
+    // The exact body a 2026.12.211 host (pre-C39) returns for platform "desktop".
+    [InlineData("""{"title":"invalid_request","status":400,"detail":"platform must be \"android\" or \"ios\"."}""", DysonPeerPairingClient.DesktopUnsupportedError)]
+    [InlineData("""{"title":"invalid_request","status":400,"detail":"deviceName must be 1-64 characters."}""", DysonPeerPairingClient.InvalidRequestError)]
+    [InlineData("not json", DysonPeerPairingClient.InvalidRequestError)]
+    public async Task A_400_create_names_an_old_host_by_its_platform_detail(string body, string expected)
+    {
+        var (result, _, _) = await RunAsync(() => Json(HttpStatusCode.BadRequest, body));
+
+        Assert.Equal(expected, result.Error);
+    }
 }
