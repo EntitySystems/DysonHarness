@@ -4,15 +4,17 @@
  *
  * read(root) returns {text, key, startLine, endLine, top, left} when the selection is non-blank and
  * lies inside ONE [data-comment-key] element under root; otherwise null. Leading/trailing parts of the
- * selection that are only chrome (whitespace, buttons, aria-hidden, user-select:none such as the bubble
- * header and per-bubble Comment pill) are tolerated and clamped away.
+ * selection that are only chrome (whitespace, or user-select:none such as the bubble header and the
+ * per-bubble Comment pill, which Selection.toString() leaves out too) are tolerated and clamped away.
  * Lines come from [data-line] (code) or [data-start-line]/[data-end-line] (markdown block);
  * null when absent. top/left are px relative to root (the floating button anchor, at the selection end;
- * flipped above the selection when it would fall below the nearest scroller's visible bottom).
+ * flipped above the selection when it would fall below the nearest scroller's visible bottom, and kept
+ * inside the visible area).
  *
- * watch(root, dotnetRef) is called after a non-null read: when the selection stops being readable
- * (collapsed, moved outside root, or Esc, which also clears it) it calls dotnetRef.SelectionGone() once
- * and disarms. unwatch() disarms without calling back.
+ * watch(root, dotnetRef) is called after a non-null read: when the selection stops being readable or
+ * changes to other text (collapsed, moved outside root, re-selected without a mouseup, or Esc, which also
+ * clears it) it calls dotnetRef.SelectionGone(text) once with the text it was watching, and disarms.
+ * unwatch(root) disarms without calling back.
  */
 window.dysonTextComment = {
   read: function (root) {
@@ -78,10 +80,12 @@ window.dysonTextComment = {
     var gap = 6;
     var btnH = 28;
     var btnW = 90;
-    var top = Math.round(last.bottom - rr.top + root.scrollTop + gap);
-    if (last.bottom + gap + btnH > this._visibleBottom(root)) {
-      top = Math.round(first.top - rr.top + root.scrollTop - gap - btnH);
-    }
+    var vis = this._visible(root);
+    var y = last.bottom + gap; // viewport px
+    if (y + btnH > vis.bottom) y = first.top - gap - btnH;
+    // A selection taller than the view: keep the button reachable.
+    y = Math.max(vis.top + gap, Math.min(y, vis.bottom - btnH - gap));
+    var top = Math.round(y - rr.top + root.scrollTop);
     var left = Math.round(Math.max(0, Math.min(last.right - rr.left + root.scrollLeft - btnW, root.clientWidth - 110)));
     return {
       text: text,
@@ -101,20 +105,25 @@ window.dysonTextComment = {
   _watchers: [],
 
   watch: function (root, ref) {
-    this.unwatch(root);
     if (!root || !ref) return;
+    this.unwatch(root);
     var self = this;
+    // Baseline taken now: the selection may already have changed since Blazor's read (two round trips).
+    var base = this.read(root);
+    var sig = base ? base.key + "\n" + base.text : null;
     var w = { root: root, raf: 0 };
     var gone = function () {
       if (self._watchers.indexOf(w) < 0) return;
       self.unwatch(root);
-      ref.invokeMethodAsync("SelectionGone").catch(function () { /* disposed component / lost circuit */ });
+      ref.invokeMethodAsync("SelectionGone", base ? base.text : null).catch(function () { /* disposed component / lost circuit */ });
     };
     w.onSel = function () {
       if (w.raf) return;
       w.raf = requestAnimationFrame(function () {
         w.raf = 0;
-        if (self._watchers.indexOf(w) >= 0 && !self.read(root)) gone();
+        if (self._watchers.indexOf(w) < 0) return;
+        var now = self.read(root);
+        if (!now || now.key + "\n" + now.text !== sig) gone(); // lost, or changed without a mouseup
       });
     };
     w.onKey = function (e) {
@@ -125,14 +134,16 @@ window.dysonTextComment = {
     document.addEventListener("selectionchange", w.onSel);
     document.addEventListener("keydown", w.onKey);
     this._watchers.push(w);
+    if (!base) gone();
   },
 
-  /** Disarms the watcher on root (every watcher when root is omitted) without calling back. */
+  /** Disarms the watcher on root without calling back. A null root (detached element) is a no-op. */
   unwatch: function (root) {
+    if (!root) return;
     var keep = [];
     for (var i = 0; i < this._watchers.length; i++) {
       var w = this._watchers[i];
-      if (root && w.root !== root) { keep.push(w); continue; }
+      if (w.root !== root) { keep.push(w); continue; }
       if (w.raf) cancelAnimationFrame(w.raf);
       document.removeEventListener("selectionchange", w.onSel);
       document.removeEventListener("keydown", w.onKey);
@@ -140,7 +151,10 @@ window.dysonTextComment = {
     this._watchers = keep;
   },
 
-  /** True when every text run the range covers is blank or chrome (button, aria-hidden, user-select:none). */
+  /**
+   * True when every text run the range covers is blank or user-select:none (role label, Comment pill).
+   * Only what Selection.toString() also omits counts as chrome, so the returned text never carries it.
+   */
   _chromeOnly: function (range, root) {
     var scope = range.commonAncestorContainer;
     if (scope.nodeType !== 1) scope = scope.parentNode;
@@ -151,7 +165,6 @@ window.dysonTextComment = {
       var to = n === range.endContainer ? range.endOffset : n.data.length;
       if (!n.data.slice(from, to).trim()) continue;
       var el = n.parentElement;
-      if (el && el.closest("button,[aria-hidden='true']")) continue;
       var none = false;
       for (var p = el; p && p !== root && !none; p = p.parentElement) {
         none = getComputedStyle(p).userSelect === "none";
@@ -161,16 +174,16 @@ window.dysonTextComment = {
     return true;
   },
 
-  /** Bottom edge (viewport px) of what the user can see of root: nearest scrolling ancestor or the window. */
-  _visibleBottom: function (root) {
-    var bottom = window.innerHeight;
+  /** Top/bottom (viewport px) of what the user can see of root: nearest scrolling ancestor, within the window. */
+  _visible: function (root) {
     for (var el = root; el && el !== document.body; el = el.parentElement) {
       var oy = getComputedStyle(el).overflowY;
       if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight) {
-        return Math.min(bottom, el.getBoundingClientRect().bottom);
+        var r = el.getBoundingClientRect();
+        return { top: Math.max(0, r.top), bottom: Math.min(window.innerHeight, r.bottom) };
       }
     }
-    return bottom;
+    return { top: 0, bottom: window.innerHeight };
   },
 
   _el: function (node) {

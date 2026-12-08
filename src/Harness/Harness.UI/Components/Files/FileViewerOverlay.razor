@@ -267,6 +267,7 @@ else
     private ElementReference _contentEl;
     private TextCommentSelection? _selection;
     private DotNetObjectReference<FileViewerOverlay>? _self;
+    private bool _disposed;
     private string? _submitError;
     private readonly List<FileComment> _comments = [];
     private CommentDraft? _draft;
@@ -549,15 +550,16 @@ else
     private async Task ReadSelectionAsync()
     {
         _selection = await TextCommentJs.ReadAsync(Js, _contentEl);
-        if (_selection is not null)
+        if (_selection is not null && !_disposed)
             await TextCommentJs.WatchAsync(Js, _contentEl, _self ??= DotNetObjectReference.Create(this));
     }
 
-    /// <summary>Called by <c>dysonTextComment.watch</c> when the selection is collapsed, left the viewer, or Esc was pressed.</summary>
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the viewer, or Esc was pressed.</summary>
     [JSInvokable]
-    public Task SelectionGone() => InvokeAsync(() =>
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
     {
-        if (_selection is null)
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
             return;
 
         _selection = null;
@@ -660,6 +662,8 @@ else
             return;
         if (_draft is not null)
             CancelDraft();
+        else if (_selection is not null)
+            _selection = null; // Esc first dismisses the selection button (text-comment.js clears the selection)
         else
             Close();
     }
@@ -816,6 +820,7 @@ else
 
     public void Dispose()
     {
+        _disposed = true;
         _hostSub?.Dispose();
         _hostSub = null;
         if (_self is not null)

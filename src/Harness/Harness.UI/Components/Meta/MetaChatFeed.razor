@@ -207,6 +207,7 @@
     private ElementReference _listEl;
     private TextCommentSelection? _selection;
     private DotNetObjectReference<MetaChatFeed>? _self;
+    private bool _disposed;
     private bool _attached;
     private bool _entryScroll = true;
     private int _renderVersion;
@@ -246,15 +247,16 @@
     private async Task ReadSelectionAsync()
     {
         _selection = OnCommentRequested.HasDelegate ? await TextCommentJs.ReadAsync(Js, _listEl) : null;
-        if (_selection is not null)
+        if (_selection is not null && !_disposed)
             await TextCommentJs.WatchAsync(Js, _listEl, _self ??= DotNetObjectReference.Create(this));
     }
 
-    /// <summary>Called by <c>dysonTextComment.watch</c> when the selection is collapsed, left the list, or Esc was pressed.</summary>
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the list, or Esc was pressed.</summary>
     [JSInvokable]
-    public Task SelectionGone() => InvokeAsync(() =>
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
     {
-        if (_selection is null)
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
             return;
 
         _selection = null;
@@ -263,6 +265,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         if (_self is null)
             return;
 
