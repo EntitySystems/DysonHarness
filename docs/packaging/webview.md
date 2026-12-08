@@ -106,7 +106,7 @@ Boundary: `Harness.WindowsBrowser` only references Abstractions/Engine; it never
 | `Harness.UI` | `net10.0-windows` + `win-x64` on Windows | Blazor host (`DysonUiWebHost`); conditional WindowsBrowser ref + DI singleton |
 | `DysonHarness.UI.Windows` | `net10.0-windows` + WPF + `win-x64` (default) / `win-arm64` (`-r`) | WebView2 shell exe (`AssemblyName=DysonHarness`) |
 | `Harness.MacBrowser` | `net10.0` | `DysonMacBrowserControl` — JSON C ABI over `libDysonWebKit.dylib` |
-| `DysonHarness.UI.macOS` | `net10.0` + `osx-arm64` / `osx-x64` | WKWebView shell exe (`AssemblyName=DysonHarness`), bundled as `Dyson Harness.app` (preview: `Dyson Harness (Preview).app`) |
+| `DysonHarness.UI.macOS` | `net10.0` + `osx-arm64` (Intel `osx-x64` no longer supported) | WKWebView shell exe (`AssemblyName=DysonHarness`), bundled as `Dyson Harness.app` (preview: `Dyson Harness (Preview).app`) |
 
 ## macOS WKWebView host
 
@@ -116,7 +116,7 @@ Boundary: `Harness.WindowsBrowser` only references Abstractions/Engine; it never
 dotnet run --project src/Harness/DysonHarness.UI.macOS
 ```
 
-That builds the dylib with `swiftc -target arm64-apple-macos14` (or `x86_64-apple-macos14` when `-r osx-x64`) and opens the shell. Browser-based Blazor is still `dotnet run --project src/Harness/Harness.UI` on port 5181. Do not stop a running `DysonHarness` to free that port.
+That builds the dylib with `swiftc -target arm64-apple-macos14` and opens the shell. Browser-based Blazor is still `dotnet run --project src/Harness/Harness.UI` on port 5181. Do not stop a running `DysonHarness` to free that port.
 
 ## Remote access prompts (Windows Firewall, macOS Local Network)
 

@@ -26,14 +26,12 @@ public sealed class DysonGitHubReleaseClient(HttpClient http)
     /// <summary>Asset suffix for the existing Windows x64 MSI. Unchanged so current installs keep updating.</summary>
     public const string MsiAssetSuffix = "-win-x64.msi";
     public const string MacArm64Rid = "osx-arm64";
-    public const string MacX64Rid = "osx-x64";
 
     private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
 
-    /// <summary><c>true</c> when <paramref name="rid"/> is a macOS pkg publish rid (<c>osx-arm64</c> or <c>osx-x64</c>).</summary>
+    /// <summary><c>true</c> when <paramref name="rid"/> is the macOS pkg publish rid (<c>osx-arm64</c>; Intel <c>osx-x64</c> is no longer published).</summary>
     public static bool IsMacPkgRid(string? rid) =>
-        string.Equals(rid, MacArm64Rid, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(rid, MacX64Rid, StringComparison.OrdinalIgnoreCase);
+        string.Equals(rid, MacArm64Rid, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Asset suffix for a macOS pkg, e.g. <c>-osx-arm64.pkg</c>.</summary>
     public static string MacPkgAssetSuffix(string rid) => $"-{rid}.pkg";
