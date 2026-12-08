@@ -449,7 +449,7 @@ Settings → **Remote access** (`/settings/remote-access`, `Harness.UI/Remote/Co
 - **Paired devices** table (name, platform, created, last seen, Revoke) plus "Show revoked".
 - Copy states plainly that a paired device can run prompts, which can run tools and shells on this machine.
 - Windows hint: "If phones can't connect, allow Dyson Harness on Private networks in Windows Firewall."
-- `RemotePairingModal` (mounted in `MainLayout`) shows the oldest pending request: "**{DeviceName}** ({platform}, from {RemoteAddress}) wants to control Dyson. Code **123 456**. Check it matches your phone." with **Deny** / **Allow**. Every open circuit shows it and the first answer wins. With no circuit open (CLI host, no browser tab) the request stays `Pending` until a circuit opens or it expires after 5 minutes; there is no OS notification in v1.
+- `RemotePairingModal` (mounted in `MainLayout`) shows the oldest pending request: a device row (PC or phone icon, **{DeviceName}**, "{PC|Android|iOS} · {RemoteAddress}"), a large labelled **Pairing code** box ("123 456") with "Make sure this matches the code shown on {DeviceName}.", and a warning note that a paired PC or phone can run prompts, tools and shells on this computer, with **Deny** / **Allow**. Escape denies; the backdrop click does nothing. Every open circuit shows it and the first answer wins. With no circuit open (CLI host, no browser tab) the request stays `Pending` until a circuit opens or it expires after 5 minutes; there is no OS notification in v1.
 
 ## Settings keys and storage
 
