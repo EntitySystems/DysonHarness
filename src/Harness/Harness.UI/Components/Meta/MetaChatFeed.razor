@@ -5,6 +5,7 @@
 @using Harness.UI.Components.Shared
 @using Harness.UI.UiHost
 @using Harness.UI.Markdown
+@implements IAsyncDisposable
 @inject IJSRuntime Js
 
 <div @ref="_feedEl" class="meta-chat-feed @(DockVisible ? "has-dock" : null)" role="log" aria-label="Meta agent transcript" aria-live="polite">
@@ -177,6 +178,8 @@
                         style="top:@(selection.Top)px;left:@(selection.Left)px"
                         @onmousedown:preventDefault="true"
                         @onmouseup:stopPropagation="true"
+                        title="Comment on selection"
+                        aria-label="Comment on selection"
                         @onclick="CommentSelectionAsync">Comment</button>
             }
         </div>
@@ -203,6 +206,8 @@
     private ElementReference _jumpEl;
     private ElementReference _listEl;
     private TextCommentSelection? _selection;
+    private DotNetObjectReference<MetaChatFeed>? _self;
+    private bool _disposed;
     private bool _attached;
     private bool _entryScroll = true;
     private int _renderVersion;
@@ -242,6 +247,31 @@
     private async Task ReadSelectionAsync()
     {
         _selection = OnCommentRequested.HasDelegate ? await TextCommentJs.ReadAsync(Js, _listEl) : null;
+        if (_selection is not null && !_disposed)
+            await TextCommentJs.WatchAsync(Js, _listEl, _self ??= DotNetObjectReference.Create(this));
+    }
+
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the list, or Esc was pressed.</summary>
+    [JSInvokable]
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
+    {
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
+            return;
+
+        _selection = null;
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_self is null)
+            return;
+
+        _self.Dispose();
+        _self = null;
+        await TextCommentJs.UnwatchAsync(Js, _listEl);
     }
 
     private Task OnListKeyUpAsync(KeyboardEventArgs e) =>
