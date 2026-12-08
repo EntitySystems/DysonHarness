@@ -372,6 +372,31 @@ All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` an
 - Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
 - Push notifications. Server-side push (FCM or similar) is not planned; the Android app posts attention notifications itself, only while its process holds a connection and only for sessions it subscribed to (docs/mobile/README.md, "Background connection and notifications"). A host-wide "session needs attention" hub event would need a contract change first.
 
+## Desktop client
+
+Another DysonHarness desktop can act as a **client** of this hub, the same contract the Android and iOS apps use (plan 468). It discovers or enters a PC, pins its certificate, pairs, then works with that PC's work directories and Meta Agent. It never starts a second agent: the host runs everything and the client is a view. Client code: [api-surface.md, Master machines](../engine/api-surface.md#master-machines); pages and limits: [ui README, Remote PCs](../ui/README.md#remote-pcs-master-machines); the paired-PC table: [models.md](../storage/models.md#remote-peers-remote_peers).
+
+Additive contract items only (`api` stays 1; Android and iOS ignore them, each has a `todo` row in `mobile/PARITY.md`):
+
+- **C39:** `POST /api/remote/auth/requests` accepts `platform: "desktop"` (body fixture `auth-request-body-desktop.json`). The host's pairing modal and device list show a PC icon for it. A paired desktop is as trusted as a phone: it can run prompts, and so tools and shells, on the host.
+- **C40:** `ListScratchFiles(workDirectoryId)` and the `ScratchChanged` push, see [Meta panel](#meta-panel-additive).
+- **C41 / C42:** `GetSessionTodos` and `StopAgent`, see [Agent todos and stop](#c41-c42-agent-todos-and-stop) (kept there; not repeated here).
+
+Transport: the client uses `skipNegotiation` WebSockets with the bearer in the `Authorization` header, like iOS (`DysonLanHubTransport`, via the .NET SignalR client). It pins SHA-256 of the leaf certificate before sending anything, treats a different certificate as "server identity changed" (never replaced silently), and refuses a peer whose `api` is not 1. The token is stored sealed in the client's database. The client does not use: remote secure-data submission (answered on the host only), creating normal sessions, creating or deleting work directories, voice, the browser window, or HTML visualizations.
+
+Discovery: the client browses `_dysonharness._tcp` through the OS responder (Windows `dnsapi.dll`, macOS `libsystem_dnssd`), excludes its own install id and reads the same TXT keys as the phones. The Windows browse is the tested path; the macOS browse is implemented but unverified on a Mac. Linux has no mDNS browse (a no-op, as for the advertiser), so a Linux client enters `host:port` manually.
+
+### Future transports (intent)
+
+Not designed or built; this records the direction so the seams stay clean. A new way to find or reach a PC is a new `IDysonPeerDiscovery` and/or `IDysonPeerTransport` registered next to the LAN ones. The master machines, the UI and this hub contract stay unchanged, because they only speak the DTOs over an `IDysonPeerChannel`. Candidate providers:
+
+- **Internet proxies / reverse tunnels** to reach a PC outside the LAN.
+- **A VPN overlay** (Tailscale-like): mostly manual entry plus the same LAN transport.
+- **Bluetooth:** discovery and a low-bandwidth channel.
+- **A Dyson relay server:** rendezvous plus an end-to-end channel, where the pin and token stay end-to-end so the relay never sees the bearer.
+
+Whatever the provider, three things hold: the pin is checked before any send, the token is sealed at rest, and the hub contract is unchanged.
+
 ## Architecture
 
 Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../../rules/rules_engine_ui.md)):
@@ -379,7 +404,8 @@ Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../..
 | Where | What |
 | ----- | ---- |
 | `Harness.Engine/Remote/` | Pure domain logic: `DysonRemoteAccessService`, `DysonRemoteToken`, `DysonRemoteCertificate`, `DysonRemoteTxtRecord`, `DysonRemoteSessionFacade`, `DysonRemoteDtos`. Namespace `DysonHarness`. The facade also feeds the Meta panel (`SubscribeMetaPanelAsync`). API list: [api-surface.md](../engine/api-surface.md#remote-access) |
-| `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`. See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
+| `Harness.Engine/Machines/` | The desktop-as-client side: master machines, peer connector, pairing client, LAN transport, mDNS discovery, turn mapper ([api-surface.md](../engine/api-surface.md#master-machines)) |
+| `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`; client side `remote_peers`, `IDysonRemotePeerRepository`, migration `AddRemotePeers` ([models](../storage/models.md#remote-peers-remote_peers)). See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
 | `Harness.UI/Remote/` | Hosting and hooks only: `DysonRemoteAccessHost`, `DysonControllerNamespaceFilter`, `DysonDeviceAuthHandler`, `DysonRemoteHub` (a Meta root's `Subscribe` also hooks the Meta panel feed), `Controllers/` (remote controllers), `Controllers/UiHost/` (loopback file preview), `Mdns/` (native advertiser), `Components/` (settings page + pairing modal) |
 
 Runtime shape:
