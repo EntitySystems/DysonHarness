@@ -8,7 +8,7 @@ Package `com.entitysystems.dyson.remote`, launcher activity `.MainActivity` (che
 
 - A change to `mobile/android/**` has been merged into local `dev-bleeding-edge`. Run after the coordinator's merge, not after each worker.
 - A direct Android build the user asks to see.
-- The root Meta Agent dispatches it once per merge as an ops drone: `useWorktree` false, `claude-sonnet-5-5`, `reasoningEffort` `medium`. Batch several back-to-back merges into one restart.
+- The root Meta Agent dispatches it once per merge as an ops drone: `useWorktree` false, the latest Sonnet, `reasoningEffort` `medium`. Batch several back-to-back merges into one restart.
 
 Skip for docs-only or non-Android changes.
 

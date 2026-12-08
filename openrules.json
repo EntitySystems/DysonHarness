@@ -64,7 +64,7 @@
     {
       "Path": "rules/rules_management_model.md",
       "Mode": "AutoInclude",
-      "Description": "claude-opus-5-5 high for planning and orchestration (BeginBuildPlan coordinators, coordinator drones), highest available Opus (today claude-opus-5-5) high for all UI work (beats implementation/simple rows; mixed work counts), claude-sonnet-5-5 high for non-UI implementation, simple tasks and ops (medium for simple ops), on every root Meta Agent StartAsyncMetaAgentDrone and BeginBuildPlan; omit still selects the Settings Meta Agent Drone default; coordinator workers started with StartSubagent must be passed claude-sonnet-5-5 high explicitly, or the highest Opus high for UI slices; explores and reviews inherit the parent model",
+      "Description": "Latest Opus (highest version listed in the available models) high for planning, orchestration (BeginBuildPlan coordinators, coordinator drones) and all UI work (beats implementation/simple rows; mixed work counts), latest Sonnet high for non-UI implementation, simple tasks and ops (medium for simple ops), on every root Meta Agent StartAsyncMetaAgentDrone and BeginBuildPlan; never invent a slug; omit still selects the Settings Meta Agent Drone default; coordinator workers started with StartSubagent must be passed the latest Sonnet high explicitly, or the latest Opus high for UI slices; explores and reviews inherit the parent model",
       "Providers": ["dyson"]
     },
     {
