@@ -41,6 +41,26 @@ public class DysonLocalMasterMachineTests
             Machine = new DysonLocalMasterMachine(Facade, scopes, Bus);
         }
 
+        /// <summary>Persists a child of <paramref name="parentId"/> and serves it from the loader (hydrated when the parent loads).</summary>
+        public async Task<Guid> AddSessionAsync(Guid? parentId, string mode, int runtimeId = 1)
+        {
+            var created = await Sessions.CreateSessionAsync(new DysonSessionCreateRequest
+            {
+                RuntimeId = runtimeId,
+                ParentSessionId = parentId,
+                AgentMode = mode,
+                Title = "child",
+                SystemPromptSnapshot = "x",
+                WorkDirectoryId = WorkDirectoryId,
+            });
+            Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
+            _sessions[created.Value] = new StubSession(mode, Sessions, created.Value, runtimeId);
+            return created.Value;
+        }
+
+        /// <summary>Links a stub session under a stub parent in the live tree (what hydration does for children that survive recovery).</summary>
+        public void Link(Guid parentId, Guid childId) => _sessions[parentId].RestoreRegisteredSubagent(_sessions[childId]);
+
         public static async Task<Fixture> StartAsync()
         {
             var f = new Fixture();
@@ -172,7 +192,7 @@ public class DysonLocalMasterMachineTests
     }
 
     [Fact]
-    public async Task GetTodos_projects_the_session_todo_rows_and_StopAgent_is_not_supported_yet()
+    public async Task GetTodos_projects_the_session_todo_rows_and_StopAgent_refuses_the_root_and_unknown_ids()
     {
         await using var f = await Fixture.StartAsync();
         var created = await f.Sessions.CreateTodoAsync(new DysonSessionTodoCreateRequest
@@ -187,14 +207,67 @@ public class DysonLocalMasterMachineTests
         await using var channel = (await f.Machine.OpenMetaAsync(f.WorkDirectoryId)).Value;
 
         var todos = await channel.GetTodosAsync(f.RootId, default);
-        var stop = await channel.StopAgentAsync(Guid.NewGuid(), default);
+        var stopUnknown = await channel.StopAgentAsync(Guid.NewGuid(), default);
+        var stopRoot = await channel.StopAgentAsync(f.RootId, default);
 
         Assert.True(todos.IsSuccess, todos.IsError ? todos.Error : null);
         var todo = Assert.Single(todos.Value);
         Assert.Equal(("T1", "first", "Ongoing"), (todo.TaskCode, todo.DisplayName, todo.Status));
         Assert.Equal(["note"], todo.Comments);
-        Assert.True(stop.IsError);
-        Assert.Equal(DysonLocalMasterMachine.NotSupportedYetError, stop.Error);
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, stopUnknown.Error);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaDescendantError, stopRoot.Error);
+    }
+
+    [Fact]
+    public async Task GetSessionTodos_allows_descendants_and_refuses_sessions_outside_a_meta_tree()
+    {
+        await using var f = await Fixture.StartAsync();
+        var child = await f.AddSessionAsync(f.RootId, DysonAgentModes.Work);
+        var grandchild = await f.AddSessionAsync(child, DysonAgentModes.Work, runtimeId: 2);
+        var plain = await f.AddSessionAsync(null, DysonAgentModes.Work, runtimeId: 0);
+        Assert.True((await f.Sessions.CreateTodoAsync(new DysonSessionTodoCreateRequest
+        {
+            SessionId = grandchild, TaskCode = "G1", DisplayName = "deep", Comments = [],
+        })).IsSuccess);
+
+        var viaGrandchild = await f.Facade.GetSessionTodosAsync(grandchild);
+        var viaPlain = await f.Facade.GetSessionTodosAsync(plain);
+        var viaUnknown = await f.Facade.GetSessionTodosAsync(Guid.NewGuid());
+
+        Assert.True(viaGrandchild.IsSuccess, viaGrandchild.IsError ? viaGrandchild.Error : null);
+        Assert.Equal("G1", Assert.Single(viaGrandchild.Value).TaskCode);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaDescendantError, viaPlain.Error);
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, viaUnknown.Error);
+
+        var fixture = DysonRemoteToolCallsTests.Load<List<TodoDto>>("hub-session-todos.json", out var node);
+        Assert.Equal(["Complete", "Ongoing"], fixture.Select(t => t.Status));
+        DysonRemoteToolCallsTests.AssertSameKeys(
+            node.AsArray()[1]!, System.Text.Json.JsonSerializer.SerializeToNode(viaGrandchild.Value[0], DysonRemoteToolCallsTests.HubJson)!);
+        var args = DysonRemoteToolCallsTests.Parse("hub-stop-agent-args.json").AsArray();
+        Assert.True(Guid.TryParse(args[0]!.GetValue<string>(), out _));
+        Assert.Single(args);
+    }
+
+    [Fact]
+    public async Task StopAgent_stops_a_live_descendant_subtree_and_persists_Stopped()
+    {
+        await using var f = await Fixture.StartAsync();
+        await using var channel = (await f.Machine.OpenMetaAsync(f.WorkDirectoryId)).Value;
+        // First load runs restart recovery (Active descendants become Interrupted), so add the children afterwards and link them live.
+        Assert.True((await f.Facade.GetSessionTodosAsync(f.RootId)).IsSuccess);
+        var child = await f.AddSessionAsync(f.RootId, DysonAgentModes.Work);
+        var grandchild = await f.AddSessionAsync(child, DysonAgentModes.Work, runtimeId: 2);
+        f.Link(f.RootId, child);
+        f.Link(child, grandchild);
+
+        var stopped = await channel.StopAgentAsync(child, default);
+        var again = await channel.StopAgentAsync(child, default);
+
+        Assert.True(stopped.IsSuccess, stopped.IsError ? stopped.Error : null);
+        Assert.True(again.IsSuccess);
+        Assert.Equal(DysonSessionStatus.Stopped, (await f.Sessions.GetFullSessionAsync(child)).Value.Session.Status);
+        Assert.Equal(DysonSessionStatus.Stopped, (await f.Sessions.GetFullSessionAsync(grandchild)).Value.Session.Status);
+        Assert.Equal(DysonSessionStatus.Active, (await f.Sessions.GetFullSessionAsync(f.RootId)).Value.Session.Status);
     }
 
     [Fact]
@@ -321,11 +394,12 @@ public class DysonLocalMasterMachineTests
 
     private sealed class StubSession : DysonAgentSession
     {
-        public StubSession(string mode, IDysonSessionRepository store, Guid persistenceId)
+        public StubSession(string mode, IDysonSessionRepository store, Guid persistenceId, int runtimeId = 0)
             : base(mode, new DysonAgentSessionConfig(), new StubProvider())
         {
             SessionStore = store;
             SetPersistenceId(persistenceId);
+            Id = runtimeId;
         }
 
         public override Task<Result<DysonStartSubagentResult, string>> CreateChildAsync(

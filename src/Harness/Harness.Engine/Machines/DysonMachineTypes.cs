@@ -88,14 +88,6 @@ public sealed record DysonMetaPromptRequest(
     IReadOnlyList<PromptImageDto>? Images = null,
     IReadOnlyList<Guid>? UploadIds = null);
 
-/// <summary>C41: one session todo. <see cref="Status"/> is the <see cref="DysonSessionTodoStatus"/> name.</summary>
-public sealed record TodoDto(
-    string TaskCode,
-    string DisplayName,
-    string Status,
-    IReadOnlyList<string> Comments,
-    DateTime UpdatedUtc);
-
 /// <summary>
 /// A media request answer (C32 shape): status 200 / 206 / 304 / 416, the headers a player needs, and the body.
 /// Dispose to release the body (file handle or buffer).

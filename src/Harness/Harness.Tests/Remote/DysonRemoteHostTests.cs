@@ -62,10 +62,11 @@ public partial class DysonRemoteHostTests
             var cert = DysonRemoteCertificate.LoadOrCreate(dir, protector, "Dyson test").Value;
             var fingerprint = DysonRemoteCertificate.Fingerprint(cert);
 
+            var staging = new DysonRemoteUploadStaging(Path.Combine(dir, "uploads"), null);
             var forwardServices = new ServiceCollection()
                 .AddSingleton(service.Service)
                 .AddSingleton(service.Bus)
-                .AddSingleton(new DysonRemoteUploadStaging(Path.Combine(dir, "uploads"), null));
+                .AddSingleton(staging);
             DysonSessionRuntimeRegistry? registry = null;
             string? workDir = null;
             Guid workDirectoryId = default;
@@ -100,7 +101,7 @@ public partial class DysonRemoteHostTests
                 }
 
                 forwardServices.AddSingleton(new DysonRemoteSessionFacade(
-                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry, service.Bus));
+                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry, service.Bus, staging));
             }
 
             var forward = forwardServices.BuildServiceProvider();

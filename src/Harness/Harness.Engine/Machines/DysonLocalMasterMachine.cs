@@ -162,33 +162,17 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
         public Task<Result<ScratchFileDto, string>> GetScratchAsync(long id, CancellationToken ct) =>
             _facade.GetScratchFileAsync(WorkDirectoryId, id, ct);
 
-        // ponytail: any session id of the local subject is readable, like the facade's other reads; no tree-membership check.
-        public async Task<Result<IReadOnlyList<TodoDto>, string>> GetTodosAsync(Guid sessionId, CancellationToken ct)
-        {
-            if (sessionId == Guid.Empty)
-                return Result<IReadOnlyList<TodoDto>, string>.AsError("Session id is required.");
+        public Task<Result<IReadOnlyList<TodoDto>, string>> GetTodosAsync(Guid sessionId, CancellationToken ct) =>
+            _facade.GetSessionTodosAsync(sessionId, ct);
 
-            await using var scope = owner._scopeFactory.CreateAsyncScope();
-            var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
-            var listed = await repo.ListTodosAsync(sessionId, ct).ConfigureAwait(false);
-            if (listed.IsError)
-            {
-                return Result<IReadOnlyList<TodoDto>, string>.AsError(
-                    listed.Error.Contains("not found", StringComparison.OrdinalIgnoreCase)
-                        ? DysonRemoteSessionFacade.UnknownSessionError
-                        : listed.Error);
-            }
-
-            IReadOnlyList<TodoDto> dtos = listed.Value
-                .OrderBy(t => t.Sequence)
-                .Select(t => new TodoDto(t.TaskCode, t.DisplayName, t.Status.ToString(), t.Comments, AsUtc(t.UpdatedUtc)))
-                .ToList();
-            return Result<IReadOnlyList<TodoDto>, string>.AsValue(dtos);
-        }
-
-        // C42 lands with the facade method in a later phase.
         public Task<VoidResult<string>> StopAgentAsync(Guid agentSessionId, CancellationToken ct) =>
-            Task.FromResult(VoidResult<string>.AsError(NotSupportedYetError));
+            _facade.StopAgentAsync(agentSessionId, ct);
+
+        // ponytail: local uploads stage through the facade's DysonRemoteUploadStaging, which only the hub's HTTP endpoint feeds;
+        // a local caller hands file paths to the desktop composer instead, so there is nothing to stage here.
+        public Task<Result<RemoteUploadDto, string>> UploadAsync(
+            Stream content, string fileName, string? contentType, CancellationToken ct) =>
+            Task.FromResult(Result<RemoteUploadDto, string>.AsError(NotSupportedYetError));
 
         public Task<Result<SessionModelDto, string>> GetModelAsync(CancellationToken ct) =>
             _facade.GetSessionModelAsync(SessionId, ct);
@@ -366,7 +350,4 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
 
         public override ValueTask DisposeAsync() => inner.DisposeAsync();
     }
-
-    private static DateTime AsUtc(DateTime value) =>
-        value.Kind == DateTimeKind.Utc ? value : DateTime.SpecifyKind(value, DateTimeKind.Utc);
 }

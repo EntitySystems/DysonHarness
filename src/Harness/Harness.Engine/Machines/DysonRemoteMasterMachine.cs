@@ -1,20 +1,22 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace DysonHarness;
 
 /// <summary>
-/// A paired peer as a master machine, over an open <see cref="IDysonPeerChannel"/>. Phase 2 is read-only: work directories,
-/// Meta transcript, agents, plans, scratch, the Files browser and media. Every write returns
-/// <see cref="DysonLocalMasterMachine.NotSupportedYetError"/>. Hub pushes are republished on
+/// A paired peer as a master machine, over an open <see cref="IDysonPeerChannel"/>: work directories, Meta transcript, agents,
+/// plans, scratch, the Files browser and media, plus the writes (prompt with images or uploads, cancel, answer, A2UI action,
+/// model, todos, stop agent, file upload). Hub errors come back as the hub's error code. Hub pushes are republished on
 /// <see cref="DysonBusScopes.RemotePeer"/>; after a reconnect the machine re-subscribes and replays what was missed
 /// (<c>GetConversation(sinceTurnId)</c>, then the agents / plans / scratch lists, wholesale). The bearer token is held in memory
 /// only, for the HTTP calls (media); it is never exposed.
 /// </summary>
 public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDisposable
 {
-    public const string NotSupportedYet = DysonLocalMasterMachine.NotSupportedYetError;
+    private static readonly JsonSerializerOptions UploadJson = new(JsonSerializerDefaults.Web);
 
     private const int CatchUpPageLimit = 200;
     private const int MaxCursorTurns = 500;
@@ -336,12 +338,6 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
     internal static VoidResult<string> Void(Result<object, string> r) =>
         r.IsError ? VoidResult<string>.AsError(r.Error) : VoidResult<string>.Success;
 
-    private static Task<Result<T, string>> NotSupported<T>() =>
-        Task.FromResult(Result<T, string>.AsError(NotSupportedYet));
-
-    private static Task<VoidResult<string>> NotSupportedVoid() =>
-        Task.FromResult(VoidResult<string>.AsError(NotSupportedYet));
-
     // ---- Meta channel -----------------------------------------------------------------------
 
     internal sealed class RemoteChannel(DysonRemoteMasterMachine owner, Guid sessionId, Guid workDirectoryId) : IDysonMetaAgentChannel
@@ -390,20 +386,93 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
             return Result<IAsyncDisposable, string>.AsValue(new Lease(this, sessionId));
         }
 
-        public Task<Result<SendPromptResultDto, string>> SendPromptAsync(DysonMetaPromptRequest req, CancellationToken ct) =>
-            NotSupported<SendPromptResultDto>();
+        // Uploads win over images (the request carries one or the other); plain text is the default.
+        public Task<Result<SendPromptResultDto, string>> SendPromptAsync(DysonMetaPromptRequest req, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(req);
+            if (req.UploadIds is { Count: > 0 } uploads)
+                return Hub.InvokeAsync<SendPromptResultDto>("SendPromptWithUploads", [SessionId, req.Text, req.ClientMessageId, uploads.ToArray()], ct);
+            if (req.Images is { Count: > 0 } images)
+                return Hub.InvokeAsync<SendPromptResultDto>("SendPromptWithImages", [SessionId, req.Text, req.ClientMessageId, images.ToArray()], ct);
+            return Hub.InvokeAsync<SendPromptResultDto>("SendPrompt", [SessionId, req.Text, req.ClientMessageId], ct);
+        }
 
-        public Task<VoidResult<string>> CancelAsync(CancellationToken ct) => NotSupportedVoid();
+        public async Task<VoidResult<string>> CancelAsync(CancellationToken ct) =>
+            Void(await Hub.InvokeAsync<object>("CancelPrompt", [SessionId], ct).ConfigureAwait(false));
 
-        public Task<VoidResult<string>> AnswerQuestionAsync(
-            Guid questionId, IReadOnlyList<string> selected, string? custom, CancellationToken ct) => NotSupportedVoid();
+        public async Task<VoidResult<string>> AnswerQuestionAsync(
+            Guid questionId, IReadOnlyList<string> selected, string? custom, CancellationToken ct) =>
+            Void(await Hub.InvokeAsync<object>("AnswerQuestion", [SessionId, questionId, selected.ToArray(), custom], ct).ConfigureAwait(false));
 
         public Task<Result<SubmitA2uiActionResultDto, string>> SubmitA2uiActionAsync(
             Guid turnId, string surfaceId, string componentId, JsonObject localModel, CancellationToken ct) =>
-            NotSupported<SubmitA2uiActionResultDto>();
+            Hub.InvokeAsync<SubmitA2uiActionResultDto>("SubmitA2uiAction", [SessionId, turnId, surfaceId, componentId, localModel], ct);
 
         public Task<Result<PipelineCardDto, string>> GetPipelineCardAsync(Guid turnId, string componentId, CancellationToken ct) =>
-            NotSupported<PipelineCardDto>();
+            Hub.InvokeAsync<PipelineCardDto>("GetPipelineCard", [SessionId, turnId, componentId], ct);
+
+        public async Task<Result<RemoteUploadDto, string>> UploadAsync(
+            Stream content, string fileName, string? contentType, CancellationToken ct)
+        {
+            ArgumentNullException.ThrowIfNull(content);
+            if (string.IsNullOrWhiteSpace(fileName))
+                return Result<RemoteUploadDto, string>.AsError("bad_name");
+
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post, "/api/remote/uploads?fileName=" + Uri.EscapeDataString(Path.GetFileName(fileName)))
+            {
+                Content = new StreamContent(content),
+            };
+            // The host stages raw bytes; the type is not used, so a missing one is the neutral octet-stream.
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", owner._token);
+
+            try
+            {
+                var http = owner._http ??= owner._transport.CreateHttp(owner._endpoint, owner._pin);
+                using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.Created)
+                {
+                    var staged = await response.Content.ReadFromJsonAsync<RemoteUploadDto>(UploadJson, ct).ConfigureAwait(false);
+                    return staged is null
+                        ? Result<RemoteUploadDto, string>.AsError("unreachable")
+                        : Result<RemoteUploadDto, string>.AsValue(staged);
+                }
+
+                return Result<RemoteUploadDto, string>.AsError(response.StatusCode switch
+                {
+                    HttpStatusCode.Unauthorized => DysonLanHubTransport.UnauthorizedError,
+                    HttpStatusCode.BadRequest => await ProblemTitleAsync(response, "bad_name", ct).ConfigureAwait(false),
+                    HttpStatusCode.RequestEntityTooLarge => "too_large",
+                    HttpStatusCode.TooManyRequests => "busy",
+                    // An older desktop has no uploads endpoint.
+                    HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed => DysonLocalMasterMachine.NotSupportedYetError,
+                    _ => "unreachable",
+                });
+            }
+            catch (Exception ex) when ((ex is HttpRequestException or IOException or JsonException or OperationCanceledException) && !ct.IsCancellationRequested)
+            {
+                return Result<RemoteUploadDto, string>.AsError("unreachable");
+            }
+        }
+
+        private static async Task<string> ProblemTitleAsync(HttpResponseMessage response, string fallback, CancellationToken ct)
+        {
+            try
+            {
+                using var doc = await JsonDocument.ParseAsync(
+                    await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false), cancellationToken: ct).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("title", out var title)
+                    && title.GetString() is { Length: > 0 } text)
+                    return text;
+            }
+            catch (JsonException)
+            {
+            }
+
+            return fallback;
+        }
 
         public Task<Result<ToolCallDetailDto, string>> GetToolCallAsync(
             Guid sessionId, Guid turnId, string callId, CancellationToken ct) =>
@@ -427,15 +496,17 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         public Task<Result<ScratchFileDto, string>> GetScratchAsync(long id, CancellationToken ct) =>
             Hub.InvokeAsync<ScratchFileDto>("GetScratchFile", [WorkDirectoryId, id], ct);
 
-        public Task<Result<IReadOnlyList<TodoDto>, string>> GetTodosAsync(Guid sessionId, CancellationToken ct) =>
-            NotSupported<IReadOnlyList<TodoDto>>();
+        public async Task<Result<IReadOnlyList<TodoDto>, string>> GetTodosAsync(Guid sessionId, CancellationToken ct) =>
+            Map(await Hub.InvokeAsync<TodoDto[]>("GetSessionTodos", [sessionId], ct).ConfigureAwait(false));
 
-        public Task<VoidResult<string>> StopAgentAsync(Guid agentSessionId, CancellationToken ct) => NotSupportedVoid();
+        public async Task<VoidResult<string>> StopAgentAsync(Guid agentSessionId, CancellationToken ct) =>
+            Void(await Hub.InvokeAsync<object>("StopAgent", [agentSessionId], ct).ConfigureAwait(false));
 
-        public Task<Result<SessionModelDto, string>> GetModelAsync(CancellationToken ct) => NotSupported<SessionModelDto>();
+        public Task<Result<SessionModelDto, string>> GetModelAsync(CancellationToken ct) =>
+            Hub.InvokeAsync<SessionModelDto>("GetSessionModel", [SessionId], ct);
 
         public Task<Result<SessionModelDto, string>> SetModelAsync(string slug, string? effort, CancellationToken ct) =>
-            NotSupported<SessionModelDto>();
+            Hub.InvokeAsync<SessionModelDto>("SetSessionModel", [SessionId, slug, effort], ct);
 
         // Replaces the three panel lists wholesale (reconnect catch-up).
         public async Task RefreshPanelAsync(CancellationToken ct)

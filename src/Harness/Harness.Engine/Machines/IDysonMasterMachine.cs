@@ -79,7 +79,14 @@ public interface IDysonMetaAgentChannel : IAsyncDisposable
     /// <summary>C29.</summary>
     Task<Result<ScratchFileDto, string>> GetScratchAsync(long id, CancellationToken ct);
 
-    /// <summary>C41: any session of the tree.</summary>
+    /// <summary>
+    /// Stages one file on the machine (<c>POST /api/remote/uploads?fileName=</c>, raw bytes) and returns the id to put in
+    /// <see cref="DysonMetaPromptRequest.UploadIds"/>. Remote channels only; the local channel returns <c>not_supported_yet</c>.
+    /// Errors: <c>unauthorized</c>, <c>bad_name</c>, <c>empty_file</c>, <c>too_large</c>, <c>busy</c> (rate limit or too many), <c>not_supported_yet</c> (old desktop), <c>unreachable</c>.
+    /// </summary>
+    Task<Result<RemoteUploadDto, string>> UploadAsync(Stream content, string fileName, string? contentType, CancellationToken ct);
+
+    /// <summary>C41: the Meta root or any descendant (<c>not_meta_descendant</c> otherwise).</summary>
     Task<Result<IReadOnlyList<TodoDto>, string>> GetTodosAsync(Guid sessionId, CancellationToken ct);
 
     /// <summary>C42: stops a descendant of the Meta root, recursively.</summary>

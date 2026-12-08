@@ -240,5 +240,13 @@ public sealed record PlanDetailDto(
     Guid? BuildAgentId,
     string Markdown);
 
+/// <summary>C41: one session todo. <see cref="Status"/> is the <see cref="DysonSessionTodoStatus"/> name.</summary>
+public sealed record TodoDto(
+    string TaskCode,
+    string DisplayName,
+    string Status,
+    IReadOnlyList<string> Comments,
+    DateTime UpdatedUtc);
+
 /// <summary>Answer of <c>POST /api/remote/uploads</c>: the id to pass to <c>SendPromptWithUploads</c>.</summary>
 public sealed record RemoteUploadDto(Guid UploadId, string FileName, long Size);

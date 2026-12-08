@@ -132,6 +132,14 @@ public sealed class DysonRemoteHub(
         Unwrap(await facade.SubmitA2uiActionAsync(
             sessionId, turnId, surfaceId, sourceComponentId, localModel, Context.ConnectionAborted));
 
+    /// <summary>C41. Todo rows of a Meta root or one of its descendants. Errors: <c>unknown_session</c>, <c>not_meta_descendant</c>.</summary>
+    public async Task<IReadOnlyList<TodoDto>> GetSessionTodos(Guid sessionId) =>
+        Unwrap(await facade.GetSessionTodosAsync(sessionId, Context.ConnectionAborted));
+
+    /// <summary>C42. Stops a descendant of a Meta root, recursively. Errors: <c>unknown_session</c>, <c>not_meta_descendant</c>.</summary>
+    public async Task StopAgent(Guid sessionId) =>
+        Unwrap(await facade.StopAgentAsync(sessionId, Context.ConnectionAborted));
+
     /// <summary>C36. Snapshot of a PipelineRun component of a surface (ids come from the stored surface). Errors: <c>not_meta_session</c>, <c>unknown_turn</c>, <c>unknown_surface</c>, <c>unknown_component</c>.</summary>
     public async Task<PipelineCardDto> GetPipelineCard(Guid sessionId, Guid turnId, string componentId) =>
         Unwrap(await facade.GetPipelineCardAsync(sessionId, turnId, componentId, Context.ConnectionAborted));

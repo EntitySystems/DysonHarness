@@ -155,7 +155,7 @@ public partial class DysonRemoteHostTests
     }
 
     [Fact]
-    public async Task Machine_lists_work_directories_opens_meta_reads_files_and_media_and_refuses_writes()
+    public async Task Machine_lists_work_directories_opens_meta_reads_files_and_media()
     {
         await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
         var bytes = Enumerable.Range(0, 1000).Select(i => (byte)(i % 251)).ToArray();
@@ -180,10 +180,10 @@ public partial class DysonRemoteHostTests
         Assert.True((await meta.ListScratchAsync(CancellationToken.None)).IsSuccess);
         Assert.True((await meta.ListPendingQuestionsAsync(CancellationToken.None)).IsSuccess);
 
-        Assert.Equal(DysonLocalMasterMachine.NotSupportedYetError,
-            (await meta.SendPromptAsync(new DysonMetaPromptRequest("hi"), CancellationToken.None)).Error);
-        Assert.Equal(DysonLocalMasterMachine.NotSupportedYetError, (await meta.CancelAsync(CancellationToken.None)).Error);
-        Assert.Equal(DysonLocalMasterMachine.NotSupportedYetError, (await meta.GetModelAsync(CancellationToken.None)).Error);
+        // Writes are real now (Plan 468 3B); the stub provider is not OpenAI-compatible, so model reads say so.
+        Assert.True((await meta.SendPromptAsync(new DysonMetaPromptRequest("hi"), CancellationToken.None)).IsSuccess);
+        Assert.NotEqual(DysonLocalMasterMachine.NotSupportedYetError, (await meta.CancelAsync(CancellationToken.None)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.ModelSwitchUnsupportedError, (await meta.GetModelAsync(CancellationToken.None)).Error);
 
         var listing = await machine.Files.ListAsync(host.WorkDirectoryId, "", CancellationToken.None);
         Assert.Contains(listing.Value.Entries, e => e.Name == "clip.mp4");
@@ -244,6 +244,84 @@ public partial class DysonRemoteHostTests
         Assert.Equal(host.MetaSessionId, hit.SessionId);
         var mapped = DysonRemoteTurnMapper.Map([hit.Turn]);
         Assert.Contains(mapped, i => i.Key == $"u:{hit.Turn.Id:D}" && i.Text == "ping from tablet");
+    }
+
+    [Fact]
+    public async Task Machine_writes_prompt_cancel_model_todos_and_stop_over_the_hub()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
+        await using var connected = await ConnectMachineAsync(host);
+        var seen = new List<DysonRemoteTurnUpsertedEvent>();
+        using var sub = connected.ClientBus.Subscribe<DysonRemoteTurnUpsertedEvent>(DysonBusScopes.RemotePeer(connected.PeerId), e =>
+        {
+            lock (seen)
+                seen.Add(e);
+        }).Value;
+        await using var meta = (await connected.Machine.OpenMetaAsync(host.WorkDirectoryId)).Value;
+
+        var sent = await meta.SendPromptAsync(new DysonMetaPromptRequest("hello remote", "cid-w1"), CancellationToken.None);
+        Assert.True(sent.IsSuccess, sent.IsError ? sent.Error : null);
+        Assert.Equal("cid-w1", sent.Value.ClientMessageId);
+        var hit = await EventuallyAsync(() =>
+        {
+            lock (seen)
+                return seen.FirstOrDefault(e => e.Turn.Instruction == "hello remote");
+        }, "TurnUpserted for the sent prompt");
+        Assert.Equal("cid-w1", hit.Turn.ClientMessageId);
+
+        Assert.NotEqual(DysonLocalMasterMachine.NotSupportedYetError, (await meta.CancelAsync(CancellationToken.None)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.ModelSwitchUnsupportedError, (await meta.GetModelAsync(CancellationToken.None)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.ModelSwitchUnsupportedError, (await meta.SetModelAsync("some-slug", null, CancellationToken.None)).Error);
+
+        var todos = await meta.GetTodosAsync(host.MetaSessionId, CancellationToken.None);
+        Assert.True(todos.IsSuccess, todos.IsError ? todos.Error : null);
+        Assert.Empty(todos.Value);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaDescendantError, (await meta.GetTodosAsync(host.SessionId, CancellationToken.None)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaDescendantError, (await meta.StopAgentAsync(host.SessionId, CancellationToken.None)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaDescendantError, (await meta.StopAgentAsync(host.MetaSessionId, CancellationToken.None)).Error);
+
+        // No such pending question: the hub's error comes back as a failed result, not an exception.
+        Assert.True((await meta.AnswerQuestionAsync(Guid.NewGuid(), ["a"], null, CancellationToken.None)).IsError);
+    }
+
+    [Fact]
+    public async Task Machine_uploads_a_file_then_sends_a_prompt_with_its_upload_id()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
+        await using var connected = await ConnectMachineAsync(host);
+        var seen = new List<DysonRemoteTurnUpsertedEvent>();
+        using var sub = connected.ClientBus.Subscribe<DysonRemoteTurnUpsertedEvent>(DysonBusScopes.RemotePeer(connected.PeerId), e =>
+        {
+            lock (seen)
+                seen.Add(e);
+        }).Value;
+        await using var meta = (await connected.Machine.OpenMetaAsync(host.WorkDirectoryId)).Value;
+
+        using var content = new MemoryStream([1, 2, 3, 4]);
+        var up = await meta.UploadAsync(content, "note.txt", "text/plain", CancellationToken.None);
+        Assert.True(up.IsSuccess, up.IsError ? up.Error : null);
+        Assert.Equal("note.txt", up.Value.FileName);
+        Assert.Equal(4, up.Value.Size);
+
+        var sent = await meta.SendPromptAsync(new DysonMetaPromptRequest("see file", "cid-up", UploadIds: [up.Value.UploadId]), CancellationToken.None);
+        Assert.True(sent.IsSuccess, sent.IsError ? sent.Error : null);
+        await EventuallyAsync(() =>
+        {
+            lock (seen)
+                return seen.FirstOrDefault(e => e.Turn.ClientMessageId == "cid-up");
+        }, "TurnUpserted for the upload prompt");
+
+        // The staged id was consumed by the send.
+        var again = await meta.SendPromptAsync(new DysonMetaPromptRequest("again", UploadIds: [up.Value.UploadId]), CancellationToken.None);
+        Assert.Equal(DysonRemoteUploadStaging.NotFound, again.Error);
+
+        var empty = await meta.UploadAsync(new MemoryStream(), "empty.txt", null, CancellationToken.None);
+        Assert.True(empty.IsError);
+        Assert.Contains(empty.Error, new[] { DysonRemoteUploadStaging.Empty, DysonRemoteUploadStaging.BadName });
+
+        var unauthorized = await connected.Machine.OpenMetaAsync(host.WorkDirectoryId);
+        Assert.True(unauthorized.IsSuccess);
+        await unauthorized.Value.DisposeAsync();
     }
 
     [Fact]

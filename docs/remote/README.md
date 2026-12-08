@@ -105,7 +105,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)).
-- New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
+- New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)), `GetSessionTodos(sessionId)` (C41) and `StopAgent(sessionId)` (C42, see [Agent todos and stop](#c41-c42-agent-todos-and-stop)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -186,6 +186,12 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - `ListScratchFiles(workDirectoryId)` returns `[ScratchFileSummaryDto]`, newest `updatedUtc` first, then `id` descending. It fails with a `HubException` `unknown_work_directory` for an unknown work directory. Bodies are fetched with `GetScratchFile` (C29). Additive (`api` stays 1); an old server answers "method does not exist".
 - `ScratchFileSummaryDto` is `{ id, title, updatedUtc, chars }`: `id` a JSON number (a 64-bit integer), `chars` the body length.
 - Only the desktop client uses it (mobile has no scratch list); fixtures `hub-scratch-files.json` and `hub-event-scratch-changed.json`.
+
+<a id="c41-c42-agent-todos-and-stop"></a>
+**Agent todos and stop (C41, C42)**
+- `GetSessionTodos(sessionId)` (C41) returns `[TodoDto]` for a **Meta root or any descendant of one**, in creation order. `TodoDto` is `{ taskCode, displayName, status, comments[], updatedUtc }`: `status` is `Pending`, `Ongoing` or `Complete`, `updatedUtc` is UTC. Errors (`HubException`): `unknown_session`, `not_meta_descendant` (a session that is not in any Meta agent's tree, for example a plain Work session). No new event: re-call it when `MetaAgentsChanged` reports a changed todo count.
+- `StopAgent(sessionId)` (C42) stops a **descendant** of a Meta root and everything below it, the same as the desktop roster's "Cancel execution": queued prompts are dropped, running prompts cancelled, the agent is marked `Stopped` and persisted. Returns nothing; an agent that is already finished (or no longer live) is a success. Errors: `unknown_session`, `not_meta_descendant` (also for the Meta root itself: use `CancelPrompt` for that). The tree change arrives as `MetaAgentsChanged`.
+- Both are additive (`api` stays 1); an old server answers "method does not exist". Only the desktop client uses them. Fixtures `hub-session-todos.json` and `hub-stop-agent-args.json`.
 
 **Questions (C38)**
 - `ListPendingQuestions(sessionId)` returns `[PendingQuestionDto]` for a **Meta root**; any other session fails with a `HubException` `not_meta_session`, an unknown one with `unknown_session`. It is additive (`api` stays 1); an old server answers "method does not exist".
