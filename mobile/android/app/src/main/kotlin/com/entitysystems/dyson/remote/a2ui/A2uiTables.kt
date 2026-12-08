@@ -188,17 +188,19 @@ private fun Modifier.rowLine(color: Color): Modifier = drawBehind {
 }
 
 @Composable
-private fun CellText(text: String, header: Boolean, align: TextAlign?, modifier: Modifier = Modifier) {
-    // No maxLines/ellipsis: a cell grows to show its text (desktop does not truncate either).
+private fun CellText(text: String, header: Boolean, align: TextAlign?, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    // No maxLines/ellipsis by default: a cell grows to show its text (desktop does not truncate either). Fixed-height rows pass maxLines.
     Text(
         softWrapTokens(text), modifier, style = MaterialTheme.typography.bodyMedium,
         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal, textAlign = align,
+        maxLines = maxLines, overflow = TextOverflow.Ellipsis,
     )
 }
 
 /**
  * The scroll frame of a table body. [weights] (one per column) give the widths passed to [content]: they fill the available width
- * when the columns fit, else every column is [CELL_W] and the body scrolls horizontally (also when the parent is unbounded).
+ * when the columns fit, else every column is [CELL_W] and the body scrolls horizontally. An unbounded parent (a horizontal List)
+ * already scrolls, so the body does not scroll there (a nested horizontalScroll would crash on the infinite width).
  */
 @Composable
 private fun FitTable(weights: List<Int>, content: @Composable ColumnScope.(List<Dp>) -> Unit) {
@@ -206,7 +208,7 @@ private fun FitTable(weights: List<Int>, content: @Composable ColumnScope.(List<
         val fit = if (constraints.hasBoundedWidth) fitColumnWidths(maxWidth, weights) else null
         val widths = fit ?: weights.map { CELL_W }
         val scroll = rememberScrollState()
-        Column(Modifier.testTag("a2ui:TableBody").then(if (fit != null) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll))) { content(widths) }
+        Column(Modifier.testTag("a2ui:TableBody").then(if (fit != null) Modifier.fillMaxWidth() else if (constraints.hasBoundedWidth) Modifier.horizontalScroll(scroll) else Modifier)) { content(widths) }
     }
 }
 
@@ -413,31 +415,33 @@ private fun ComparisonTableView(n: A2uiNode) {
     val tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     val ok = LocalDysonColors.current.success
     val no = MaterialTheme.colorScheme.error
-    val rowH = 48.dp
+    val rowH = 56.dp // two bodyMedium lines + 8 dp padding; longer cell text ends in an ellipsis
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val title = n.string("title")
         if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
         OutlinedCard(Modifier.fillMaxWidth()) {
           BoxWithConstraints {
             // The options share what the frozen feature column leaves; they only scroll when 100 dp each does not fit.
-            val optW = if (options.isEmpty() || !constraints.hasBoundedWidth) 100.dp else maxOf(100.dp, (maxWidth - 112.dp - 0.5.dp) / options.size)
+            val bounded = constraints.hasBoundedWidth
+            val optW = if (options.isEmpty() || !bounded) 100.dp else maxOf(100.dp, (maxWidth - 112.dp - 0.5.dp) / options.size)
             Row {
                 // Frozen feature column; the options scroll beside it. Rows have one fixed height so both sides line up.
                 Column(Modifier.width(112.dp)) {
                     Box(Modifier.height(rowH).background(headerFill()).padding(8.dp).rowLine(line), contentAlignment = Alignment.CenterStart) {
-                        CellText(stringResource(R.string.a2ui_feature), true, null)
+                        CellText(stringResource(R.string.a2ui_feature), true, null, maxLines = 2)
                     }
                     for (r in rows) {
                         Box(Modifier.height(rowH).padding(horizontal = 8.dp).rowLine(line), contentAlignment = Alignment.CenterStart) {
-                            CellText(n.show(r["feature"]), true, null)
+                            CellText(n.show(r["feature"]), true, null, maxLines = 2)
                         }
                     }
                 }
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
+                val optScroll = rememberScrollState()
+                Column(if (bounded) Modifier.horizontalScroll(optScroll) else Modifier) {
                     Row(Modifier.background(headerFill()).rowLine(line)) {
                         options.forEachIndexed { i, o ->
                             Box(Modifier.width(optW).height(rowH).background(if (i == highlight) tint else Color.Transparent).padding(8.dp), contentAlignment = Alignment.CenterStart) {
-                                CellText(o, true, null)
+                                CellText(o, true, null, maxLines = 2)
                             }
                         }
                     }
@@ -451,7 +455,7 @@ private fun ComparisonTableView(n: A2uiNode) {
                                     when (flag) {
                                         "true" -> Text("✓", color = ok, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { contentDescription = "Yes" })
                                         "false" -> Text("✕", color = no, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { contentDescription = "No" })
-                                        else -> CellText(display(v, null).text, false, null)
+                                        else -> CellText(display(v, null).text, false, null, maxLines = 2)
                                     }
                                 }
                             }

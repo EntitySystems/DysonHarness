@@ -164,12 +164,15 @@ internal fun EqualGrid(columns: Int, gap: Dp, modifier: Modifier = Modifier, con
     Layout(content, modifier) { measurables, constraints ->
         val cols = columns.coerceAtLeast(1)
         val gapPx = gap.roundToPx()
-        val cellW = ((constraints.maxWidth - gapPx * (cols - 1)) / cols).coerceAtLeast(0)
+        // An unbounded width (never in the feed LazyColumn) falls back to the widest child's own width instead of an infinite cell.
+        val cellW = if (constraints.hasBoundedWidth) ((constraints.maxWidth - gapPx * (cols - 1)) / cols).coerceAtLeast(0)
+        else measurables.maxOfOrNull { it.maxIntrinsicWidth(Constraints.Infinity) } ?: 0
         val cellH = measurables.maxOfOrNull { it.maxIntrinsicHeight(cellW) } ?: 0
         val cell = Constraints.fixed(cellW, cellH)
         val placeables = measurables.map { it.measure(cell) }
         val rows = (placeables.size + cols - 1) / cols
-        layout(constraints.maxWidth, rows * cellH + (rows - 1).coerceAtLeast(0) * gapPx) {
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else cellW * cols + gapPx * (cols - 1)
+        layout(width, rows * cellH + (rows - 1).coerceAtLeast(0) * gapPx) {
             placeables.forEachIndexed { i, p -> p.placeRelative((i % cols) * (cellW + gapPx), (i / cols) * (cellH + gapPx)) }
         }
     }

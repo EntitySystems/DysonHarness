@@ -50,7 +50,7 @@ fun PcOnlyButton(label: String, modifier: Modifier = Modifier) {
         OutlinedButton(onClick = {}, enabled = false, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
             PcIcon()
             Spacer(Modifier.width(8.dp))
-            Text(label, Modifier.weight(1f, fill = false), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

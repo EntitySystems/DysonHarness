@@ -26,6 +26,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -161,7 +163,8 @@ fun Composer(
                     maxLines = COMPOSER_MAX_LINES,
                     // Enter is a newline; there is no IME send action.
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Default),
-                    modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.testTag("S6.f.field"),
+                    // The hint is drawn by the decoration box, so TalkBack gets it as the field's label while the field is empty.
+                    modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.semantics { if (text.isEmpty()) contentDescription = hint }.testTag("S6.f.field"),
                     decorationBox = { inner ->
                         // 12 dp above and below one 24 sp line = the 48 dp row of the buttons beside it.
                         Box(Modifier.padding(vertical = 12.dp)) {

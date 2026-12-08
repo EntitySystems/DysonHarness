@@ -92,6 +92,30 @@ class A2uiWidthTest {
     }
 
     @Test
+    fun statGroupKeepsTwoStatsSideBySide() {
+        showAt393(
+            """{"surfaceId":"s","revision":1,"components":[
+              {"id":"root","component":"StatGroup","items":[{"label":"A","value":"1"},{"label":"B","value":"2"}]}]}""",
+        )
+        val cards = compose.onAllNodesWithTag("a2ui:StatCard")
+        assertEquals("same row", cards[0].getBoundsInRoot().top.value, cards[1].getBoundsInRoot().top.value, 1f)
+    }
+
+    @Test
+    fun tablesInAStretchRowAndInAHorizontalListDoNotCrash() {
+        showAt393(
+            """{"surfaceId":"s","revision":1,"components":[
+              {"id":"root","component":"Column","children":["row","list"]},
+              {"id":"row","component":"Row","align":"stretch","children":["t1","c"]},
+              {"id":"t1","component":"Table","columns":["A"],"rows":[["x"]]},
+              {"id":"c","component":"ComparisonTable","options":["P","Q"],"rows":[{"feature":"f","values":[true,false]}]},
+              {"id":"list","component":"List","direction":"horizontal","children":["t2"]},
+              {"id":"t2","component":"Table","columns":["A","B"],"rows":[["x","y"]]}]}""",
+        )
+        assertEquals(2, compose.onAllNodesWithTag("a2ui:Table").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun cardAndSectionFillTheirParent() {
         showAt393(
             """{"surfaceId":"s","revision":1,"components":[

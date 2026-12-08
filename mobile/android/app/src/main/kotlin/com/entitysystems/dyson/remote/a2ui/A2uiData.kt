@@ -180,7 +180,9 @@ private fun StatCard(n: A2uiNode, o: JsonObject, modifier: Modifier = Modifier) 
     val caption = n.str(o["caption"])
     val trendColor = toneColor(tone, when (trend) { "up" -> LocalDysonColors.current.success; "down" -> MaterialTheme.colorScheme.error; else -> muted() })
     OutlinedCard(modifier.testTag("a2ui:StatCard")) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // No fillMaxWidth: the frame's propagateMinConstraints already hands a pinned cell width down; in a StatGroup FlowRow it would
+        // take the whole row.
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (o.containsKey("icon")) Icon(A2uiIcons.get(n.str(o["icon"])), null, Modifier.size(16.dp), tint = toneColor(tone))
                 Text(n.str(o["label"]), style = MaterialTheme.typography.labelMedium, color = muted())

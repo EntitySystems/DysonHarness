@@ -17,4 +17,12 @@ class MarkdownWrapTest {
         val md = "plain_text_here\n```\nkeep_this_verbatim\n```\nafter_fence"
         assertEquals(md, softWrapInlineCode(md))
     }
+
+    @Test
+    fun aShorterOrOtherFenceInsideAFenceDoesNotCloseIt() {
+        val md = "````\n```\n`in_code`\n```\n````\n`a_b`"
+        assertEquals("````\n```\n`in_code`\n```\n````\n`a_\u200Bb`", softWrapInlineCode(md))
+        val tilde = "~~~\n```\n`x_y`\n~~~"
+        assertEquals(tilde, softWrapInlineCode(tilde))
+    }
 }
