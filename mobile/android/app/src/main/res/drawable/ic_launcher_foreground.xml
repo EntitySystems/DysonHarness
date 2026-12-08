@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Simple "D" mark inside the adaptive-icon safe zone (66 of 108 dp). Also used as the monochrome layer. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#e25b5b"
-        android:pathData="M38,30 L38,78 L56,78 C70,78 78,68 78,54 C78,40 70,30 56,30 Z M48,39 L55,39 C63,39 68,45 68,54 C68,63 63,69 55,69 L48,69 Z"
-        android:fillType="evenOdd" />
-</vector>
+<!--
+  Canonical DysonHarness logo (src/Harness/Harness.UI/wwwroot/dysonlogo.png, 100x100 RGBA, white mark on transparent) inset 20% per side:
+  the mark is 60% of the 108 dp canvas = 64.8 dp, inside the 66 dp adaptive-icon safe zone. Also the monochrome layer (the bitmap's alpha is the mask).
+  ponytail: the 100 px source is upscaled on xxxhdpi (432 px launcher canvas); ceiling: slightly soft edges. Upgrade path: a vector or a higher-res source.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/dyson_logo"
+    android:insetLeft="20%"
+    android:insetTop="20%"
+    android:insetRight="20%"
+    android:insetBottom="20%" />

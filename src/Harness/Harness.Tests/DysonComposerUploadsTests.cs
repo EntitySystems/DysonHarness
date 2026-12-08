@@ -21,6 +21,22 @@ public class DysonComposerUploadsTests
         await AssertClearAllEmptiesDirectoryAsync();
     }
 
+    [Fact]
+    public void FormatAttachedPaths_matches_session_block()
+    {
+        var paths = new[] { ".dyson/composer-uploads/a.pdf", ".dyson/composer-uploads/b b.txt" };
+        var block = DysonComposerUploads.FormatAttachedPaths(paths);
+        if (block != $"Attached paths:{Environment.NewLine}- {paths[0]}{Environment.NewLine}- {paths[1]}")
+            throw new InvalidOperationException($"Unexpected block: {block}");
+
+        // Round 0 must see the block as already present, so it does not append it a second time.
+        var messages = new System.Text.Json.Nodes.JsonArray(
+            new System.Text.Json.Nodes.JsonObject { ["role"] = "user", ["content"] = "hi\n\n" + block });
+        OpenAiCompatibleAgentSession.AppendPathsToLastUser(messages, paths);
+        if (messages[0]!["content"]!.GetValue<string>() != "hi\n\n" + block)
+            throw new InvalidOperationException("AppendPathsToLastUser appended the block again.");
+    }
+
     private static void AssertLooksLikeImage()
     {
         if (!DysonComposerUploads.LooksLikeImage("image/png", "x.bin"))

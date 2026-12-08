@@ -11,13 +11,17 @@ public sealed class DysonTrackedToolCall
     public DysonToolCallStatus Status { get; private set; } = DysonToolCallStatus.Queued;
     public DysonToolCallResult? Result { get; private set; }
 
+    /// <summary>UTC time the call went Working (null while Queued, or on rows persisted before this stamp existed).</summary>
+    public DateTime? StartedUtc { get; private set; }
+
     internal void Attach(DysonAgentTurn owner) => _owner = owner;
 
     /// <summary>Hydrates status/result from persistence without raising status events.</summary>
-    internal void RestoreState(DysonToolCallStatus status, DysonToolCallResult? result)
+    internal void RestoreState(DysonToolCallStatus status, DysonToolCallResult? result, DateTime? startedUtc = null)
     {
         Status = status;
         Result = result;
+        StartedUtc = startedUtc;
     }
 
     /// <summary>Replaces a completed/failed result (e.g. strip BinaryAttachment after turn finalize).</summary>
@@ -35,6 +39,7 @@ public sealed class DysonTrackedToolCall
         if (IsTerminal(previous) || previous == DysonToolCallStatus.Working)
             return;
 
+        StartedUtc = DateTime.UtcNow;
         Status = DysonToolCallStatus.Working;
         _owner?.NotifyStatusChanged(this, previous);
     }

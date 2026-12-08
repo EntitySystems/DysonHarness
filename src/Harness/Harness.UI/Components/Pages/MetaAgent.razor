@@ -161,7 +161,14 @@
                                           OnConversationAction="OnConversationActionAsync"
                                           OnA2uiAction="OnA2uiActionAsync"
                                           OnConversationFunc="OnConversationFuncAsync"
-                                          OnOpenVisualization="OpenFocusedVisualization" />
+                                          OnOpenVisualization="OpenFocusedVisualization"
+                                          DockVisible="_commentDockVisible"
+                                          OnCommentRequested="@(IsMetaFocused ? EventCallback.Factory.Create<MetaChatCommentRequest>(this, BeginChatComment) : default)" />
+                            @* Pending-comments dock: bottom-left of the feed wrapper, above the composer. *@
+                            <MetaChatComments @ref="_chatComments"
+                                              SessionId="@(_metaSessionId ?? Guid.Empty)"
+                                              CanSend="IsMetaFocused"
+                                              OnVisibleChanged="OnCommentDockVisibleChanged" />
                         </div>
 
                         @if (!_hasRealProvider)
@@ -372,6 +379,12 @@
     private Guid? _effortModesSlugId;
     private MetaPlanList? _planList;
     private MetaChatFeed? _chatFeed;
+    private MetaChatComments? _chatComments;
+    private bool _commentDockVisible;
+
+    private void BeginChatComment(MetaChatCommentRequest request) => _chatComments?.Begin(request);
+
+    private void OnCommentDockVisibleChanged(bool visible) => _commentDockVisible = visible;
     private IDisposable? _hostSub;
     private Guid? _agentsListBoundId;
     private IDisposable? _agentsSpawnedSub;
@@ -642,57 +655,18 @@
             return;
         }
 
-        var found = await Host.FindExistingMetaAgentSessionAsync(WorkDirectoryId);
-        if (found.IsError)
+        // One find-or-create in the host: concurrent circuits share a single Meta root.
+        var opened = await Host.OpenMetaAgentRootAsync(WorkDirectoryId);
+        if (opened.IsError)
         {
-            _error = found.Error;
+            _error = opened.Error;
             return;
         }
 
-        var existing = found.Value;
-        if (existing is not null)
-        {
-            if (Host.Session is { } already
-                && already.PersistenceId == existing.Id
-                && string.Equals(already.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
-            {
-                _metaSessionId = existing.Id;
-                BindAgentsListSubscriptions();
-                BindQuestionsSubscription();
-                BindChangesSubscription();
-            }
-            else
-            {
-                var resume = await Host.ResumeSessionAsync(existing.Id);
-                if (resume.IsError)
-                {
-                    _error = resume.Error;
-                    return;
-                }
-
-                _metaSessionId = existing.Id;
-                BindAgentsListSubscriptions();
-                BindQuestionsSubscription();
-                BindChangesSubscription();
-            }
-        }
-        else
-        {
-            var started = await Host.StartNewSessionAsync(
-                DysonAgentModes.MetaAgent,
-                null,
-                WorkDirectoryId);
-            if (started.IsError)
-            {
-                _error = started.Error;
-                return;
-            }
-
-            _metaSessionId = Host.ActiveSessionId;
-            BindAgentsListSubscriptions();
-            BindQuestionsSubscription();
-            BindChangesSubscription();
-        }
+        _metaSessionId = Host.ActiveSessionId;
+        BindAgentsListSubscriptions();
+        BindQuestionsSubscription();
+        BindChangesSubscription();
 
         if (_metaSessionId is not Guid metaId
             || Host.Session is not { } session

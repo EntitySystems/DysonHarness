@@ -56,6 +56,90 @@ public static class DysonBuiltInConversationActions
     }
 
     /// <summary>
+    /// Pure lexical classification (no file system), the one rule set <see cref="TryResolveAsync"/> also uses.
+    /// Null when <paramref name="key"/> is not reserved; otherwise the kind and whether the payload is legal.
+    /// </summary>
+    public static (DysonBuiltInConversationKind Kind, bool Legal)? Classify(string? key)
+    {
+        if (!TrySplit(key?.Trim() ?? "", out var kind, out var payload))
+            return null;
+
+        return (kind, LexicalError(kind, payload) is null);
+    }
+
+    /// <summary>
+    /// Where a message action runs for remote clients: <c>phone</c> for a legal built-in the phone opens natively, else <c>pc</c>
+    /// (illegal payload, registered custom func, any future kind until it is added here).
+    /// </summary>
+    public static string RunsOn(string? key) =>
+        Classify(key) is { Legal: true } c
+            ? c.Kind switch
+            {
+                DysonBuiltInConversationKind.OpenPlan
+                    or DysonBuiltInConversationKind.OpenScratch
+                    or DysonBuiltInConversationKind.OpenFile
+                    or DysonBuiltInConversationKind.OpenFolder
+                    or DysonBuiltInConversationKind.OpenUrl => "phone",
+                _ => "pc",
+            }
+            : "pc";
+
+    private static bool TrySplit(string trimmed, out DysonBuiltInConversationKind kind, out string payload)
+    {
+        (string Prefix, DysonBuiltInConversationKind Kind)[] prefixes =
+        [
+            (OpenPlanPrefix, DysonBuiltInConversationKind.OpenPlan),
+            (OpenScratchPrefix, DysonBuiltInConversationKind.OpenScratch),
+            (OpenFilePrefix, DysonBuiltInConversationKind.OpenFile),
+            (OpenFolderPrefix, DysonBuiltInConversationKind.OpenFolder),
+            (OpenUrlPrefix, DysonBuiltInConversationKind.OpenUrl),
+        ];
+        foreach (var (prefix, k) in prefixes)
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                kind = k;
+                payload = trimmed[prefix.Length..].Trim();
+                return true;
+            }
+        }
+
+        kind = default;
+        payload = "";
+        return false;
+    }
+
+    private static string? LexicalError(DysonBuiltInConversationKind kind, string payload)
+    {
+        switch (kind)
+        {
+            case DysonBuiltInConversationKind.OpenPlan:
+                return IsPositiveId(payload) ? null : DysonMetaAgentTools.PlanIdMustBePositiveMessage;
+            case DysonBuiltInConversationKind.OpenScratch:
+                return IsPositiveId(payload) ? null : "open_scratch: scratch file id must be a positive integer";
+            case DysonBuiltInConversationKind.OpenFile:
+            case DysonBuiltInConversationKind.OpenFolder:
+                var folder = kind == DysonBuiltInConversationKind.OpenFolder;
+                if (payload.Length == 0)
+                    return folder ? "Folder path is required." : "File path is required.";
+                if (EscapesWorkDirectory(payload))
+                    return $"Path escapes work directory: {payload}";
+                // A file key naming the work root itself (".") has no file.
+                return !folder && payload.Split(['/', '\\']).All(s => s.Length == 0 || s == ".") ? "File path is required." : null;
+            default:
+                if (string.IsNullOrWhiteSpace(payload))
+                    return "URL is empty.";
+                return Uri.TryCreate(payload, UriKind.Absolute, out var uri)
+                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                    ? null
+                    : "Only http/https URLs are allowed.";
+        }
+    }
+
+    private static bool IsPositiveId(string payload) =>
+        payload.Length > 0 && IsDigits(payload) && long.TryParse(payload, out var id) && id > 0;
+
+    /// <summary>
     /// Null when <paramref name="key"/> is not reserved. A failed result when the prefix matched
     /// and the payload is illegal. A value is the intent.
     /// </summary>
@@ -65,59 +149,23 @@ public static class DysonBuiltInConversationActions
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var trimmed = key?.Trim() ?? "";
-        if (trimmed.StartsWith(OpenPlanPrefix, StringComparison.Ordinal))
-            return ResolvePlan(trimmed[OpenPlanPrefix.Length..].Trim());
+        if (!TrySplit(key?.Trim() ?? "", out var kind, out var payload))
+            return null;
 
-        if (trimmed.StartsWith(OpenScratchPrefix, StringComparison.Ordinal))
-            return ResolveScratch(trimmed[OpenScratchPrefix.Length..].Trim());
+        if (LexicalError(kind, payload) is { } lexical)
+            return Result<DysonBuiltInConversationIntent, string>.AsError(lexical);
 
-        if (trimmed.StartsWith(OpenFilePrefix, StringComparison.Ordinal))
+        return kind switch
         {
-            return await ResolveFileAsync(trimmed[OpenFilePrefix.Length..].Trim(), workRoot, folder: false, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        if (trimmed.StartsWith(OpenFolderPrefix, StringComparison.Ordinal))
-        {
-            return await ResolveFileAsync(trimmed[OpenFolderPrefix.Length..].Trim(), workRoot, folder: true, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        if (trimmed.StartsWith(OpenUrlPrefix, StringComparison.Ordinal))
-            return ResolveUrl(trimmed[OpenUrlPrefix.Length..].Trim());
-
-        return null;
-    }
-
-    private static Result<DysonBuiltInConversationIntent, string> ResolvePlan(string payload)
-    {
-        if (payload.Length == 0
-            || !IsDigits(payload)
-            || !long.TryParse(payload, out var id)
-            || id <= 0)
-        {
-            return Result<DysonBuiltInConversationIntent, string>.AsError(
-                DysonMetaAgentTools.PlanIdMustBePositiveMessage);
-        }
-
-        return Result<DysonBuiltInConversationIntent, string>.AsValue(
-            new DysonBuiltInConversationIntent(DysonBuiltInConversationKind.OpenPlan, id, null));
-    }
-
-    private static Result<DysonBuiltInConversationIntent, string> ResolveScratch(string payload)
-    {
-        if (payload.Length == 0
-            || !IsDigits(payload)
-            || !long.TryParse(payload, out var id)
-            || id <= 0)
-        {
-            return Result<DysonBuiltInConversationIntent, string>.AsError(
-                "open_scratch: scratch file id must be a positive integer");
-        }
-
-        return Result<DysonBuiltInConversationIntent, string>.AsValue(
-            new DysonBuiltInConversationIntent(DysonBuiltInConversationKind.OpenScratch, id, null));
+            DysonBuiltInConversationKind.OpenPlan or DysonBuiltInConversationKind.OpenScratch =>
+                Result<DysonBuiltInConversationIntent, string>.AsValue(
+                    new DysonBuiltInConversationIntent(kind, long.Parse(payload), null)),
+            DysonBuiltInConversationKind.OpenFile or DysonBuiltInConversationKind.OpenFolder =>
+                await ResolveFileAsync(payload, workRoot, kind == DysonBuiltInConversationKind.OpenFolder, cancellationToken)
+                    .ConfigureAwait(false),
+            _ => Result<DysonBuiltInConversationIntent, string>.AsValue(
+                new DysonBuiltInConversationIntent(DysonBuiltInConversationKind.OpenUrl, 0, payload)),
+        };
     }
 
     private static async Task<Result<DysonBuiltInConversationIntent, string>> ResolveFileAsync(
@@ -126,18 +174,7 @@ public static class DysonBuiltInConversationActions
         bool folder,
         CancellationToken cancellationToken)
     {
-        // Same lexical rules for files and folders (no rooted path, no ".."); existence and the real-path check
-        // happen at click time (DysonOpenFolder).
-        var noun = folder ? "Folder" : "File";
-        if (payload.Length == 0)
-            return Result<DysonBuiltInConversationIntent, string>.AsError($"{noun} path is required.");
-
-        if (Path.IsPathRooted(payload) || HasDotDotSegment(payload))
-        {
-            return Result<DysonBuiltInConversationIntent, string>.AsError(
-                $"Path escapes work directory: {payload}");
-        }
-
+        // Lexical rules already passed (LexicalError); existence and the real-path check happen at click time (DysonOpenFolder).
         if (string.IsNullOrWhiteSpace(workRoot))
             return Result<DysonBuiltInConversationIntent, string>.AsError("Work directory is required.");
 
@@ -166,22 +203,6 @@ public static class DysonBuiltInConversationActions
                 relative.Value));
     }
 
-    private static Result<DysonBuiltInConversationIntent, string> ResolveUrl(string payload)
-    {
-        if (string.IsNullOrWhiteSpace(payload))
-            return Result<DysonBuiltInConversationIntent, string>.AsError("URL is empty.");
-
-        if (!Uri.TryCreate(payload, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-        {
-            return Result<DysonBuiltInConversationIntent, string>.AsError(
-                "Only http/https URLs are allowed.");
-        }
-
-        return Result<DysonBuiltInConversationIntent, string>.AsValue(
-            new DysonBuiltInConversationIntent(DysonBuiltInConversationKind.OpenUrl, 0, payload));
-    }
-
     private static bool IsDigits(string payload)
     {
         foreach (var c in payload)
@@ -193,15 +214,19 @@ public static class DysonBuiltInConversationActions
         return true;
     }
 
-    private static bool HasDotDotSegment(string payload)
+    /// <summary>
+    /// The one OS-independent "leaves the work directory" check for work-relative paths (lexical, no file system):
+    /// a <c>..</c> segment, a Unix-rooted path, a backslash-rooted or UNC path (<c>\foo</c>, <c>\\server\share</c>, <c>//server</c>),
+    /// or a drive prefix (<c>C:\x</c>, drive-relative <c>C:x</c>). <see cref="Path.IsPathRooted(string)"/> alone is not enough:
+    /// on Linux and macOS it is false for the Windows forms, which would then be treated as an ordinary relative name.
+    /// </summary>
+    public static bool EscapesWorkDirectory(string path)
     {
-        foreach (var segment in payload.Split(['/', '\\']))
-        {
-            if (segment == "..")
-                return true;
-        }
+        // ponytail: a Unix work-root file literally named "a:b" (single ASCII letter + colon) is refused too; the ceiling is that one odd name.
+        if (path.Length > 0 && (path[0] is '/' or '\\' || (path.Length > 1 && path[1] == ':' && char.IsAsciiLetter(path[0]))))
+            return true;
 
-        return false;
+        return Path.IsPathRooted(path) || path.Split(['/', '\\']).Contains("..");
     }
 }
 

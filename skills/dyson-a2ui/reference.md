@@ -139,3 +139,7 @@ Chart, BarChart, LineChart, AreaChart, PieChart and Sparkline also take title, s
 | SubagentTasks | **agentId** (integer ≥1, literal; your direct child). Row opens the agent's session; a "Show N agents" button expands its own sub-agents (host-filled, no props) |
 
 Link targets: literal `http(s)` URL or `open_plan:`/`open_scratch:`/`open_file:`/`open_folder:`; `mailto:`, `javascript:`, `data:` and relative URLs are rejected. Media URLs: literal `http(s)`, at most 2048 chars, no `data:`.
+
+## Mobile
+
+The Android app renders every component above natively (iOS todo). Differences: `Model3D` is an info card with a disabled "Open on PC"; `DirectoryView` has no Explorer button; `Tooltip` opens on long-press; `Grid` and `TableCell` `rowSpan` is ignored; `Modal` is a bottom sheet; `Carousel` `visibleItems` is capped at 2. Component-by-component status: `mobile/PARITY.md` (A2UI component matrix); rule: `rules/rules_a2ui_mobile_parity.md`.

@@ -16,7 +16,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Harness.Tests;
 
 /// <summary>Real loopback Kestrel on port 0 with a temp certificate; the client pins the certificate SHA-256.</summary>
-public class DysonRemoteHostTests
+public partial class DysonRemoteHostTests
 {
     private sealed class HostFixture : IAsyncDisposable
     {
@@ -40,17 +40,21 @@ public class DysonRemoteHostTests
 
         public Guid WorkDirectoryId { get; private set; }
         public Guid SessionId { get; private set; }
+        public Guid MetaSessionId { get; private set; }
+        public string WorkDir => _workDir!;
         public int Port => Client.BaseAddress!.Port;
 
         public WebApplication App { get; }
         public HttpClient Client { get; }
         public string Fingerprint { get; }
         public DysonRemoteAccessService Service => _service.Service;
+        public DysonDbAccessor Accessor => _service.Accessor;
+        public DysonMessageBus Bus => _service.Bus;
         public Task<(string Token, Guid DeviceId)> PairAsync(string name = "Pixel") => _service.PairAsync(name);
         public Task<(string Ticket, Guid RequestId)> CreateAsync(string name = "Pixel") => _service.CreateAsync(name);
 
         /// <param name="withSessions">Also seeds a work directory + session and forwards a session facade over a stub runtime.</param>
-        public static async Task<HostFixture> StartAsync(bool withSessions = false)
+        public static async Task<HostFixture> StartAsync(bool withSessions = false, bool withMeta = false)
         {
             var (dir, protector) = DysonRemoteCertificateTests.TempStore();
             var service = new DysonRemoteServiceFixture();
@@ -60,11 +64,13 @@ public class DysonRemoteHostTests
 
             var forwardServices = new ServiceCollection()
                 .AddSingleton(service.Service)
-                .AddSingleton(service.Bus);
+                .AddSingleton(service.Bus)
+                .AddSingleton(new DysonRemoteUploadStaging(Path.Combine(dir, "uploads"), null));
             DysonSessionRuntimeRegistry? registry = null;
             string? workDir = null;
             Guid workDirectoryId = default;
             Guid sessionId = default;
+            Guid metaSessionId = default;
             if (withSessions)
             {
                 registry = new DysonSessionRuntimeRegistry(
@@ -86,8 +92,15 @@ public class DysonRemoteHostTests
                 });
                 Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
                 sessionId = created.Value;
+                if (withMeta)
+                {
+                    var meta = await runtime.Value.Sessions.CreateSessionAsync(DysonMetaAgentRootsTests.MetaRequest(workDirectoryId));
+                    Assert.True(meta.IsSuccess, meta.IsError ? meta.Error : null);
+                    metaSessionId = meta.Value;
+                }
+
                 forwardServices.AddSingleton(new DysonRemoteSessionFacade(
-                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry));
+                    service.Services.GetRequiredService<IServiceScopeFactory>(), registry, service.Bus));
             }
 
             var forward = forwardServices.BuildServiceProvider();
@@ -109,6 +122,7 @@ public class DysonRemoteHostTests
                 _workDir = workDir,
                 WorkDirectoryId = workDirectoryId,
                 SessionId = sessionId,
+                MetaSessionId = metaSessionId,
             };
         }
 
@@ -210,6 +224,126 @@ public class DysonRemoteHostTests
         delete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(delete)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Get(host.Client, "/api/remote/me", token)).StatusCode);
+    }
+
+    private static async Task<HttpResponseMessage> PostUpload(HttpClient http, string? token, HttpContent body, string query = "?fileName=report.pdf")
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/remote/uploads" + query) { Content = body };
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await http.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Upload_without_token_is_401()
+    {
+        await using var host = await HostFixture.StartAsync();
+
+        var response = await PostUpload(host.Client, null, new ByteArrayContent([1, 2, 3]));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Upload_streams_past_the_global_64KB_body_limit_and_returns_201()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+        var bytes = new byte[200 * 1024]; // > Kestrel's global 64 KB: [RequestSizeLimit] must override it
+
+        var response = await PostUpload(host.Client, token, new ByteArrayContent(bytes));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.NotEqual(Guid.Empty, body.GetProperty("uploadId").GetGuid());
+        Assert.Equal("report.pdf", body.GetProperty("fileName").GetString());
+        Assert.Equal(bytes.Length, body.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
+    public async Task Upload_over_max_raw_bytes_is_413()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+
+        // Non-seekable stream => chunked, no Content-Length: the limit is enforced while reading, not from the header.
+        var response = await PostUpload(
+            host.Client, token, new StreamContent(new ZeroStream(DysonComposerUploads.MaxRawBytes + 1L)));
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    /// <summary>Non-seekable read-only stream of <c>length</c> zero bytes (a counted generator, no big allocation).</summary>
+    private sealed class ZeroStream(long length) : Stream
+    {
+        private long _left = length;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = (int)Math.Min(count, _left);
+            Array.Clear(buffer, offset, n);
+            _left -= n;
+            return n;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Upload_without_file_name_or_empty_body_is_400()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, _) = await host.PairAsync();
+
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await PostUpload(host.Client, token, new ByteArrayContent([1]), query: "")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await PostUpload(host.Client, token, new ByteArrayContent([]))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Ninth_staged_upload_for_a_device_is_201_and_evicts_the_first()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var (token, deviceId) = await host.PairAsync();
+
+        Guid first = default;
+        for (var i = 0; i < DysonRemoteUploadStaging.MaxPerDevice; i++)
+        {
+            var created = await PostUpload(host.Client, token, new ByteArrayContent([1]));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            if (i == 0)
+                first = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("uploadId").GetGuid();
+            await Task.Delay(5); // distinct StagedUtc so "oldest" is deterministic
+        }
+
+        Assert.Equal(HttpStatusCode.Created, (await PostUpload(host.Client, token, new ByteArrayContent([1]))).StatusCode);
+        var staging = host.App.Services.GetRequiredService<DysonRemoteUploadStaging>();
+        Assert.Equal(DysonRemoteUploadStaging.NotFound, staging.Claim(deviceId, [first]).Error);
+    }
+
+    [Fact]
+    public async Task Hub_max_receive_message_size_is_50_MB()
+    {
+        await using var host = await HostFixture.StartAsync();
+
+        var options = host.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.SignalR.HubOptions>>().Value;
+
+        Assert.Equal(50 * 1024 * 1024, DysonRemoteAccessHost.HubMaxReceiveMessageBytes);
+        Assert.Equal(50 * 1024 * 1024, options.MaximumReceiveMessageSize);
     }
 
     [Fact]
@@ -386,6 +520,58 @@ public class DysonRemoteHostTests
 
         var unknown = await hub.InvokeAsync("GetConversation", host.SessionId, null, Guid.NewGuid(), 50);
         Assert.Contains(DysonRemoteSessionFacade.UnknownTurnError, unknown.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task GetToolCall_hub_method_answers_and_errors_for_an_unknown_call()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true);
+        var (token, _) = await host.PairAsync();
+        await using var hub = await HubClient.ConnectAsync(host, token);
+        var sent = await hub.InvokeAsync("SendPrompt", host.SessionId, "with tool call", null);
+        var turnId = sent.GetProperty("result").GetProperty("turnId").GetGuid();
+        var turn = await hub.WaitForTurnAsync(host.SessionId, turnId);
+        Assert.Equal("hub1", turn.GetProperty("toolCalls")[0].GetProperty("callId").GetString());
+
+        var detail = (await hub.InvokeAsync("GetToolCall", host.SessionId, turnId, "hub1")).GetProperty("result");
+        Assert.Equal("file body", detail.GetProperty("result").GetString());
+        Assert.Equal("Completed", detail.GetProperty("status").GetString());
+        var missing = await hub.InvokeAsync("GetToolCall", host.SessionId, turnId, "nope");
+        Assert.Contains(DysonRemoteSessionFacade.UnknownToolCallError, missing.GetProperty("error").GetString());
+        var badTurn = await hub.InvokeAsync("GetToolCall", host.SessionId, Guid.NewGuid(), "nope");
+        Assert.Contains(DysonRemoteSessionFacade.UnknownTurnError, badTurn.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Meta_root_subscribe_pushes_PlansChanged_and_panel_methods_answer()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
+        var (token, _) = await host.PairAsync();
+        await using var hub = await HubClient.ConnectAsync(host, token);
+
+        var agents = await hub.InvokeAsync("ListMetaAgents", host.MetaSessionId);
+        Assert.Empty(agents.GetProperty("result").GetProperty("agents").EnumerateArray());
+        var notMeta = await hub.InvokeAsync("ListMetaAgents", host.SessionId);
+        Assert.Contains(DysonRemoteSessionFacade.NotMetaSessionError, notMeta.GetProperty("error").GetString());
+
+        var created = await DysonTempDb.Plans(host.Accessor).CreateAsync(
+            host.WorkDirectoryId, DysonPlanKind.MetaPlan, "Hub plan", "# hub", null);
+        Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
+        var plans = await hub.InvokeAsync("ListPlans", host.WorkDirectoryId);
+        Assert.Equal(created.Value, Assert.Single(plans.GetProperty("result").EnumerateArray()).GetProperty("id").GetInt64());
+        var plan = await hub.InvokeAsync("GetPlan", host.WorkDirectoryId, created.Value);
+        Assert.Equal("# hub", plan.GetProperty("result").GetProperty("markdown").GetString());
+        var missing = await hub.InvokeAsync("GetPlan", host.WorkDirectoryId, created.Value + 1000);
+        Assert.Contains(DysonRemoteSessionFacade.UnknownPlanError, missing.GetProperty("error").GetString());
+
+        Assert.False((await hub.InvokeAsync("Subscribe", host.MetaSessionId)).TryGetProperty("error", out _));
+        host.Bus.Publish(
+            DysonBusScopes.WorkDirectory(host.WorkDirectoryId),
+            new DysonPlansChangedEvent(host.WorkDirectoryId, created.Value));
+
+        var push = await hub.NextAsync(m => m.TryGetProperty("target", out var t) && t.GetString() == "PlansChanged");
+        Assert.Equal(host.WorkDirectoryId, push.GetProperty("arguments")[0].GetGuid());
+        Assert.Equal(created.Value, Assert.Single(push.GetProperty("arguments")[1].EnumerateArray()).GetProperty("id").GetInt64());
     }
 
     [Fact]
@@ -670,6 +856,15 @@ public class DysonRemoteHostTests
         {
             turn.AssistantText = "ok";
             turn.CompletedUtc = DateTime.UtcNow;
+            if (turn.Instruction == "with tool call")
+            {
+                var call = new DysonToolCall { CallId = "hub1", ToolName = "ReadFile", Stage = 1, ArgumentsJson = """{"path":"a.txt"}""" };
+                turn.ToolCalls.Add(call);
+                turn.PrepareAdditionalTrackedCalls();
+                turn.TrackedToolCalls[0].SetWorking();
+                turn.TrackedToolCalls[0].SetCompleted(new DysonToolCallResult { CallId = "hub1", ToolName = "ReadFile", Stage = 1, Content = "file body" });
+            }
+
             AddTurn(turn);
             return Task.FromResult(VoidResult<string>.Success);
         }

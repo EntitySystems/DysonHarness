@@ -110,6 +110,28 @@ public class DysonA2uiQuestionCardTests
     }
 
     [Fact]
+    public void ClearCustomForSelection_clears_custom_for_single_select_pick_only()
+    {
+        var single = Question();
+        var surface = DysonA2uiQuestionCard.Build(single).Value;
+        var model = new JsonObject { ["selected"] = new JsonArray("B"), ["custom"] = "use blender" };
+
+        var cleared = DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", new JsonArray("B"));
+        Assert.Equal("", (string?)cleared["custom"]);
+        Assert.True(DysonA2uiQuestionBridge.CanSubmit(single, surface, "submit", cleared).IsSuccess);
+
+        // String-valued pickers (RadioGroup, Select) write a plain string.
+        Assert.Equal("", (string?)DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", JsonValue.Create("B"))["custom"]);
+        Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", JsonValue.Create(" ")));
+        Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/selected", new JsonArray()));
+        Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(single, surface, model, "/custom", new JsonArray("B")));
+
+        var multi = Question(multi: true);
+        var multiSurface = DysonA2uiQuestionCard.Build(multi).Value;
+        Assert.Same(model, DysonA2uiQuestionBridge.ClearCustomForSelection(multi, multiSurface, model, "/selected", new JsonArray("B")));
+    }
+
+    [Fact]
     public void ToAnswer_maps_forwarded_form_and_rejects_bad_input()
     {
         var q = Question(multi: true);

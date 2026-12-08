@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace DysonHarness;
@@ -260,8 +261,41 @@ public sealed class DysonSessionRepository(
                 LastActivityUtc = now,
             };
 
+            // ponytail: the one-root-Meta rule is enforced only for NEW inserts (no unique index, no migration:
+            // legacy duplicates stay). BEGIN IMMEDIATE takes the SQLite write lock before the check, so two
+            // processes cannot both pass it. Ceiling: a root Meta renamed into this mode later is not checked.
+            var guardMetaRoot = request.ParentSessionId is null
+                && request.WorkDirectoryId is not null
+                && DysonSessionPolicy.IsMetaAgent(request.AgentMode);
+            if (!guardMetaRoot)
+            {
+                db.Sessions.Add(entity);
+                await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+                return Result<Guid, string>.AsValue(entity.Id);
+            }
+
+            await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var connection = (SqliteConnection)db.Database.GetDbConnection();
+            await using var tx = connection.BeginTransaction(deferred: false);
+            await db.Database.UseTransactionAsync(tx, cancellationToken).ConfigureAwait(false);
+
+            var metaMode = DysonSessionPolicy.MetaAgentMode.ToLowerInvariant();
+            var wd = request.WorkDirectoryId!.Value;
+            var exists = await db.Sessions
+                .AsNoTracking()
+                .AnyAsync(
+                    s => s.SubjectId == subjectId
+                        && s.WorkDirectoryId == wd
+                        && s.ParentSessionId == null
+                        && s.AgentMode.ToLower() == metaMode,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (exists)
+                return Result<Guid, string>.AsError(DysonSessionPolicy.MetaRootExistsMessage);
+
             db.Sessions.Add(entity);
             await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             return Result<Guid, string>.AsValue(entity.Id);
         }
         catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))

@@ -1,10 +1,12 @@
 package com.entitysystems.dyson.remote.nav
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -13,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
@@ -28,8 +31,22 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.entitysystems.dyson.remote.AppContainer
 import com.entitysystems.dyson.remote.BuildConfig
+import com.entitysystems.dyson.remote.R
+import com.entitysystems.dyson.remote.a2ui.A2uiAppMediaHooks
+import com.entitysystems.dyson.remote.a2ui.A2uiContext
+import com.entitysystems.dyson.remote.conversation.A2UI_NOT_CONNECTED
+import com.entitysystems.dyson.remote.conversation.A2UI_UNAVAILABLE
+import com.entitysystems.dyson.remote.conversation.Loadable
+import com.entitysystems.dyson.remote.conversation.a2uiBinding
+import com.entitysystems.dyson.remote.conversation.a2uiFuncHandler
 import com.entitysystems.dyson.remote.conversation.ConversationScreen
 import com.entitysystems.dyson.remote.conversation.ConversationViewModel
+import com.entitysystems.dyson.remote.conversation.MetaPanelUi
+import com.entitysystems.dyson.remote.conversation.MetaPanelViewModel
+import com.entitysystems.dyson.remote.conversation.actions
+import com.entitysystems.dyson.remote.conversation.agentLogTitle
+import com.entitysystems.dyson.remote.conversation.asMetaPanelHub
+import com.entitysystems.dyson.remote.conversation.conversationTitleText
 import com.entitysystems.dyson.remote.conversation.asConversationHub
 import com.entitysystems.dyson.remote.discovery.AboutSheet
 import com.entitysystems.dyson.remote.discovery.BlockedScreen
@@ -37,6 +54,19 @@ import com.entitysystems.dyson.remote.discovery.HostsScreen
 import com.entitysystems.dyson.remote.discovery.HostsViewModel
 import com.entitysystems.dyson.remote.discovery.ManualHostSheet
 import com.entitysystems.dyson.remote.discovery.ManualHostViewModel
+import com.entitysystems.dyson.remote.events.ConnectionEvent
+import com.entitysystems.dyson.remote.files.FilesHost
+import com.entitysystems.dyson.remote.files.FilesViewModel
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.files.MediaPlayerView
+import com.entitysystems.dyson.remote.files.WorkImageCache
+import com.entitysystems.dyson.remote.files.asFilesHub
+import com.entitysystems.dyson.remote.events.DisconnectReason
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
+import com.entitysystems.dyson.remote.events.NotificationEvent
+import com.entitysystems.dyson.remote.background.SessionRef
+import com.entitysystems.dyson.remote.workdirs.rememberNotifPrompt
+import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.hub.ConnState
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.hub.blockReason
@@ -45,16 +75,26 @@ import com.entitysystems.dyson.remote.pairing.PairingScreen
 import com.entitysystems.dyson.remote.pairing.PairingUiState
 import com.entitysystems.dyson.remote.pairing.PairingViewModel
 import com.entitysystems.dyson.remote.pairing.defaultDeviceName
+import com.entitysystems.dyson.remote.protocol.AgentNodeDto
+import com.entitysystems.dyson.remote.protocol.SessionDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import com.entitysystems.dyson.remote.sessions.SessionsScreen
+import com.entitysystems.dyson.remote.settings.SettingsRoute
+import com.entitysystems.dyson.remote.settings.SettingsViewModel
 import com.entitysystems.dyson.remote.sessions.SessionsViewModel
 import com.entitysystems.dyson.remote.storage.PairedHost
 import com.entitysystems.dyson.remote.ui.common.CenteredLoading
 import com.entitysystems.dyson.remote.workdirs.WorkDirsScreen
 import com.entitysystems.dyson.remote.workdirs.WorkDirsViewModel
+import com.entitysystems.dyson.remote.workdirs.sortWorkDirs
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Why S8 (Host blocked) is shown: S8.a revoked, S8.b identity changed, S8.c app or desktop too old. */
 @Serializable
@@ -67,8 +107,12 @@ sealed interface Route : NavKey {
     @Serializable data class Pairing(val hostId: String) : Route                            // S3
     @Serializable data class WorkDirs(val hostId: String) : Route                           // S4
     @Serializable data class Sessions(val hostId: String, val workDirId: String) : Route    // S5
-    @Serializable data class Conversation(val hostId: String, val workDirId: String, val sessionId: String) : Route // S6
+    /** [isMeta] is a hint set when the Meta root is opened from S4 / S11, so the S6.a menu button shows before the session row loads. */
+    @Serializable data class Conversation(val hostId: String, val workDirId: String, val sessionId: String, val isMeta: Boolean = false) : Route // S6
+    /** S6 read-only: an agent's session log opened from S10 ([title] is carried because a child is not in ListSessions). */
+    @Serializable data class AgentLog(val hostId: String, val workDirId: String, val sessionId: String, val title: String) : Route // S6 read-only
     @Serializable data class Blocked(val hostId: String, val reason: BlockReason) : Route   // S8
+    @Serializable data object Settings : Route                                              // S12
 }
 
 /** Replaces the whole stack with [routes] (revoked / identity changed / api mismatch replace everything above S1). */
@@ -94,6 +138,24 @@ fun AppNav(container: AppContainer, modifier: Modifier = Modifier) {
     }
     val first = start ?: return CenteredLoading(modifier)
     val backStack = if (first is Route.WorkDirs) rememberNavBackStack(Route.Hosts, first) else rememberNavBackStack(Route.Hosts)
+    // A tapped attention notification (Topics.Notifications). Meta-first deviation from plan 443: the stack resets to just that
+    // conversation (back leaves the app, like opening a Meta root). Without a session id the host's S4 is the landing page. A
+    // host other than the connected one needs no special case: its route points the hub at it (rememberHostConn).
+    LaunchedEffect(container) {
+        container.bus.subscribe(Topics.Notifications).collect { e ->
+            when (e) {
+                is NotificationEvent.Opened ->
+                    if (e.sessionId != null && e.workDirId != null) backStack.resetTo(Route.Conversation(e.hostId, e.workDirId, e.sessionId))
+                    else backStack.resetTo(Route.Hosts, Route.WorkDirs(e.hostId))
+            }
+        }
+    }
+    // The connection notification's Disconnect (D5): a still-composed S4-S6 would sit on an idle hub; S1 is the disconnected state.
+    LaunchedEffect(container) {
+        container.bus.subscribe(Topics.Connection).collect { e ->
+            if (e is ConnectionEvent.UserDisconnect && e.reason == DisconnectReason.Notification) backStack.resetTo(Route.Hosts)
+        }
+    }
     NavDisplay(
         backStack = backStack,
         modifier = modifier,
@@ -107,8 +169,10 @@ fun AppNav(container: AppContainer, modifier: Modifier = Modifier) {
             entry<Route.Pairing> { key -> PairingRoute(container, backStack, key.hostId) }
             entry<Route.WorkDirs> { key -> WorkDirsRoute(container, backStack, key.hostId) }
             entry<Route.Sessions> { key -> SessionsRoute(container, backStack, key) }
-            entry<Route.Conversation> { key -> ConversationRoute(container, backStack, key) }
+            entry<Route.Conversation> { key -> ConversationRoute(container, backStack, key.hostId, key.workDirId, key.sessionId, key.isMeta, readOnly = false, logTitle = null) }
+            entry<Route.AgentLog> { key -> ConversationRoute(container, backStack, key.hostId, key.workDirId, key.sessionId, false, readOnly = true, logTitle = key.title) }
             entry<Route.Blocked> { key -> BlockedRoute(container, backStack, key) }
+            entry<Route.Settings> { SettingsEntry(container, backStack) }
         },
     )
 }
@@ -142,10 +206,16 @@ private fun rememberHostConn(container: AppContainer, backStack: NavBackStack<Na
     return HostConn(host?.name.orEmpty(), state)
 }
 
-/** S4. */
+/** S4. A row opens the work directory's Meta root (C25) and resets the stack to it. */
 @Composable
 private fun WorkDirsRoute(container: AppContainer, backStack: NavBackStack<NavKey>, hostId: String) {
     val conn = rememberHostConn(container, backStack, hostId)
+    val scope = rememberCoroutineScope()
+    val opener = remember(container, hostId) {
+        MetaOpener(scope, container.hub::openMetaSession, onUnsupported = { dir -> backStack.add(Route.Sessions(hostId, dir.id)) }) { dir, meta ->
+            backStack.resetToMetaRoot(hostId, dir.id, meta.id)
+        }
+    }
     val vm: WorkDirsViewModel = viewModel(
         key = "wd-$hostId",
         factory = viewModelFactory {
@@ -159,8 +229,11 @@ private fun WorkDirsRoute(container: AppContainer, backStack: NavBackStack<NavKe
         banner = conn.state.toBanner(conn.hostName),
         onRetryNow = container.hubManager::retryNow,
         onRefresh = vm::onRefresh,
-        onOpen = { backStack.add(Route.Sessions(hostId, it.id)) },
+        onOpen = opener::open,
         onSwitchHost = { backStack.resetTo(Route.Hosts) },
+        openingId = opener.openingId,
+        openFailed = opener.failed,
+        notifPrompt = rememberNotifPrompt(container.settingsStore, connected = conn.state is ConnState.Connected),
     )
 }
 
@@ -186,58 +259,213 @@ private fun SessionsRoute(container: AppContainer, backStack: NavBackStack<NavKe
         banner = conn.state.toBanner(conn.hostName),
         onRetryNow = container.hubManager::retryNow,
         onRefresh = vm::onRefresh,
-        onOpen = { backStack.add(Route.Conversation(key.hostId, key.workDirId, it.id)) },
+        // A Meta row is the work directory's root again: reset the stack to it (S6 shows the menu there).
+        onOpen = { if (it.isMetaAgent) backStack.resetToMetaRoot(key.hostId, key.workDirId, it.id) else backStack.add(Route.Conversation(key.hostId, key.workDirId, it.id)) },
         onBack = { backStack.removeLastOrNull() },
     )
 }
 
-/** S6 / S7. The session title comes from a ListSessions lookup (the route only carries the id). */
+/**
+ * S6 / S7 / S11. The session title comes from a ListSessions lookup (the route only carries the id). A Meta root shows the menu button
+ * and the S11 work directory drawer; [readOnly] is an agent's session log opened from S10 (no composer, [logTitle] as the title).
+ */
 @Composable
-private fun ConversationRoute(container: AppContainer, backStack: NavBackStack<NavKey>, key: Route.Conversation) {
-    val conn = rememberHostConn(container, backStack, key.hostId)
+private fun ConversationRoute(
+    container: AppContainer,
+    backStack: NavBackStack<NavKey>,
+    hostId: String,
+    workDirId: String,
+    sessionId: String,
+    metaHint: Boolean,
+    readOnly: Boolean,
+    logTitle: String?,
+) {
+    val conn = rememberHostConn(container, backStack, hostId)
     val connected = conn.state is ConnState.Connected
-    val title by produceState("", connected) {
-        if (connected) (container.hub.listSessions(key.workDirId) as? HubResult.Ok)?.value?.firstOrNull { it.id == key.sessionId }?.let { s ->
-            value = s.title?.takeIf { it.isNotBlank() } ?: s.agentMode
+    val epoch by container.hubManager.connectedEpoch.collectAsStateWithLifecycle()
+    val session by produceState<SessionDto?>(null, connected, epoch) {
+        if (connected && !readOnly) (container.hub.listSessions(workDirId) as? HubResult.Ok)?.value?.firstOrNull { it.id == sessionId }?.let { value = it }
+    }
+    val isMeta = !readOnly && (metaHint || session?.isMetaAgent == true)
+    // The Meta title carries the work directory name and S11 lists the directories; only Meta roots pay for the lookup.
+    val dirs by produceState<List<WorkDirectoryDto>>(emptyList(), connected, epoch, isMeta) {
+        if (connected && isMeta) (container.hub.listWorkDirectories() as? HubResult.Ok)?.value?.let { value = sortWorkDirs(it) }
+    }
+    val dirName = dirs.firstOrNull { it.id == workDirId }?.name.orEmpty()
+    val title = logTitle ?: conversationTitleText(if (metaHint) (session ?: SessionDto(sessionId, null, "Meta Agent", "Idle", isMetaAgent = true)) else session, dirName)
+    // The attention notifier only gets session ids from the hub; it learns the work directory and title here (tap target, text).
+    LaunchedEffect(sessionId, workDirId, title) { if (!readOnly) container.sessionRefs[sessionId] = SessionRef(workDirId, title) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val opener = remember(container, hostId) {
+        MetaOpener(scope, container.hub::openMetaSession, onUnsupported = { dir -> menuOpen = false; backStack.open(Route.Sessions(hostId, dir.id)) }) { dir, meta ->
+            menuOpen = false
+            backStack.resetToMetaRoot(hostId, dir.id, meta.id)
         }
     }
     val vm: ConversationViewModel = viewModel(
-        key = "c-${key.sessionId}",
+        key = "c-$sessionId",
         factory = viewModelFactory {
             initializer {
                 ConversationViewModel(
-                    sessionId = key.sessionId,
+                    sessionId = sessionId,
                     hub = container.hub.asConversationHub(),
-                    events = container.hubManager.events,
+                    events = container.bus.subscribe(Topics.session(sessionId)),
                     connState = container.hubManager.state,
                     connectedEpoch = container.hubManager.connectedEpoch,
                     appScope = container.appScope,
+                    // Only a Meta root's panel publishes Started on this topic; every other session simply never receives one.
+                    agentStarts = if (!readOnly) container.bus.on<MetaAgentsEvent.Started>(Topics.metaAgents(sessionId)) else emptyFlow(),
                 )
             }
         },
     )
     val state by vm.state.collectAsStateWithLifecycle()
-    ConversationScreen(
-        title = title,
-        state = state,
-        banner = conn.state.toBanner(conn.hostName),
-        connected = connected,
-        onRetryNow = container.hubManager::retryNow,
-        onRetryLoad = vm::onRetry,
-        onBack = { backStack.removeLastOrNull() },
-        onDraftChange = vm::onDraftChange,
-        onSend = vm::onSend,
-        onStop = vm::onStop,
-        onRetrySend = vm::onRetrySend,
-        onLoadOlder = vm::onLoadOlder,
-        onAnswer = vm::onAnswer,
+    // The panel exists only for Meta roots; the key is stable per session, and the flag turns on once the row is known.
+    var panelVm: MetaPanelViewModel? = null
+    val meta = if (isMeta) {
+        val metaVm: MetaPanelViewModel = viewModel(
+            key = "meta-$sessionId",
+            factory = viewModelFactory {
+                initializer {
+                    MetaPanelViewModel(
+                        sessionId = sessionId,
+                        workDirId = workDirId,
+                        hub = container.hub.asMetaPanelHub(),
+                        agentEvents = container.bus.subscribe(Topics.metaAgents(sessionId)),
+                        planEvents = container.bus.subscribe(Topics.plans(workDirId)),
+                        connState = container.hubManager.state,
+                        connectedEpoch = container.hubManager.connectedEpoch,
+                        appScope = container.appScope,
+                        publishStarted = { container.bus.publish(Topics.metaAgents(sessionId), it) },
+                        // Plan comments go out as one ordinary chat message on this root (no write call of their own).
+                        sendMessage = if (!readOnly) vm::sendMessage else null,
+                    )
+                }
+            },
+        )
+        panelVm = metaVm
+        val metaState by metaVm.state.collectAsStateWithLifecycle()
+        // S10 card / nested row tap: the agent's session log (read-only S6); back returns to the Meta root.
+        MetaPanelUi(metaState, metaVm.actions { agent -> backStack.add(Route.AgentLog(hostId, workDirId, agent.id, agentLogTitle(agent))) })
+    } else null
+    // F44/F45: phone built-in actions on Meta turns. Plans open in the panel's sheet, URLs in the browser, the rest in the file viewer.
+    val context = LocalContext.current
+    val files: FilesViewModel? = if (isMeta) viewModel(
+        key = "files-$workDirId",
+        factory = viewModelFactory {
+            initializer {
+                FilesViewModel(
+                    container.hub.asFilesHub(), workDirId, hostId,
+                    WorkImageCache.create(container.appContext, hostId, container.httpClients, container.hostStore),
+                )
+            }
+        },
+    ) else null
+    val onAction: ((FuncRoute) -> Unit)? = files?.let { f ->
+        { route ->
+            when (route) {
+                is FuncRoute.OpenPlan -> panelVm?.openPlanById(route.id)
+                is FuncRoute.OpenUrl -> try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, route.url.toUri()))
+                } catch (_: ActivityNotFoundException) {
+                }
+                else -> f.open(route)
+            }
+        }
+    }
+    // A2UI surfaces (Meta root only; they need the files VM for media and func routes).
+    val a2uiMedia = files?.let { f ->
+        remember(f, workDirId) {
+            A2uiAppMediaHooks(workDirId, WorkImageCache.create(container.appContext, hostId, container.httpClients, container.hostStore), f)
+        }
+    }
+    val unavailableText = stringResource(R.string.a2ui_feature_unavailable)
+    val offlineText = stringResource(R.string.share_error_offline)
+    val agentTree = ((meta?.state?.agents) as? Loadable.Ready)?.value.orEmpty()
+    val a2uiContext: ((TurnDto) -> A2uiContext)? = if (a2uiMedia == null) null else { turn ->
+        val surface = turn.a2ui
+        val binding = surface?.let { a2uiBinding(it, state.turns) }
+        val surfaceId = (surface?.get("surfaceId") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        A2uiContext(
+            questionBound = binding?.questionBound == true,
+            answered = binding?.answered == true,
+            busy = turn.id in state.a2uiBusy,
+            error = state.a2uiErrors[turn.id]?.let { when (it) { A2UI_UNAVAILABLE -> unavailableText; A2UI_NOT_CONNECTED -> offlineText; else -> it } },
+            onAction = { sourceId, localModel -> vm.onA2uiAction(turn.id, surfaceId, sourceId, localModel) },
+            onFunc = a2uiFuncHandler(onAction),
+            onAnswer = vm::onAnswer,
+            submittingQuestions = state.submitting,
+            errorQuestions = state.questionErrors,
+            media = a2uiMedia,
+            listDirectory = { path -> container.hub.listWorkDirectoryEntries(workDirId, path) },
+            pipelineCard = { componentId -> vm.pipelineCard(turn.id, componentId) },
+            agents = agentTree,
+            onOpenAgent = { id -> findAgent(agentTree, id)?.let { backStack.add(Route.AgentLog(hostId, workDirId, it.id, agentLogTitle(it))) } },
+            workDirectoryId = workDirId,
+        )
+    }
+    val screen: @Composable () -> Unit = {
+        ConversationScreen(
+            title = title,
+            meta = meta,
+            state = state,
+            banner = conn.state.toBanner(conn.hostName),
+            connected = connected,
+            onRetryNow = container.hubManager::retryNow,
+            onRetryLoad = vm::onRetry,
+            onBack = { backStack.removeLastOrNull() },
+            onDraftChange = vm::onDraftChange,
+            onSend = vm::onSend,
+            onStop = vm::onStop,
+            onRetrySend = vm::onRetrySend,
+            onLoadOlder = vm::onLoadOlder,
+            onAnswer = vm::onAnswer,
+            actions = vm.actions(),
+            onMenu = if (isMeta) ({ menuOpen = true }) else null,
+            readOnly = readOnly,
+            onAgentChip = if (isMeta) ({ id -> panelVm?.openAgent(id) }) else null,
+            onAction = onAction,
+            a2uiContext = a2uiContext,
+        )
+        files?.let { f -> FilesHost(f, media = { file -> MediaPlayerView(file, f) }) }
+    }
+    if (!isMeta) {
+        screen()
+        return
+    }
+    WorkDirDrawerHost(
+        open = menuOpen,
+        onClose = { menuOpen = false },
+        drawerContent = {
+            WorkDirDrawerSheet(
+                hostName = conn.hostName,
+                dirs = dirs,
+                currentWorkDirId = workDirId,
+                openingId = opener.openingId,
+                openFailed = opener.failed,
+                onPick = { dir -> if (dir.id == workDirId) menuOpen = false else opener.open(dir) },
+                // Non-Meta sessions stay reachable: S5 on top of the Meta root; back returns here.
+                onAllSessions = { menuOpen = false; backStack.open(Route.Sessions(hostId, workDirId)) },
+                onHosts = { menuOpen = false; backStack.resetTo(Route.Hosts) },
+            )
+        },
+        content = screen,
     )
 }
+
+/** The agent with [id] anywhere in the C21 tree, or null. */
+private fun findAgent(nodes: List<AgentNodeDto>, id: String): AgentNodeDto? =
+    nodes.firstNotNullOfOrNull { n -> if (n.id == id) n else findAgent(n.children, id) }
 
 /** S1 with the S2 Manual entry and S9 About sheets. No host is active on S1: the hub is pointed at none. */
 @Composable
 private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>) {
-    LaunchedEffect(Unit) { container.hubManager.setEndpoint(null) }
+    // D5: S1 is the user disconnect (back, switch host, drawer "Switch desktop"; Forget happens here too).
+    LaunchedEffect(Unit) {
+        container.bus.publish(Topics.Connection, ConnectionEvent.UserDisconnect(hostId = null, reason = DisconnectReason.Hosts))
+        container.hubManager.setEndpoint(null)
+    }
     val vm: HostsViewModel = viewModel(
         factory = viewModelFactory { initializer { HostsViewModel(container.hostStore, container.discovery, BuildConfig.API_MAJOR) } },
     )
@@ -254,6 +482,7 @@ private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>)
         onEnterAddress = { showManual = true },
         onAbout = { showAbout = true },
         onRetryDiscovery = vm::onRetryDiscovery,
+        onSettings = { backStack.add(Route.Settings) },
     )
     if (showManual) {
         val mvm: ManualHostViewModel = viewModel(
@@ -279,6 +508,13 @@ private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>)
         )
     }
     if (showAbout) AboutSheet(BuildConfig.VERSION_NAME, BuildConfig.API_MAJOR, onClose = { showAbout = false })
+}
+
+/** S12. Opened from the S1 overflow; back returns to S1. */
+@Composable
+private fun SettingsEntry(container: AppContainer, backStack: NavBackStack<NavKey>) {
+    val vm: SettingsViewModel = viewModel(factory = viewModelFactory { initializer { SettingsViewModel(container.settingsStore) } })
+    SettingsRoute(vm, onBack = { backStack.removeLastOrNull() })
 }
 
 /** S3. Accepted replaces S3 with S4; a gate or pin failure replaces everything above S1 with S8. */

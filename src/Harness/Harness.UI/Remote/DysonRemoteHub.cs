@@ -8,7 +8,8 @@ namespace Harness.UI.Remote;
 /// <c>/hubs/remote</c> (contract v1). Hubs are transient: all per-connection state lives in the singleton
 /// <see cref="DysonRemoteHubConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
 /// message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
-/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>.
+/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
+/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c> and <c>PlansChanged(workDirectoryId, PlanDto[])</c>.
 /// </summary>
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
@@ -47,7 +48,32 @@ public sealed class DysonRemoteHub(
         Guid? beforeTurnId,
         Guid? sinceTurnId,
         int limit = DysonRemoteSessionFacade.DefaultConversationLimit) =>
-        Unwrap(await facade.GetConversationAsync(sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted));
+        Unwrap(await facade.GetConversationAsync(
+            sessionId, beforeTurnId, sinceTurnId, limit, Context.ConnectionAborted, CallerDeviceId()));
+
+    public async Task<ToolCallDetailDto> GetToolCall(Guid sessionId, Guid turnId, string callId) =>
+        Unwrap(await facade.GetToolCallAsync(sessionId, turnId, callId, Context.ConnectionAborted));
+
+    public async Task<MetaAgentsDto> ListMetaAgents(Guid sessionId) =>
+        Unwrap(await facade.ListMetaAgentsAsync(sessionId, Context.ConnectionAborted));
+
+    public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
+        Unwrap(await facade.ListPlansAsync(workDirectoryId, Context.ConnectionAborted));
+
+    public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
+        Unwrap(await facade.GetPlanAsync(workDirectoryId, planId, Context.ConnectionAborted));
+
+    /// <summary>C29. Errors: <c>unknown_work_directory</c>, <c>unknown_scratch</c>.</summary>
+    public async Task<ScratchFileDto> GetScratchFile(Guid workDirectoryId, long scratchId) =>
+        Unwrap(await facade.GetScratchFileAsync(workDirectoryId, scratchId, Context.ConnectionAborted));
+
+    /// <summary>C30. Media tokens are bound to the calling device. Errors: <c>unknown_work_directory</c>, <c>invalid_path</c>, <c>file_not_found</c>.</summary>
+    public async Task<WorkFileDto> GetWorkFile(Guid workDirectoryId, string relativePath) =>
+        Unwrap(await facade.GetWorkFileAsync(CallerDeviceId(), workDirectoryId, relativePath, Context.ConnectionAborted));
+
+    /// <summary>C31. Errors: <c>unknown_work_directory</c>, <c>invalid_path</c>, <c>file_not_found</c>.</summary>
+    public async Task<WorkDirectoryListingDto> ListWorkDirectoryEntries(Guid workDirectoryId, string relativePath) =>
+        Unwrap(await facade.ListWorkDirectoryEntriesAsync(workDirectoryId, relativePath, Context.ConnectionAborted));
 
     public async Task Subscribe(Guid sessionId) =>
         Unwrap(await connections.SubscribeAsync(Context.ConnectionId, sessionId, facade, Context.ConnectionAborted));
@@ -61,11 +87,62 @@ public sealed class DysonRemoteHub(
     public async Task<SendPromptResultDto> SendPrompt(Guid sessionId, string text, string? clientMessageId) =>
         Unwrap(await facade.SendPromptAsync(sessionId, text, clientMessageId, Context.ConnectionAborted));
 
+    public async Task<SendPromptResultDto> SendPromptWithImages(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        PromptImageDto[] images) =>
+        Unwrap(await facade.SendPromptWithImagesAsync(sessionId, text, clientMessageId, images, Context.ConnectionAborted));
+
+    public async Task<SessionModelDto> GetSessionModel(Guid sessionId) =>
+        Unwrap(await facade.GetSessionModelAsync(sessionId, Context.ConnectionAborted));
+
+    public async Task<SessionModelDto> SetSessionModel(Guid sessionId, string slug, string? effort) =>
+        Unwrap(await facade.SetSessionModelAsync(sessionId, slug, effort, Context.ConnectionAborted));
+
+    public async Task<SessionDto> OpenMetaSession(Guid workDirectoryId) =>
+        Unwrap(await facade.OpenMetaSessionAsync(workDirectoryId, Context.ConnectionAborted));
+
     public async Task CancelPrompt(Guid sessionId) =>
         Unwrap(await facade.CancelPromptAsync(sessionId, Context.ConnectionAborted));
 
     public async Task AnswerQuestion(Guid sessionId, Guid questionId, string[] selected, string? customText) =>
         Unwrap(await facade.AnswerQuestionAsync(sessionId, questionId, selected, customText, Context.ConnectionAborted));
+
+    /// <summary>
+    /// C35. Button or Pressable action of a question-bound agent surface; <c>localModel</c> is the surface's local data model (max 32 KB, depth 32).
+    /// Errors: <c>not_meta_session</c>, <c>unknown_surface</c>, <c>not_question_bound</c>, <c>unknown_component</c>, <c>already answered</c>,
+    /// <c>checks_failed: &lt;message&gt;</c>, <c>local_model_too_large</c>, <c>local_model_too_deep</c>.
+    /// </summary>
+    public async Task<SubmitA2uiActionResultDto> SubmitA2uiAction(
+        Guid sessionId,
+        Guid turnId,
+        string surfaceId,
+        string sourceComponentId,
+        System.Text.Json.Nodes.JsonObject localModel) =>
+        Unwrap(await facade.SubmitA2uiActionAsync(
+            sessionId, turnId, surfaceId, sourceComponentId, localModel, Context.ConnectionAborted));
+
+    /// <summary>C36. Snapshot of a PipelineRun component of a surface (ids come from the stored surface). Errors: <c>not_meta_session</c>, <c>unknown_turn</c>, <c>unknown_surface</c>, <c>unknown_component</c>.</summary>
+    public async Task<PipelineCardDto> GetPipelineCard(Guid sessionId, Guid turnId, string componentId) =>
+        Unwrap(await facade.GetPipelineCardAsync(sessionId, turnId, componentId, Context.ConnectionAborted));
+
+    /// <summary>Share to Dyson: prompt carrying files staged through <c>POST /api/remote/uploads</c> (1 to 8 ids, or text alone).</summary>
+    public async Task<SendPromptResultDto> SendPromptWithUploads(
+        Guid sessionId,
+        string? text,
+        string? clientMessageId,
+        Guid[] uploadIds)
+    {
+        if (!Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var deviceId))
+            throw new HubException("A valid device token is required.");
+        return Unwrap(await facade.SendPromptWithUploadsAsync(
+            deviceId, sessionId, text, clientMessageId, uploadIds, Context.ConnectionAborted));
+    }
+
+    // OnConnectedAsync already aborted a connection without a usable claim, so this never sees an empty id in practice.
+    private Guid CallerDeviceId() =>
+        Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var id) ? id : throw new HubException("unauthorized");
 
     // The hub is the transport boundary: this is where Result errors turn into the exception SignalR reports.
     private static T Unwrap<T>(Result<T, string> result) =>
@@ -154,12 +231,14 @@ public sealed class DysonRemoteHubConnections : IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(facade);
+        Guid deviceId;
 
         Entry? entry;
         lock (_gate)
         {
             if (!_entries.TryGetValue(connectionId, out entry))
                 return VoidResult<string>.AsError(ClosedError);
+            deviceId = entry.DeviceId;
             if (entry.Subscriptions.ContainsKey(sessionId))
                 return VoidResult<string>.Success;
             if (entry.Subscriptions.Count >= MaxSubscriptionsPerConnection)
@@ -171,20 +250,29 @@ public sealed class DysonRemoteHubConnections : IDisposable
             sessionId,
             (id, turn) => _ = Send(entry, "TurnUpserted", id, turn),
             (id, status) => _ = Send(entry, "SessionStatus", id, status),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            deviceId).ConfigureAwait(false);
         if (leased.IsError)
             return VoidResult<string>.AsError(leased.Error);
 
+        // Meta roots also get the agents/plans panel feed (no-op lease otherwise); one combined lease per session.
+        var panel = await facade.SubscribeMetaPanelAsync(
+            sessionId,
+            (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
+            (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
+            cancellationToken).ConfigureAwait(false);
+        // A panel failure only means no panel feed: the conversation subscription still stands.
+        var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;
         lock (_gate)
         {
             closed = !_entries.ContainsKey(connectionId);
-            if (!closed && entry.Subscriptions.TryAdd(sessionId, leased.Value))
+            if (!closed && entry.Subscriptions.TryAdd(sessionId, combined))
                 return VoidResult<string>.Success;
         }
 
         // Connection went away while subscribing, or a duplicate won the race: release the extra lease.
-        leased.Value.Dispose();
+        combined.Dispose();
         return closed ? VoidResult<string>.AsError(ClosedError) : VoidResult<string>.Success;
     }
 
@@ -271,6 +359,30 @@ public sealed class DysonRemoteHubConnections : IDisposable
     {
         foreach (var lease in leases)
             lease.Dispose();
+    }
+
+    private sealed class CombinedLease(IDisposable session, IDisposable panel) : IDisposable
+    {
+        public void Dispose()
+        {
+            try
+            {
+                session.Dispose();
+            }
+            finally
+            {
+                panel.Dispose();
+            }
+        }
+    }
+
+    private sealed class NoPanelLease : IDisposable
+    {
+        public static readonly NoPanelLease Instance = new();
+
+        public void Dispose()
+        {
+        }
     }
 
     private sealed class Entry(string connectionId, Guid deviceId, HubCallerContext context)

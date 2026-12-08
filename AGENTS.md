@@ -30,9 +30,12 @@ AI model harness.
 - Skills: [rules/rules_skills.md](rules/rules_skills.md)
 - Docs: [rules/rules_docs.md](rules/rules_docs.md)
 - UI restart: [rules/rules_ui_restart.md](rules/rules_ui_restart.md)
+- Android restart: [rules/rules_android_restart.md](rules/rules_android_restart.md) (after `mobile/android` changes merge, install the debug build and relaunch the app on the user's devices; keep app data, skip agent test emulators)
 - UI CSS isolation: [rules/rules_ui_css.md](rules/rules_ui_css.md) (new CSS in `<Component>.razor.css`; tokens/keyframes stay in `app.css`)
 - Blazor circuit: [rules/rules_blazor_circuit.md](rules/rules_blazor_circuit.md) (no sync or blocking work on the circuit without a thread-pool hop)
 - Mobile parity: [rules/rules_mobile_parity.md](rules/rules_mobile_parity.md) (Android + iOS apps in mobile/ keep functional parity, each in native code; every change lands in both)
+- A2UI mobile parity: [rules/rules_a2ui_mobile_parity.md](rules/rules_a2ui_mobile_parity.md) (every `DysonA2uiCatalog` component, kit function and built-in func has a native Android renderer; iOS is a PARITY.md `todo` until the app exists; adding one updates the `mobile/contract-fixtures/v1/a2ui-*.json` fixtures and the PARITY.md A2UI matrix; guarded by `A2uiMobileParityTests`)
+- Android event bus: [rules/rules_android_event_bus.md](rules/rules_android_event_bus.md) (Android cross-component events, hub pushes, connection changes and notifications go through `AppEventBus` topics built by `Topics`; UI-only state and current values stay in Compose/ViewModel `StateFlow`)
 - Ponytail (lazy senior, mandatory): [rules/rules_ponytail.md](rules/rules_ponytail.md)
 - Management model (Dyson only): [rules/rules_management_model.md](rules/rules_management_model.md) (every root Meta Agent `StartAsyncMetaAgentDrone` and `BeginBuildPlan` sets both `modelSlug` and `reasoningEffort`; `claude-opus-5-5` `high` for planning (purpose=plan drones, plan revisions) and orchestration (`BeginBuildPlan` coordinators, coordinator drones); `claude-sonnet-5-5` `high` for non-coordinator implementation, simple tasks and ops (`medium` for simple ops); when unsure: Opus for plan authoring and orchestration, Sonnet for everything else; omitting the model selects the Settings Meta Agent Drone default, not the parent; a coordinator MUST pass `modelSlug` `claude-sonnet-5-5` and `reasoningEffort` `high` on its `StartSubagent` workers; explores and reviews inherit the parent model)
 - Bug review (Dyson only): [rules/rules_bug_review.md](rules/rules_bug_review.md) (every Meta Agent Drone with `useWorktree` true and commits calls `StartAsyncBugReviewAgent` on its diff after the final commit and before the completed report that merges; fix findings, add a "Bug review" section to the report; exception: a diff touching only markdown/docs/rules files (no code, project, config, script or build files) skips the review and the report says "Skipped: docs/rules-only diff")
@@ -45,6 +48,7 @@ All skills must live under [`skills/`](skills/).
 
 - C# / .NET: [skills/csharp/SKILL.md](skills/csharp/SKILL.md)
 - EF Core + SQLite: [skills/ef-core-sqlite/SKILL.md](skills/ef-core-sqlite/SKILL.md)
+- Modern and fluid UI/UX styling: [skills/modern-fluid-ui-ux-styling/SKILL.md](skills/modern-fluid-ui-ux-styling/SKILL.md) (AgentOptional; LoadSkill `modern-fluid-ui-ux-styling`)
 - Dyson A2UI (Meta Agent only): [skills/dyson-a2ui/SKILL.md](skills/dyson-a2ui/SKILL.md) (`RenderA2ui` format, kit, question forwarding; AutoInclude with `Modes: ["MetaAgent"]`; also embedded in Harness.Engine and built into every root Meta Agent prompt, deduped)
 
 Repo-root [`openrules.json`](openrules.json) lists these rules/skills as AgentOptional for `LoadSkill` / `/skill-`, plus the EntitySystems openrules skill URL. Root `AGENTS.md` is always AutoIncluded into the session system prompt when this work directory is active.

@@ -1,6 +1,6 @@
 # Shared screen layout (Android + iOS)
 
-Canonical screen layout spec for both apps. Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
+Canonical screen layout spec for both apps (screens S0–S12). Rules: [rules/rules_mobile_parity.md](../rules/rules_mobile_parity.md). Feature ids: [PARITY.md](PARITY.md). String values: [strings/v1/strings.json](strings/v1/strings.json).
 
 ## Shared screen layout spec (canonical; published as `mobile/LAYOUT.md`)
 
@@ -20,11 +20,18 @@ start: paired host with token ? [S1, S4(host)] : [S1]
 S1 --tap paired host--> S4          S1 --tap discovered host--> S3
 S1 --hosts_enter_address--> S2 --manual_fp_matches--> S3
 S3 --accepted--> S4 (replaces S3)
-S4 --row--> S5 --row--> S6
+S4 --row (OpenMetaSession, C25)--> S6 Meta root (stack reset to [S6])
+S6 Meta root --S6.a.menu--> S11 (left drawer) --S11.b row--> S6 Meta root of that directory (stack reset)
+S11 --S11.c--> S5 (push)     S11 --S11.d--> S1 (stack reset)
+S5 --Meta row--> S6 Meta root (stack reset)     S5 --other row--> S6 (push)
+S10 --agent card or nested row--> S6 read-only agent log (push; back returns to the Meta root)
 S4/S5/S6 --revoked | identity changed | api mismatch--> S8.a | S8.b | S8.c (replaces everything above S1)
 S8.a --blocked_pair_again--> S3     S8.b --blocked_forget_and_pair--> S3 (after wipe)
 S8.* --blocked_back_hosts--> S1     S1 --overflow hosts_about--> S9 (sheet)
+S1 --overflow hosts_settings--> S12     S12 --back--> S1
 S4 --workdirs_switch_host--> S1
+(cold start keeps [S1, S4(host)]; picking a directory then resets the stack to the Meta root, so back from the Meta root leaves the app)
+S6 --S6.g--> S10 (Meta root only; panel over S6; back closes the panel)
 back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 ```
 
@@ -40,7 +47,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S0.c Empty state.** Icon, title, body, and at most one action.
 
 **S1 Hosts** (F1, F2, F4, F12). Purpose: pick a desktop, paired ones first, then ones found on this network. Paired hosts are a section of this screen, not a separate screen. One screen keeps the graph shallow and identical on both apps.
-- **S1.a Top bar.** Title `hosts_title` ("Dyson desktops"). Trailing: `hosts_enter_address`, and an overflow with `hosts_about`.
+- **S1.a Top bar.** A decorative DysonHarness logo mark (24–28 dp, no content description; F33) before the title `hosts_title` ("Dyson desktops"). Trailing: `hosts_enter_address`, and an overflow with `hosts_settings` (S1.a.settings, opens S12) above `hosts_about`.
 - **S1.b Paired section.** Header `hosts_paired`. Rows show the name, then a status line (`hosts_online` or `hosts_offline`, plus the relative last-used time), with a trailing overflow holding `hosts_forget`. Forget asks to confirm with `hosts_forget_confirm_title` and `hosts_forget_confirm_body`; the actions are `common_cancel` and `hosts_forget` (destructive). The section is hidden when nothing is paired.
 - **S1.c On this network section.** Header `hosts_on_network` with a scanning indicator. Rows show the name and `ver`. An incompatible host shows the chip `hosts_incompatible`; tapping it opens S8.c.
 - **S1.d Empty state** (no paired hosts and none found). `hosts_empty_title` ("Looking for Dyson on this network…"), `hosts_empty_body` (tips: same Wi-Fi, desktop Settings › Remote access on), action `hosts_enter_address`.
@@ -85,8 +92,9 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S4.a Top bar.** Title is the host name, subtitle `workdirs_title`. Trailing `workdirs_switch_host`.
 - **S4.b** S0.a.
 - **S4.c List.** Most recently opened first. Each row: the name (headline), the path middle-ellipsized (supporting), and the relative last-opened time (trailing). Pull to refresh.
+- **S4.d Notification rationale card** (F37). An inline card under S4.b, shown only when the system says a rationale applies for the notification permission (Android 13+), once after the first connect while `notifPromptShown` is false: `notif_rationale` ("Get notified when an agent asks you something.") with `notif_not_now` and `notif_allow`. Either action sets `notifPromptShown`; Allow then opens the system permission dialog. No snackbar. When no rationale applies, the system dialog opens directly and the card is not shown. S12.c1 is the way back.
 - Empty: `workdirs_empty_title` and `workdirs_empty_body` ("Open a folder in Dyson on the desktop.").
-- Primary: tap a row to go to S5.
+- Primary: tap a row. It calls `OpenMetaSession` (C25, find-or-create the Meta root for that directory), shows a progress indicator on the row (S4.c.opening) while other taps are ignored, then resets the stack to the Meta root S6. A failure shows S0.b above the list with `common_retry` (Retry opens the same directory) and keeps the list (F31).
 
 **S5 Sessions** (F16, F18)
 - **S5.a Top bar.** Title is the work directory name, with back.
@@ -98,36 +106,110 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - Primary: tap a row to go to S6. Pull to refresh.
 
 **S6 Conversation** (F14, F17, F18, F19)
-- **S6.a Top bar.** Title is the session title. Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0. Back.
+- **S6.a Top bar.** Title:
+  - A Meta Agent root (`isMetaAgent`) shows `conv_meta_title` ("Meta - {1}", {1} = the work directory name, `WorkDirectoryDto.name`). While the name is not known yet it shows `conv_meta_title_short` ("Meta").
+  - Every other session shows its session title (fallback `agentMode`), unchanged.
+  - Subtitle `conv_status_idle` or `conv_status_busy`, plus `conv_queued` when above 0 (unchanged for every session).
+  - Leading button: on the Meta root it is a Menu button (S6.a.menu, content description `conv_menu_open`) that opens S11 (F31); every other conversation keeps Back. The Meta root is the stack root, so system back there leaves the app (or closes S10 / S11 first).
+  - **Agent log** (F32). Opening an agent from S10 shows the same screen read-only: the title is the agent title (or `#subagentId`), there is no composer and no model button, the feed is live, and Back returns to the Meta root.
+  - Trailing: S6.g, for a Meta root only. (The session comments badge S6.i moved out of the top bar into the floating bubble in the feed.)
 - **S6.b** S0.a.
 - **S6.c Busy strip.** A thin indeterminate progress bar while `isBusy`.
 - **S6.d Feed**, oldest at the top, newest at the bottom:
   - **S6.d1** Older-history loader at the top while `hasMore` (`conv_load_older`; it also loads automatically on scroll).
   - Then for each turn, in this order:
-    - **S6.d2** User bubble from `instruction`, trailing-aligned, accent.
-    - **S6.d3** Agent message from `assistantText` as markdown, leading-aligned, with the chip `conv_tool_calls` ("{1} tool calls") and progress while not complete.
+    - **S6.d2** User bubble from `instruction`, trailing-aligned, accent. When the turn has `imageCount` > 0 the bubble shows the images when the turn's `images[]` carries a `url` (S6.d2b, below) and otherwise a text chip (`conv_image_one` / `conv_images`, tag `S6.d2a`). Pending and failed local bubbles (S6.d5) keep only the chip. A blank `instruction` with images shows only the chip. S6.d2 also renders one bubble per non-blank `comments[]` entry (user comments injected during a Meta turn), after the instruction bubble and before the assistant text; same on Android and iOS.
+    - **S6.d9 Tool log** (F43; classic sessions only: never on a Meta root, yes on S10 agent logs and every other session). Drawn between S6.d2 and S6.d3, from `toolCalls[]` and `interimTexts[]` (C27). Per round, in round order: that round's interim text (muted, leading-aligned markdown, tag `S6.d9i`), then that round's call rows (S6.d9a). The in-flight turn and the newest turn are always expanded. Every other completed turn with calls collapses to the header **S6.d9h**: `conv_tool_calls` ("{1} tool calls"), plus `tool_calls_omitted` ("{1} earlier tool calls not shown") when `toolCallCount` > `toolCalls` size; tapping it toggles the log (action label `tool_expand` / `tool_collapse`). An expanded log whose calls were omitted shows `tool_calls_omitted` above its first row.
+      - **S6.d9a Tool call row**, one line, 48 dp / 44 pt target: a category icon by tool name (file, search, shell, web, agent, todo, other), `name`, `summary` (ellipsized), the status (`Queued` outlined clock, `Working` 16 dp spinner, `Completed` check in the success color, `Failed` error icon in the error color, an unknown value as raw text) and the duration (`0.4 s`, `12 s`, `1 m 05 s`; ticking once a second while `Working`). A redacted call (`redacted`) shows no summary. Accessibility: label = name + summary, value = status (`tool_status_*`) + duration, action = expand/collapse (`tool_expand` / `tool_collapse`). Tapping toggles S6.d9b.
+      - **S6.d9b Tool call detail** (expanded, inside the row's item): `tool_args` and `tool_result` blocks in monospace, selectable and horizontally scrollable, each at most about 400 dp / pt tall with its own vertical scroll. Args JSON is pretty-printed (raw text when it does not parse). Each block has a copy button (`tool_copy_args`, `tool_copy_result`; confirmation `tool_copied`), marked sensitive on the clipboard / pasteboard. Notes: `tool_truncated` when a block was cut at 64K characters, `tool_redacted` for a redacted call, `tool_detail_unavailable` when `GetToolCall` fails (old server); the row previews stay. A spinner shows while loading. Loaded through `GetToolCall` on first expand and fetched again when the call's `status` changes.
+    - **S6.d3** Agent message from `assistantText` as markdown, leading-aligned, with the chip `conv_tool_calls` ("{1} tool calls") and progress while not complete. On classic sessions whose turn carries `toolCalls` or `interimTexts` the chip is not drawn here: S6.d9h carries the count. A turn without them (an old server) keeps today's single item with the chip and no S6.d9.
     - **S6.d4** The question card (S7), when present.
+    - **S6.d10 Message actions** (F44; Meta root only, from `actions[]`, C28). A wrapping row of buttons under the agent message (its own feed item, key `x-<turnId>`, right after S6.d3/S6.d4). `runsOn` `phone` with a func that passes the client's lexical check: an outlined button that opens the plan sheet (S10.f), the scratch sheet (S13.scratch), the file viewer (S13), the directory sheet (S13.dir) or the browser; it is disabled while its sheet loads. Anything else (`pc`, unknown `runsOn`, a func that fails the check): disabled, with the PC icon, accessibility label "{label}. Runs on PC only" (`pc_only`), still focusable; a tap shows `pc_only_hint`. A method missing on an old server shows `feature_unavailable`.
+  - **S6.d8 Message comment** (Meta root with a send path only, F40; not on agent logs or non-Meta sessions). Each commentable bubble has its own selection container, so a selection never spans two bubbles and a comment has exactly one turn id. The native selection toolbar shows Copy and Select all, then `plan_comment_action` ("Comment"); it is skipped when the selection is blank, and the bubble's selection clears once Comment is chosen. Commentable: the instruction bubble and each `comments[]` bubble (turn `id`, from user) and the agent message from `assistantText` (turn `id`, from Meta Agent). Not commentable: the question card S7 (its question message is the S6.d3 text above it), pending/failed bubbles S6.d5/d6 and the chip S6.d7. Without a gesture, each commentable bubble exposes a `Comment` accessibility action (TalkBack Actions / VoiceOver custom action) that quotes the whole bubble. Opens the S10.f2 editor titled `chat_comment_title` ("Comment on message"; `plan_comment_edit_title` when editing).
   - **S6.d5** Optimistic bubble, showing `conv_sending` and then `conv_queued_bubble` when queued.
   - **S6.d6** Failed bubble with `conv_send_failed` and `common_retry`.
+  - **S6.d7** Agent started chip (Meta roots only): `conv_agent_started` ("Drone #{1} started · {2}", `conv_agent_started_untitled` without a title), one line, drone icon, anchored right after the newest turn when the drone appeared (before the pending bubbles when no turn is held). Live-only: it is not restored after the screen is left. A tap opens S10 on Agents with that card expanded (action label `conv_agent_started_open`). No live region.
 - **S6.e Jump to latest.** `conv_new_messages`, floating above the composer when not at the bottom.
+- **Follow rule (S6.d / S6.e).** The feed lands on the newest turn once. It then follows new content (an appended turn or growth of the last item) only while the user is near the bottom (last item's bottom within 48 dp of the viewport end). Scrolling up stops following; scrolling back near the bottom resumes it. Prepending older history never moves the feed. Reduced motion jumps instead of animating. A new tool call row (S6.d9a) or a status change on the last row counts as new content; expanding or collapsing a row or a log header (S6.d9b, S6.d9h) never scrolls.
 - **S6.f Composer.** Pinned to the bottom, above the keyboard.
-  - A multiline field with hint `conv_composer_hint`.
-  - One trailing button: `conv_send` when there is text, `conv_stop` when busy and the field is empty, otherwise a disabled `conv_send`.
+  - **Thumbnails row (S6.f.thumbs)** above the field while images are attached: one 192 px thumbnail per image (content description `conv_attach_image`), each with a remove button (`conv_attach_remove`, 48 dp / 44 pt). At most 4 images; `conv_attach_failed` shows inline when an image cannot be read.
+  - **Attach (S6.f.attach)**, leading button, content description `conv_attach`: opens the system image picker (multi-select, images only). Images are scaled to at most 1600 px on the long edge and sent as JPEG (C23).
+  - A multiline field with hint `conv_composer_hint`: 2 lines minimum, 6 maximum, then it scrolls. Enter inserts a newline and never sends; only the Send button sends.
+  - One trailing Send/Stop slot: `conv_stop` (S6.f.stop) when busy and the field is empty with no images, otherwise `conv_send` (S6.f.send), enabled when there is text or at least one image.
+  - **Model button (S6.f.model)**, text button next to Send showing the alias and effort (`Sonnet · medium`). Shown only when `GetSessionModel` succeeds (hidden on `model_switch_unsupported`). Opens S6.h.
+  - **S6.h Model sheet** (C24), a modal bottom sheet: title `model_sheet_title`; a radio list of models (S6.h.models, label per option); `model_effort_title` with one chip per effort of the selected model (S6.h.efforts; none when the model has no efforts); an inline error `model_apply_failed` (S6.h.error); `model_apply` (S6.h.apply, primary). Selecting a model preselects its default effort. Apply calls `SetSessionModel`; success closes the sheet.
   - **Primary-action rule.** Send is the screen's primary action, except while an unanswered S7 card (no `question.answer`, not submitting) is visible in the viewport. Then Send renders as a secondary (tonal / bordered) action and stays enabled, and S7.e Submit is the primary. Stop keeps its own style in both cases.
   - `conv_char_count` appears near the 20,000 limit. Errors show inline under the field.
 - Empty: `conv_empty`, with the composer active. Loading: centered progress, composer disabled. Error: S0.b.
-- Exit: back to S5, which unsubscribes.
+- **S6.d2b Image thumbnails** (user bubble, when `images[].url` is set). A wrapping grid of 96 dp / 96 pt thumbnails inside the bubble, accessibility label = the file name. A placeholder shows while loading; a failed or expired image shows the `conv_image_one` caption instead and is not tappable. Tap opens S6.d2c. Android loads the https presigned URL with OkHttp + `BitmapFactory` (no image library; 24 MB LRU, 2048 px max edge). iOS: `AsyncImage` or `URLSession` with the same placeholder and failed states.
+- **S6.d2c Image viewer.** Full-screen dialog over the chat: a pager over the bubble's loaded images (page label "2 / 3"), pinch-zoom and pan (tag `S6.d2c.image`), a close button (`S6.d2c.close`), Back also dismisses. iOS: `.fullScreenCover` with a `TabView(.page)` and `MagnifyGesture`, Done button.
+- **S6.i Comments bubble** (F40; Meta root only, shown only while the session batch has N > 0, absent at 0). A small floating pill at the bottom-start of the feed, just above the composer (it follows the keyboard and insets) and kept clear of the S6.e button at the bottom-end. Collapsed: comment icon, the count N and a compact Send icon (`plan_comment_send`, "Send comments (N)"), 48 dp / 44 pt targets. Content description `chat_comment_bubble_expand` ("Comments (N), expand"), expanded `chat_comment_bubble_collapse`; `stateDescription` open or closed. Tapping the pill expands it upward into S6.j; tapping it again, tapping outside, or Back collapses. It fades and scales in and out (none under reduced motion). The composer is not touched.
+- **S6.j Pending session comments** (F40), the expanded card of S6.i, at most about half the feed tall. Same parts as S10.f3: rows with a small from label (`chat_comment_from_user` "You" / `chat_comment_from_agent` "Meta Agent"), the excerpt (2 lines), the comment text (3 lines), Edit and Remove; `plan_comment_discard` with the same confirmation; `plan_comment_error` inline above Send; a full-width `plan_comment_send` ("Send comments (N)"). States: hidden at 0, has items, sending (spinner, every action ignored), error (items kept; Send retries), sent (the bubble fades out and a Snackbar `plan_comment_sent` shows once, top-center in the feed so it never covers the composer or S6.e). Collapsing the card keeps the draft; the draft lives in the Meta panel model, so it survives rotation and opening S10, and is lost on process death. It is independent of the per-plan S10.f3 drafts. Sending goes through the conversation `sendMessage` as **one** message in the F40 format, and never touches the composer draft; the optimistic bubble S6.d5 appears.
+- **S6.k A2UI surface** (F48–F52; any session whose turn carries `a2ui[]`, C34). Drawn inside the agent message item group, after S6.d3 and before S6.d4. One block per surface in server order, tag `S6.k`; each node carries the tag `a2ui:<Component>`. Components, bindings, checks, actions, built-in functions and work-dir media follow the matrix in [PARITY.md](PARITY.md#a2ui-component-matrix); the rule is [rules/rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.md). Fixtures: `a2ui-catalog.json`, `a2ui-component-examples.json`, `a2ui-binding-cases.json`, `a2ui-chart-cases.json`. Buttons act through `SubmitA2uiAction` (C35) only on a question-bound surface (`questionEmbedded`, C34b).
+  - **S6.k1 Unsupported component card.** A component name the app does not know renders a muted card with `a2ui_unsupported` ("Shown on desktop"); its children are not drawn.
+  - **S6.k2 Surface error strip.** When the surface has `lastError`, a one-line error strip above the surface with `a2ui_error`; the rest of the surface still renders.
+  - **S6.k3 Check messages.** Failed `@checks` messages show under the input as inline error text once the input is dirty (changed or blurred); never before.
+  - **S6.k4 Disabled action note.** A Button or Pressable on a surface that is not question-bound is disabled and shows `a2ui_not_bound` ("Answer in the desktop").
+  - New strings (prefix `a2ui_`): `a2ui_unsupported`, `a2ui_error`, `a2ui_not_bound`, `a2ui_question_withdrawn`, `a2ui_loading`, `a2ui_show_all`, `a2ui_agent_not_found`, `a2ui_agent_stopped`, `a2ui_show_agents`, `a2ui_hide_agents`, `a2ui_feature_unavailable`. Sheets, viewers, zoom and players opened from a surface are the plan 464 S13 rows.
+- **S6.g Panel expander** (Meta root only; absent for other sessions). A trailing top bar button, content description `meta_panel_open`. It opens the S10 panel, or closes it while open. `stateDescription` is `meta_panel_state_open` or `meta_panel_state_closed`. At least 48 dp / 44 pt.
+- Exit: back to S5, which unsubscribes. While the S10 panel is open as an overlay, back closes the panel first.
 
 **S7 Question card** (F20), inside S6.d. Regions in order:
 - **S7.a** Label `question_label`.
 - **S7.b** The question text (markdown).
 - **S7.c** Choices in server order: single-select or multi-select rows.
-- **S7.d** The `question_other` field, when `allowCustomAnswer`.
+- **S7.d** The `question_other` field, when `allowCustomAnswer`. Single-select: typing non-blank text clears the selected choice, and picking a choice clears the typed text (the server rejects choice plus custom). Multi-select: choices and custom text coexist and are submitted together.
 - **S7.e** `question_submit` at the card bottom, trailing. While the card is unanswered and visible it is the S6 screen's primary action, and S6.f Send is demoted to secondary. If several unanswered cards are visible, only the one lowest in the feed is primary; the others render secondary.
 - **S7.f States.**
   - Submitting: controls disabled, `question_submitting`.
   - Error: `question_error` inline, controls unlocked again.
-  - Answered: `question_answered`, the selected choices and custom text read-only, controls removed.
+  - Answered: `question_answered`, then every choice as a disabled radio / checkbox row with the chosen ones selected (and semibold); custom text shows as a bullet line (S7.f.custom). Nothing is editable.
+  - Already answered elsewhere: if `AnswerQuestion` fails with a message containing "already answered", the client refetches that turn (`GetConversation` anchored at the turn) and shows the answered state instead of `question_error`. A live `TurnUpserted` for the answered question does the same.
+
+**S10 Meta panel** (F25), a side panel over S6, for a Meta Agent root. Nothing here changes an agent or a plan: plan comments (S10.f1–f3, F39) are sent as Meta chat messages, and the plan itself is not edited from mobile. Contract: C21 (agents) and C22 (plans) in [docs/remote/README.md](../docs/remote/README.md#meta-panel-additive); comments are plain `SendPrompt` messages (C11, Plan comment messages). UI follows [skills/modern-fluid-ui-ux-styling/SKILL.md](../skills/modern-fluid-ui-ux-styling/SKILL.md). Regions in order:
+- **S10.a Header.** `meta_panel_title` ("Meta") and a close button (`meta_panel_close`).
+- **S10.b Tabs.** `meta_panel_tab_agents` and `meta_panel_tab_plans`, in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
+- **S10.c Agents list.** Keyed by agent `id`. Top level is newest first; the order is the server's.
+  - **S10.c1 Agent card.** In order:
+    - A leading mode icon (drone, explore, review, other) with a small status dot: `Active` success, `Blocked` warning, `Failed` error, `Completed` / `Stopped` / `Interrupted` neutral.
+    - A bold one-line title (ellipsized; fallback `agentMode`) and a monospace `#subagentId` chip.
+    - A one-line `activity`. A trailing chevron button (S10.c1.expand, `meta_agent_toggle_activity`, shown only when there is an activity) expands it to 3 lines. Tapping the card itself opens the agent log (S6 read-only, F32).
+    - A footer with the monospace `modelLabel` and, when the counts exist, the chip `meta_agents_todos` ("{1}/{2} todos").
+    - While `isRunning`: a 16 dp spinner at the end and a 3 dp accent edge on the leading side.
+  - **S10.c2 Nested rows.** One indented level under each card:
+    - Mode icon, title, `#id` and a mode label.
+    - The model label only when it differs from the parent's.
+    - A spinner while running.
+    - Status text: the latest step while running, otherwise the status name.
+    - Tapping a row opens that agent's log (F32).
+    - At most 3 rows, then `meta_agents_show_all` ("Show all ({1})") and `meta_agents_show_less`. Deeper levels are in the payload but are not drawn.
+- **S10.d Plans list.** Keyed by plan `id`. An active section first, then a collapsed section `meta_plans_archived` ("Archived ({1})").
+  - Each row: a status glyph (spinner for Building, check for Completed, warning for Stale, dot for Draft), the title (fallback `meta_plans_untitled`), and a supporting line "#id · status · relative time". Status text: `meta_plan_status_draft`, `meta_plan_status_building`, `meta_plan_status_completed`, `meta_plan_status_stale`.
+  - Tapping a row opens S10.f.
+- **S10.e States** (per tab):
+  - Loading: a centered progress indicator.
+  - Error: S0.b with `common_retry`.
+  - Empty agents: S0.c with `meta_agents_empty_title` and `meta_agents_empty_body`.
+  - Empty plans: S0.c with `meta_plans_empty_title` and `meta_plans_empty_body`.
+  - Offline: the S0.a banner of S6 stays. The panel keeps its last snapshot while disconnected.
+- **S10.f Plan body sheet.** A sheet over the panel that calls `GetPlan` and shows the plan markdown; the plan text itself is not editable. Loading: a centered progress indicator. Error: S0.b with `meta_plan_load_error` and `common_retry`. Comments (F39) are shown only when sending is available (not in read-only previews).
+  - **S10.f1 Selection.** The body is selectable with the native handles. The native selection toolbar shows Copy and Select all, then `plan_comment_action` ("Comment"); it is skipped when the selection is blank. A header Comment button (content description `plan_comment_title`) is the way in without a gesture; it quotes the plan title.
+  - **S10.f2 Comment editor.** A dialog (Android) or sheet (iOS). In order: title (`plan_comment_title`, or `plan_comment_edit_title` when editing), the quote (`plan_comment_quote_label`; the excerpt, max 6 lines with ellipsis), a multi-line field (`plan_comment_field_label`, 3–8 lines, focused on open so the keyboard shows), Cancel (`common_cancel`) and the confirm button `plan_comment_add` ("Add comment"; `plan_comment_save` when editing). States: new, editing, over cap (the confirm is disabled and the field shows `plan_comment_too_long`; the cap is 20,000 chars for the whole message). The confirm is disabled while the field is blank. Adding does not send.
+  - **S10.f3 Pending comments.** The draft is kept per plan until it is sent or discarded; it survives closing the sheet and the panel. Parts:
+    - A header badge toggle `plan_comment_pending` ("Comments (N)") that shows or hides the list.
+    - List rows: the excerpt (2 lines), the comment text (3 lines), Edit (`plan_comment_edit`) and Remove (`plan_comment_remove`).
+    - A `plan_comment_discard` ("Discard all") button that asks for confirmation (`plan_comment_discard_title` "Discard N comments?", `plan_comment_discard_confirm`, Cancel).
+    - A bottom button `plan_comment_send` ("Send comments (N)") that sends all items as **one** message.
+    - States: empty (badge, list and Send hidden), has items, sending (Send shows a spinner and every action is ignored), error (`plan_comment_error` inline above Send, announced politely; items kept; Send retries), sent (the draft and list are cleared, the selection is cleared, a transient `plan_comment_sent` confirmation shows).
+    - A failed send never touches the composer draft.
+- Accessibility: each card and row reads as one item. The status is spoken as text and set as the state description on the dot. Spinners are hidden from screen readers. Tabs expose the selected state. List refreshes are not announced, so pushes do not spam the screen reader. Targets are at least 48 dp / 44 pt.
+- Layout: on compact widths the panel is a modal side panel from the end edge (scrim, back closes). On wide widths (840 dp and up) it is a permanent pane on the end side, toggled by S6.g. Reduced motion skips the slide animation.
+
+**S11 Work directory drawer** (F31), a start-side modal drawer over the Meta root S6, opened by S6.a.menu. Closing: scrim tap (the scrim is the TalkBack-reachable dismiss, "Close navigation menu"), swipe toward the start edge, system back (closes the drawer first), or choosing a row (S11.b, S11.c, S11.d closes it, then navigates). An edge swipe does not open it. Reduced motion snaps instead of sliding. The sheet is not composed while closed.
+- **S11.a Header.** The host name (heading) and `workdirs_title`.
+- **S11.b Work directories.** The host's directories in the S4 order. The current one is selected and also shows a check (`drawer_current`), so selection is never color alone. Tapping another one calls `OpenMetaSession` and resets the stack to that directory's Meta root. While opening it shows a progress badge (S11.b.opening) and ignores taps. A failure shows S0.b above the list with `common_retry`.
+- **S11.c All sessions** (`drawer_all_sessions`). Pushes S5 for the current directory (an S5 already on the stack is popped back to instead of duplicated).
+- **S11.d Switch desktop** (`workdirs_switch_host`). Resets the stack to S1.
 
 **S8 Host blocked** (full screen; layout: icon, title, body, primary, secondary). S8 is only for revoked, identity changed and version mismatch. An unreachable host, a `429` or a `500` never opens S8; they stay on the current screen with S0.a or S0.b.
 - **S8.a Access revoked** (F13). Opened by a `401` (`revoked` or `invalid_token`) or a `Revoked()` event. `blocked_revoked_title` and `blocked_revoked_body`. Primary `blocked_pair_again`, secondary `blocked_back_hosts`.
@@ -137,9 +219,48 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - The desktop is older: `blocked_update_desktop_title` and `blocked_update_desktop_body`. No primary.
   - Secondary for both: `blocked_back_hosts`.
 
-**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. There is **no Settings screen in v1**: the theme is fixed, and the device name is asked at pairing.
+**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. Settings live on S12 (F34), reached from the S1 overflow.
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S2 F3, F5 · S3 F7–F10 · S4 F15 · S5 F16, F18 · S6 F14, F17–F19 · S7 F20 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4. F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S12 Settings** (full screen pushed from the S1 overflow `hosts_settings`) (F34). Tasks: keep me connected, set how often it retries, control notifications. There is no primary action: rows apply immediately (no Save, no snackbars). The screen content is one column capped at 600 dp and centered on wide windows. Persisted in DataStore `settings.json`. S12.b2–b4 behaviour is wired in plan 443 B3, S12.c in B4.
+- **S12.a Top bar.** `settings_title` ("Settings") with back.
+- **S12.b Connection section** (`settings_section_connection`, a heading).
+  - **S12.b1** Switch `settings_keep_connected` ("Stay connected in the background"), supporting `settings_keep_connected_body`. Default on.
+  - **S12.b2** Switch `settings_auto_reconnect` ("Reconnect automatically"), supporting `settings_auto_reconnect_body`. Default on. Disabled when S12.b1 is off; the supporting text then reads `settings_requires_keep_connected`.
+  - **S12.b3** Interval row `settings_reconnect_interval`, value `settings_interval_minutes` ("Every {1} min"). Tapping opens a dialog with radio choices 5, 10, 15, 30, 60 (default 5). Disabled when S12.b2 is off (`settings_requires_auto_reconnect`) or S12.b1 is off (`settings_requires_keep_connected`). Focus returns to the row when the dialog closes.
+  - **S12.b4** Precision row `settings_exact_alarm`, supporting `settings_exact_alarm_body`. Android only, API 31+, shown only while exact alarms are not allowed; it opens the system alarms setting for this app. iOS has no equivalent and omits it.
+  - **S12.b5** Footnote `settings_idle_note`.
+- **S12.c Notifications section** (`settings_section_notifications`, a heading).
+  - **S12.c1** Row `settings_notifications` with status `settings_notifications_on` or `settings_notifications_off`. A tap asks for the runtime permission when it was never asked or a rationale applies, otherwise it opens the system notification settings for the app.
+  - **S12.c2** Switch `settings_notify_attention` ("Questions and finished runs"), supporting `settings_notify_attention_body`. Default on. Attention notifications play the Dyson notify sound (F41); the sound itself is changed in system notification settings.
+  - **S12.c3** Row `settings_battery`, supporting `settings_battery_body`. Android only; shown only while the app is not exempt from battery optimization; it opens the system list, not the direct prompt.
+- Accessibility: each switch row is one `Switch` item (whole row toggles, at least 48 dp / 44 pt); the state is a thumb icon and is also spoken (`settings_switch_on`, `settings_switch_off`), never color alone; section headers are headings; the interval dialog is a radio group. Permission, alarm and battery state are re-read when the app resumes.
+
+**S13 File viewer** (F45, F46), a full-screen dialog over S6, opened by an S6.d10 action or an S13.dir file row. Contract: C30, C32.
+- **S13.a Header.** File name, relative path and size; close button (`common_close`); a disabled **Open on PC** (`open_on_pc`, PC icon, "Runs on PC only"). Text kinds add **Copy** (`file_copy`, confirmation `file_copied`) and markdown adds the toggle `file_show_source` / `file_show_rendered`.
+- **S13.b Body by `kind`:**
+  - `text`: lines with a line-number gutter, monospace, one shared horizontal scroll, selectable; `textTruncated` shows the banner `file_truncated` with the PC icon. No syntax highlighting.
+  - `markdown`: rendered markdown (http(s) links only); the toggle shows the source as the text view.
+  - `image`: the 1080 px rendition with pinch zoom (up to 5x) and pan, the same viewer as S6.d2c; a load failure shows S0.b with `media_error`.
+  - `audio` / `video`: play/pause (`media_play` / `media_pause`), a seek slider (`media_seek`), position / duration, a buffering indicator (`media_buffering`); video above the controls at its aspect ratio. Playback stops when the viewer closes or the app goes to the background.
+  - Unplayable (`media_unplayable`, "Can't play on phone"): known-unplayable types up front, a missing decoder after a header probe, or any player error. Card with the PC icon, name, `file_info_size_type` (size · type) and the disabled Open on PC.
+  - `zip`, `pdf`, `binary`, `tooLarge` (`file_too_large`), unknown: the same info card.
+- **S13.dir Directory sheet** (`open_folder:`, C31): a bottom sheet with a breadcrumb, a parent row, then entries (folders first, server order) with size and date; `dir_truncated` when cut at 1,000, `dir_empty` when empty. A folder row navigates inside the sheet; a file row opens S13. Footer: disabled **Open in Explorer** (`open_in_explorer`, PC icon).
+- **S13.scratch Scratch sheet** (`open_scratch:`, C29): a bottom sheet with the title (`scratch_title` when blank) and the markdown body.
+- States: loading spinner; errors S0.b (`file_not_found` / `invalid_path` text from the server, `feature_unavailable` for an old server).
+
+**S14 Share to Dyson** (F47). A separate entry point: the system share sheet opens it over whatever app shared (Android `ShareActivity`, excluded from recents; iOS: a Share Extension, todo). Contract: C33 in [docs/remote/README.md](../docs/remote/README.md#c33-share-to-dyson-uploads), plus C25 and C11.
+- **S14.a Top bar.** Title "Share to Dyson", leading Close (cancel; deletes the local copies).
+- S0.a directly under the top bar while a host is selected.
+- **S14.b Not paired.** When no host is paired: "Pair Dyson with a PC first" and a button that opens the app on S1. Nothing else is shown.
+- **S14.c Host picker.** Shown only with 2 or more paired hosts; defaults to the last used host. Choosing one connects to it (one connection at a time, as in the app).
+- **S14.d Work directory picker.** From `ListWorkDirectories`, most recently opened first, the first preselected.
+- **S14.e Text.** Multiline field prefilled with the shared text (subject on its own line first when it differs), at most 20,000 chars with a counter.
+- **S14.f Attachments.** One row per shared file: file icon, name, size, remove ✕ (S14.f.remove). A file over 25 MB is marked "Too large", files beyond 8 "Over 8 files", a file the phone could not read "Can't read this file", and an empty file "Empty file"; Send stays disabled until they are removed. Accessibility: each row reads "Attachment {name}, {size}, remove".
+- **S14.g Send** (primary). `OpenMetaSession`, then one upload per file ("Uploading {i} of {n}…" with an overall progress bar, S14.g.progress; inputs disabled), then `SendPromptWithUploads` (or `SendPrompt` for text only). On success the app opens that Meta conversation (S6) and the share screen closes.
+- **S14.h Error.** Inline S0.b with Retry; the text and attachments are kept. Messages: host unreachable; `401` "This phone was unpaired"; `404` or unknown method "Update Dyson on your PC to share files"; `400` "The PC rejected this file"; `413` too large; `429` rate-limited; the server's message otherwise. A retry does not re-upload files that already uploaded (unless the server says `upload_not_found`).
+- Native rendering: Android `Scaffold` + `TopAppBar`, `ExposedDropdownMenuBox` pickers, `OutlinedTextField`, `LazyColumn` rows, `LinearProgressIndicator`; iOS (todo) a Share Extension `UIHostingController` with a SwiftUI `Form` (`Picker`s, `TextField(axis: .vertical)`, `List`, `ProgressView`).
+
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39 · S11 F31 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46 · S14 F47 · S6.k F48–F52 (S6.k1–S6.k4 included; plan 464 S13 rows reuse). F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -155,16 +276,33 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Confirm (Forget, S8.b) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
 | Pull to refresh | `PullToRefreshBox` | `.refreshable` |
 | Status dot, queued pill, chips | `Box` dot + `Badge` / `AssistChip` | `Circle` + capsule `Text` / `.badge` |
+| Agent started chip (S6.d7) | `AssistChip` with a leading icon | small bordered capsule `Button` with a `Label` (`.buttonStyle(.bordered)`, `.controlSize(.small)`) |
+| Settings (S12) | `LargeTopAppBar` + `LazyColumn` of `ListItem`s with `Switch` (thumb icon), interval in an `AlertDialog` with radio rows | `Form` with `Section`s, `Toggle`, and a `Picker` |
 | Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
+| Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
+| Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |
+| Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
+| Agent card (S10.c1) | `Card` + `CircularProgressIndicator` | `GroupBox`-style row + `ProgressView` |
+| Plan body (S10.f) | `ModalBottomSheet` | `.sheet` |
+| Message selection (S6.d8) | one `SelectionContainer` per bubble with `appendTextContextMenuComponents` adding Comment; `semantics { customActions }` for the no-gesture path | one selectable `UITextView` representable per bubble (`textView(_:editMenuForTextIn:suggestedActions:)` adds Comment); `.accessibilityAction(named: "Comment")` |
+| Comments bubble S6.i, pending card S6.j | floating `Surface` pill bottom-start in the feed `Box` (`AnimatedVisibility`, `animateContentSize`), expands upward into a card with the S10.f3 rows and a filled Send, scrim tap and `BackHandler` collapse | `.overlay(alignment: .bottomLeading)` capsule button in the feed above the composer (`.safeAreaInset`), expands to a card with a `List` and a `.borderedProminent` Send; `.onTapGesture` scrim collapses |
+| Tool log S6.d9, row S6.d9a, detail S6.d9b | one `LazyColumn` item per row (keys `c-<turnId>-<callId>`), interim texts and the S6.d9h header as their own items; `SelectionContainer` + `horizontalScroll` monospace blocks; copy via `LocalClipboard` with `ClipDescription.EXTRA_IS_SENSITIVE` | `LazyVStack` rows with `DisclosureGroup`-style expansion; `Text(...).textSelection(.enabled)` in a horizontal `ScrollView`; `UIPasteboard` with `localOnly` / sensitive options |
+| Image thumbnails S6.d2b, viewer S6.d2c | `FlowRow` of `Image(bitmap)` tiles; full-screen `Dialog` with `HorizontalPager` and pinch/pan | `LazyVGrid` of `AsyncImage`; `.fullScreenCover` `TabView(.page)` with `MagnifyGesture` |
+| Message actions S6.d10 | `FlowRow` of `OutlinedButton`s; PC-only = disabled `OutlinedButton` with the `ic_pc` vector icon and `contentDescription` "{label}. Runs on PC only" | wrapping `HStack`/`Layout` of `.bordered` buttons; PC-only = `.disabled(true)` with SF Symbol `desktopcomputer` and `.accessibilityLabel("{label}. Runs on PC only")` |
+| A2UI surface S6.k | `A2uiSurface` composables per catalog component: Material 3 equivalents (`Row`/`Column`/`FlowRow`, `Card`, `Tab`s, `HorizontalPager`, `ModalBottomSheet` for Modal, `Canvas` charts, `MediaPlayer`); Model3D is an info card with a disabled Open on PC; Tooltip is a long-press | SwiftUI (todo): `Grid`/`LazyVGrid`, `TabView(.page)`, Swift Charts, `AVPlayer`, `QuickLook` (`.usdz` only; `.glb` shows the info card), `DatePicker`, `Menu`, `.popover` |
+| File viewer S13, S13.dir, S13.scratch | full-screen `Dialog`; text in a `LazyColumn` with a gutter + `SelectionContainer`; image via the S6.d2c zoom composable; `MediaPlayer` + `MediaDataSource` (ranged reads through the pinned OkHttp client) with a `SurfaceView`; `ModalBottomSheet` for S13.dir / S13.scratch; image renditions cached in `cacheDir/work-images` (64 MiB LRU) | `.fullScreenCover`; `LazyVStack` text with line numbers; `AVPlayer` with an `AVAssetResourceLoaderDelegate` serving ranged reads through the pinned `URLSession`, `AVAsset.load(.isPlayable)`; `.sheet` for S13.dir / S13.scratch; renditions cached in `cachesDirectory` |
+| Plan comment editor (S10.f2), also the S6.d8 chat editor | `AlertDialog` + `OutlinedTextField` (`minLines` 3, `maxLines` 8) | `.sheet` + `NavigationStack` + `TextField(axis: .vertical)` (`lineLimit(3...8)`) |
+| Pending comments (S10.f3) | in-sheet list + `BadgedBox` header toggle + bottom `Button` (filled) | `List` (swipe to delete, Edit action) + toolbar badge + `.safeAreaInset(edge: .bottom)` `.borderedProminent` button |
+| Discard comments confirm (S10.f3) | `AlertDialog` | `.confirmationDialog` with a `.destructive` button |
 | Text fields | `OutlinedTextField` | `TextField` inside a `Form` |
 | Primary / secondary buttons | `Button` (filled) / `TextButton` or `OutlinedButton` | `.borderedProminent` + `.controlSize(.large)` / `.bordered` or plain |
 | Progress | `CircularProgressIndicator` / `LinearProgressIndicator` | `ProgressView()` / linear `ProgressView` |
 | S0.a banner | full-width `Surface` strip under the top bar | `.safeAreaInset(edge: .top)` strip |
 | S0.c empty state, S8 blocked screens | `Column` with icon, `Text`s, `Button`s | `ContentUnavailableView` with `actions` |
 | Feed (S6.d) | `LazyColumn` with stable keys | `ScrollView` + `LazyVStack` + `.defaultScrollAnchor(.bottom)` |
-| Markdown | `ui/common/Markdown.kt` (Q4) | `Text(AttributedString(markdown:))` |
+| Markdown | `ui/common/Markdown.kt` (Q4); the plan body (S10.f1) is wrapped in `SelectionContainer` with a Comment item added to the native selection toolbar | `Text(AttributedString(markdown:))`; the plan body (S10.f1) is a non-editable selectable `UITextView` (SwiftUI `Text` selects the whole text only) whose `textView(_:editMenuForTextIn:suggestedActions:)` adds Comment |
 | Jump to latest (S6.e) | `SmallFloatingActionButton` | overlay `Button` with SF Symbol `arrow.down` |
-| Composer (S6.f) | `OutlinedTextField` + send button in a bottom bar with `imePadding()`: `FilledIconButton` when Send is primary, `FilledTonalIconButton` while an unanswered S7 card is visible | `TextField(axis: .vertical)` + button in `.safeAreaInset(edge: .bottom)`: `.borderedProminent` when Send is primary, `.bordered` while an unanswered S7 card is visible |
+| Composer (S6.f), attach, model sheet (S6.h) | `OutlinedTextField` (`minLines` 2, `maxLines` 6, `ImeAction.Default`) + attach `IconButton` (`PickMultipleVisualMedia(4)`) + thumbnails row + model `TextButton` / `ModalBottomSheet` + send button in a bottom bar with `imePadding()`: `FilledIconButton` when Send is primary, `FilledTonalIconButton` while an unanswered S7 card is visible | `TextField(axis: .vertical)` + button in `.safeAreaInset(edge: .bottom)`: `.borderedProminent` when Send is primary, `.bordered` while an unanswered S7 card is visible |
 | Question Submit (S7.e) | `Button` (filled) while it is the S6 primary; `FilledTonalButton` otherwise (for example, a second visible card) | `.borderedProminent` while it is the S6 primary; `.bordered` otherwise |
 | Question choices (S7.c) | `RadioButton` / `Checkbox` rows in `selectableGroup()` | `Button` rows with a `checkmark` SF Symbol and `.isSelected` trait |
 | Pairing code (S3.b) | `displaySmall`, monospace digits | `.largeTitle.monospacedDigit()` |

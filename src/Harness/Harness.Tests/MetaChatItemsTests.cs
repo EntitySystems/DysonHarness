@@ -38,6 +38,23 @@ public class MetaChatItemsTests
     }
 
     [Fact]
+    public void Live_append_at_the_window_cap_is_still_the_same_conversation()
+    {
+        // The feed keeps the newest MaxInteractions bubbles, so at the cap the first key changes on every
+        // append. That must not read as a new conversation (it would re-fire the entry jump and yank a
+        // scrolled-up reader to the bottom).
+        var turns = Enumerable.Range(0, DysonMetaChatWindow.MaxInteractions + 1)
+            .Select(i => new DysonAgentTurn { Kind = DysonAgentTurnKind.Normal, Instruction = $"msg {i}" })
+            .ToList();
+
+        var before = MetaChatItems.Build(turns.Take(DysonMetaChatWindow.MaxInteractions).ToList(), []).Select(i => i.Key).ToArray();
+        var after = MetaChatItems.Build(turns, []).Select(i => i.Key).ToArray();
+
+        Assert.NotEqual(before[0], after[0]);
+        Assert.True(MetaChatReveal.Continues(before, after));
+    }
+
+    [Fact]
     public void Build_hides_automatic_pipeline_batches()
     {
         var batch = DysonInjectedUserComments.FormatWithMarker(DysonInjectedUserComments.PipelineMarker, "run 1 failed");
@@ -145,11 +162,11 @@ public class MetaChatItemsTests
             LastActivityUtc = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc),
         };
 
-        var picked = MetaAgentSessionLocator.SelectExisting([work, child, older, newer]);
+        var picked = DysonMetaAgentRoots.SelectCurrent([work, child, older, newer]);
         Assert.NotNull(picked);
         Assert.Equal(newer.Id, picked.Id);
 
-        Assert.Null(MetaAgentSessionLocator.SelectExisting([work]));
+        Assert.Null(DysonMetaAgentRoots.SelectCurrent([work]));
     }
 
     [Fact]
@@ -390,6 +407,25 @@ public class MetaChatItemsTests
         Assert.Null(items[0].UserQuestion);
         Assert.Equal(MetaChatRole.Agent, items[1].Role);
         Assert.Equal(MetaChatRole.Agent, items[2].Role);
+    }
+
+    [Fact]
+    public void Build_skips_exactly_the_turns_the_shared_visibility_predicate_hides()
+    {
+        var hiddenKind = new DysonAgentTurn { Kind = DysonAgentTurnKind.SubagentReportProcessing, Instruction = "# Subagent report" };
+        var pipeline = DysonAgentSession.CreateNormalTurn(DysonInjectedUserComments.PipelineMarker + " batch");
+        var shown = DysonAgentSession.CreateNormalTurn("hello");
+        var spoken = new DysonAgentTurn { Kind = DysonAgentTurnKind.DisplayInfo, AssistantText = "[spoken] hi" };
+        var turns = new[] { hiddenKind, pipeline, shown, spoken };
+
+        Assert.False(DysonMetaChatWindow.IsVisible(hiddenKind));
+        Assert.False(DysonMetaChatWindow.IsVisible(pipeline));
+        Assert.True(DysonMetaChatWindow.IsVisible(shown));
+
+        var items = MetaChatItems.Build(turns, []);
+
+        // Desktop keeps [spoken]; hidden kinds and pipeline text never become bubbles.
+        Assert.Equal([$"u:{shown.Id:D}", $"a:{spoken.Id:D}"], items.Select(i => i.Key));
     }
 
     private static DysonA2uiSurface Surface(string messagesJson)

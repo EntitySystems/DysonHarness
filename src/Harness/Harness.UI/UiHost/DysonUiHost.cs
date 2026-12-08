@@ -3117,7 +3117,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         return list.IsError
             ? Result<DysonSessionSummary?, string>.AsError(list.Error)
             : Result<DysonSessionSummary?, string>.AsValue(
-                MetaAgentSessionLocator.SelectExisting(list.Value));
+                DysonMetaAgentRoots.SelectCurrent(list.Value));
     }
 
     public async Task<VoidResult<string>> DeleteSessionAsync(
@@ -3279,11 +3279,72 @@ public sealed class DysonUiHost : IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         _workDirectories.ListAsync(cancellationToken);
 
-    public async Task<VoidResult<string>> StartNewSessionAsync(
+    /// <summary>
+    /// Ordinary New session. Meta / spawn-only / blank modes become Work (<see cref="DysonAgentModes.ForNewRootSession"/>);
+    /// the Meta Agent root is only opened through <see cref="OpenMetaAgentRootAsync"/>.
+    /// </summary>
+    public Task<VoidResult<string>> StartNewSessionAsync(
         string agentMode = DysonAgentModes.Work,
         Guid? modelSlugId = null,
         Guid? workDirectoryId = null,
+        CancellationToken cancellationToken = default) =>
+        StartNewSessionCoreAsync(
+            DysonAgentModes.ForNewRootSession(agentMode),
+            modelSlugId,
+            workDirectoryId,
+            cancellationToken);
+
+    /// <summary>
+    /// Find-or-create the work directory's Meta Agent root and focus it. Concurrent callers (circuits, windows)
+    /// share one root: creation is serialized in-process and guarded in storage across processes.
+    /// </summary>
+    public async Task<VoidResult<string>> OpenMetaAgentRootAsync(
+        Guid workDirectoryId,
+        Guid? modelSlugId = null,
         CancellationToken cancellationToken = default)
+    {
+        LastError = null;
+        if (workDirectoryId == Guid.Empty)
+        {
+            LastError = "Select a work directory before opening the Meta Agent.";
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return new VoidResult<string>(LastError);
+        }
+
+        var opened = await DysonMetaAgentRoots.GetOrCreateAsync(
+                _sessions,
+                workDirectoryId,
+                async ct =>
+                {
+                    var started = await StartNewSessionCoreAsync(
+                            DysonAgentModes.MetaAgent, modelSlugId, workDirectoryId, ct)
+                        .ConfigureAwait(false);
+                    if (started.IsError)
+                        return Result<Guid, string>.AsError(started.Error);
+                    return ActiveSessionId is Guid id
+                        ? Result<Guid, string>.AsValue(id)
+                        : Result<Guid, string>.AsError("Could not open the Meta Agent session.");
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (opened.IsError)
+        {
+            LastError = opened.Error;
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return new VoidResult<string>(opened.Error);
+        }
+
+        if (opened.Value.Created || ActiveSessionId == opened.Value.Id)
+            return VoidResult<string>.Success;
+
+        return await ResumeSessionAsync(opened.Value.Id, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<VoidResult<string>> StartNewSessionCoreAsync(
+        string agentMode,
+        Guid? modelSlugId,
+        Guid? workDirectoryId,
+        CancellationToken cancellationToken)
     {
         LastError = null;
 
@@ -5386,7 +5447,7 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         // pendingFiles are local non-images only (uploaded images are not path-queued).
         if (pendingFiles.Count > 0)
-            turn.HiddenInstruction = FormatLocalAttachedPaths(pendingFiles);
+            turn.HiddenInstruction = DysonComposerUploads.FormatAttachedPaths(pendingFiles);
 
         if (_session is { } activeSession)
             AppendAwaitingUserAnswerReminders(turn, activeSession);
@@ -5713,63 +5774,37 @@ public sealed class DysonUiHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Rebuilds the parent's <see cref="DysonAgentSession.SubSessions"/> / Wait-Inspect-Stop map from DB children.
-    /// Per-child failures are recorded on <see cref="LastError"/> and skipped.
+    /// Rebuilds the persisted child tree under <paramref name="parent"/> through the Engine-owned
+    /// <see cref="DysonAgentSession.HydratePersistedChildrenAsync"/>. The host only supplies its loader and
+    /// registry hooks. Per-child failures are recorded on <see cref="LastError"/> and skipped.
     /// </summary>
     private async Task HydrateDirectChildrenAsync(
         DysonAgentSession parent,
         CancellationToken cancellationToken)
     {
-        if (parent.PersistenceId == Guid.Empty)
-            return;
-
-        var children = await _sessions
-            .ListChildSessionsAsync(parent.PersistenceId, cancellationToken)
-            .ConfigureAwait(false);
-        if (children.IsError)
-        {
-            LastError = children.Error;
-            return;
-        }
-
-        foreach (var summary in children.Value)
-        {
-            if (summary.RuntimeId < 1)
-                continue;
-
-            try
-            {
-                DysonAgentSession child;
-                if (_sessionsById.TryGetValue(summary.Id, out var live))
+        var hydrated = await parent
+            .HydratePersistedChildrenAsync(
+                async (childId, token) =>
                 {
-                    child = live;
-                }
-                else
-                {
-                    var loaded = await LoadSessionCoreAsync(
-                            summary.Id,
-                            appendResumeLog: false,
-                            cancellationToken)
+                    if (_sessionsById.TryGetValue(childId, out var live))
+                        return Result<DysonAgentSession, string>.AsValue(live);
+
+                    var loaded = await LoadSessionCoreAsync(childId, appendResumeLog: false, token)
                         .ConfigureAwait(false);
-                    if (loaded.IsError)
-                    {
-                        LastError = loaded.Error;
-                        continue;
-                    }
-
-                    child = loaded.Value.Session;
-                }
-
-                parent.RestoreRegisteredSubagent(child);
-                RememberParentId(child, parent.PersistenceId);
-                EnsureRegistered(child);
-                await child.ApplyChildReportWatchAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                LastError = $"Failed to restore subagent '{summary.Title ?? summary.Id.ToString()}': {ex.Message}";
-            }
-        }
+                    return loaded.IsError
+                        ? Result<DysonAgentSession, string>.AsError(loaded.Error)
+                        : Result<DysonAgentSession, string>.AsValue(loaded.Value.Session);
+                },
+                child =>
+                {
+                    RememberParentId(child, child.Parent?.PersistenceId);
+                    EnsureRegistered(child);
+                },
+                runReportWatch: true,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (hydrated.IsError)
+            LastError = hydrated.Error;
     }
 
     private sealed record ResolvedProvider(
@@ -8664,20 +8699,6 @@ public sealed class DysonUiHost : IAsyncDisposable
                 () => _sessions.AppendLogAsync(statusLog, cancellationToken),
                 cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Path block for <see cref="DysonAgentTurn.HiddenInstruction"/>.
-    /// Same lines as OpenAiCompatibleAgentSession.AppendPathsToLastUser.
-    /// Round 0 skips a second append when this block is already in the user text.
-    /// </summary>
-    private static string FormatLocalAttachedPaths(IReadOnlyList<string> paths)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("Attached paths:");
-        foreach (var path in paths)
-            sb.AppendLine($"- {path}");
-        return sb.ToString().TrimEnd();
     }
 
     private static bool TurnHasQueuedAttachments(DysonAgentTurn turn) =>

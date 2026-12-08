@@ -26,6 +26,13 @@ public class DysonRenderA2uiTests
         Assert.Equal(DysonAgentTurnKind.DisplayInfo, turn.Kind);
         Assert.Equal("Status", turn.AssistantText);
         Assert.Equal(turn.Id, Guid.Parse(doc.RootElement.GetProperty("turnId").GetString()!));
+        // Plan 459: the compacted tool line keeps the turn id a user comment resolves against.
+        Assert.Contains(
+            turn.Id.ToString("D"),
+            DysonContextOptimizer.FormatCompactToolLine(
+                new DysonToolCall { CallId = "r", ToolName = "RenderA2ui", Stage = 0, ArgumentsJson = "{}" },
+                result),
+            StringComparison.Ordinal);
         Assert.Equal("hello", turn.A2uiSurface!.Components["root"]["text"]!.GetValue<string>());
         Assert.Null(result.HtmlVisualization);
     }

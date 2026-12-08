@@ -1,20 +1,36 @@
 package com.entitysystems.dyson.remote
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.entitysystems.dyson.remote.files.FuncRoute
+import com.entitysystems.dyson.remote.files.FuncRouter
 import com.entitysystems.dyson.remote.protocol.AuthPoll
 import com.entitysystems.dyson.remote.protocol.AuthRequestBody
 import com.entitysystems.dyson.remote.protocol.AuthRequestCreated
 import com.entitysystems.dyson.remote.protocol.ContractCheck
 import com.entitysystems.dyson.remote.protocol.ConversationDto
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.ImageUploadDto
 import com.entitysystems.dyson.remote.protocol.InfoDto
+import com.entitysystems.dyson.remote.protocol.SessionModelDto
 import com.entitysystems.dyson.remote.protocol.MeDto
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.hub.RemoteHub
+import com.entitysystems.dyson.remote.protocol.PipelineCardDto
+import com.entitysystems.dyson.remote.protocol.jobDtos
+import com.entitysystems.dyson.remote.protocol.runDto
+import com.entitysystems.dyson.remote.protocol.PlanDetailDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.ProblemDetails
 import com.entitysystems.dyson.remote.protocol.SendPromptResult
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionDto
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
+import com.entitysystems.dyson.remote.protocol.ToolCallDetailDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
+import com.entitysystems.dyson.remote.protocol.ScratchFileDto
+import com.entitysystems.dyson.remote.protocol.WorkDirectoryListingDto
+import com.entitysystems.dyson.remote.protocol.WorkFileDto
 import com.entitysystems.dyson.remote.protocol.checkContract
 import com.entitysystems.dyson.remote.protocol.parseUtc
 import com.entitysystems.dyson.remote.testing.Fixtures
@@ -31,10 +47,16 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 class ProtocolFixturesTest {
     private val decoders: Map<String, (String) -> Any> = mapOf(
         "txt-records.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.size > 10) } },
+        // Plan comment messages (F39): content is judged by PlanCommentTest; here only that it parses and has cases.
+        "plan-comment-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
+        // Session comment messages (F40): content is judged by PlanCommentTest; here only that it parses and has cases.
+        "session-comment-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
         "info.json" to { s -> DysonJson.decodeFromString<InfoDto>(s) },
         "auth-request-body.json" to { s -> DysonJson.decodeFromString<AuthRequestBody>(s) },
         "auth-request-created.json" to { s -> DysonJson.decodeFromString<AuthRequestCreated>(s) },
@@ -65,7 +87,110 @@ class ProtocolFixturesTest {
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<SessionStatusDto>(a[1].toString())
         },
+        "hub-meta-agents.json" to { s -> DysonJson.decodeFromString<MetaAgentsDto>(s) },
+        "hub-plans.json" to { s -> DysonJson.decodeFromString<List<PlanDto>>(s) },
+        "hub-plan.json" to { s -> DysonJson.decodeFromString<PlanDetailDto>(s) },
+        "hub-session-model.json" to { s -> DysonJson.decodeFromString<SessionModelDto>(s) },
+        "hub-send-prompt-images-args.json" to { s ->
+            val a = DysonJson.parseToJsonElement(s).jsonArray
+            a[3].jsonArray.map { DysonJson.decodeFromString<ImageUploadDto>(it.toString()) }
+        },
+        "hub-conversation-meta.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-event-turn-upserted-tool-calls.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+        },
+        "hub-conversation-tool-calls.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-tool-call.json" to { s -> DysonJson.decodeFromString<ToolCallDetailDto>(s) },
+        "hub-event-turn-upserted-actions.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+        },
+        "hub-scratch-file.json" to { s -> DysonJson.decodeFromString<ScratchFileDto>(s) },
+        "hub-work-file-text.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-image.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-video.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-unplayable.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-file-binary.json" to { s -> DysonJson.decodeFromString<WorkFileDto>(s) },
+        "hub-work-directory-entries.json" to { s -> DysonJson.decodeFromString<WorkDirectoryListingDto>(s) },
+        "hub-event-meta-agents-changed.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<MetaAgentsDto>(a[1].toString())
+        },
+        "hub-event-plans-changed.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<List<PlanDto>>(a[1].toString())
+        },
+        // A2UI (plan 462): content is judged by the a2ui tests (A2uiBindingTest, A2uiRegistryTest, A2uiExamplesTest); here only that it parses.
+        "a2ui-catalog.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["components"]!!.jsonArray.also { assertTrue(it.size > 50) } },
+        "a2ui-component-examples.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject.also { assertTrue(it.size > 50) } },
+        "a2ui-binding-cases.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
+        "a2ui-chart-cases.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
+        // C34-C37.
+        "hub-event-turn-upserted-a2ui.json" to { s -> upserted(s) },
+        "hub-event-turn-upserted-a2ui-question.json" to { s -> upserted(s) },
+        "hub-event-turn-upserted-a2ui-deleted.json" to { s -> upserted(s) },
+        "hub-conversation-a2ui.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
+        "hub-pipeline-card.json" to { s -> DysonJson.decodeFromString<PipelineCardDto>(s) },
+        "hub-submit-a2ui-action-args.json" to { s ->
+            val a = DysonJson.parseToJsonElement(s).jsonArray
+            assertEquals(5, a.size)
+            a
+        },
     )
+
+    private fun upserted(s: String): Pair<kotlinx.serialization.json.JsonElement, TurnDto> {
+        val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+        return a[0] to DysonJson.decodeFromString<TurnDto>(a[1].toString())
+    }
+
+    @Test
+    fun a2uiTurnFixturesCarryTheSurface() {
+        val (sid, turn) = upserted(Fixtures.text("hub-event-turn-upserted-a2ui.json"))
+        assertEquals("d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70", (sid as kotlinx.serialization.json.JsonPrimitive).content)
+        val a2ui = checkNotNull(turn.a2ui)
+        assertEquals("deploy_status", (a2ui["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals(3, (a2ui["revision"] as kotlinx.serialization.json.JsonPrimitive).content.toInt())
+        assertNull(upserted(Fixtures.text("hub-event-turn-upserted-a2ui-deleted.json")).second.a2ui)
+
+        val q = upserted(Fixtures.text("hub-event-turn-upserted-a2ui-question.json")).second
+        assertEquals("layout", (checkNotNull(q.a2ui)["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals(2, q.a2ui!!["embeddedQuestions"]!!.jsonArray.size)
+
+        val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-a2ui.json")).turns
+        assertEquals(2, turns.size)
+        assertEquals("report", (checkNotNull(turns[0].a2ui)["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertTrue(turns[1].questionEmbedded)
+        assertNull(turns[1].question)
+    }
+
+    @Test
+    fun pipelineCardFixtureDecodesTypedRunAndJobs() {
+        val card = DysonJson.decodeFromString<PipelineCardDto>(Fixtures.text("hub-pipeline-card.json"))
+        assertTrue(card.isActive)
+        val g = card.groups[0]
+        assertEquals(3, g.hiddenJobs)
+        val run = checkNotNull(g.runDto())
+        assertEquals(12L, run.runId)
+        assertTrue(run.isRunning)
+        assertEquals("open_url:https://github.com/example/repo/actions/runs/12", run.openFunc)
+        val jobs = g.jobDtos()
+        assertEquals(listOf(101L, 102L), jobs.map { it.id })
+        assertEquals("1m 12s", jobs[0].duration)
+        assertNull(card.groups[1].runDto())
+        assertEquals("Job 999 not found", card.groups[1].jobDtos().single().message)
+    }
+
+    @Test
+    fun submitA2uiActionArgsMatchTheFixture() {
+        val fixture = DysonJson.parseToJsonElement(Fixtures.text("hub-submit-a2ui-action-args.json")).jsonArray
+        val model = fixture[4].jsonObject
+        val args = RemoteHub.a2uiActionArgs(
+            fixture[0].toString().trim('"'), fixture[1].toString().trim('"'), fixture[2].toString().trim('"'), fixture[3].toString().trim('"'), model,
+        )
+        assertEquals(listOf<Any?>("d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70", "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d", "deploy_form", "submit"), args.take(4))
+        assertEquals(com.google.gson.JsonParser.parseString(model.toString()), args[4])
+    }
 
     @Test
     fun everyFixtureFileDecodes() {
@@ -92,6 +217,26 @@ class ProtocolFixturesTest {
     }
 
     @Test
+    fun sessionModelAndImageFixturesKeepTheirFields() {
+        val m = DysonJson.decodeFromString<SessionModelDto>(Fixtures.text("hub-session-model.json"))
+        assertEquals("medium", m.current.effort)
+        assertEquals("high", m.current.defaultEffort)
+        assertEquals(3, m.models.size)
+        assertTrue(m.models[2].efforts.isEmpty())
+        val args = DysonJson.parseToJsonElement(Fixtures.text("hub-send-prompt-images-args.json")).jsonArray
+        val images = args[3].jsonArray.map { DysonJson.decodeFromString<ImageUploadDto>(it.toString()) }
+        assertEquals("IMG_0001.jpg", images[0].fileName)
+        assertNull(images[1].fileName)
+        assertTrue(images[1].dataBase64.isNotEmpty())
+        val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-meta.json")).turns
+        assertEquals("open the plan", turns[0].instruction) // a voice input maps to a user bubble
+        assertNull(turns[0].assistantText)
+        assertEquals(0, turns[1].imageCount)
+        assertEquals(2, turns[2].imageCount)
+        assertEquals(1, turns[3].imageCount)
+    }
+
+    @Test
     fun timestampsWithZeroThreeAndSevenFractionDigitsParse() {
         assertEquals(1_794_997_600L, parseUtc("2026-11-18T10:26:40Z")!!.epochSecond)
         assertNotNull(parseUtc("2026-11-27T14:20:31.904Z"))
@@ -111,6 +256,24 @@ class ProtocolFixturesTest {
     }
 
     @Test
+    fun metaPanelPayloadsKeepTheirTreeAndArchiveMarker() {
+        val agents = DysonJson.decodeFromString<MetaAgentsDto>(Fixtures.text("hub-meta-agents.json")).agents
+        assertEquals(2, agents.size)
+        assertEquals(2, agents[0].children.size)
+        assertEquals(2, agents[0].todoDone); assertEquals(5, agents[0].todoTotal)
+        assertNull(agents[1].activity) // persisted nodes carry no live fields
+        assertEquals("Failed", agents[1].children.single().status)
+        assertEquals("Dyson Bug Review", agents[1].children.single().agentMode)
+        val plans = DysonJson.decodeFromString<List<PlanDto>>(Fixtures.text("hub-plans.json"))
+        assertEquals(listOf(14L, 13L, 12L, 11L, 9L), plans.map { it.id })
+        assertEquals(listOf(9L), plans.filter { it.archivedUtc != null }.map { it.id })
+        plans.forEach { assertNotNull(parseUtc(it.updatedUtc)) }
+        val plan = DysonJson.decodeFromString<PlanDetailDto>(Fixtures.text("hub-plan.json"))
+        assertEquals(14L, plan.id)
+        assertTrue(plan.markdown.isNotBlank())
+    }
+
+    @Test
     fun minimalPayloadsDecodeWithEveryOptionalFieldMissing() {
         val turn = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-minimal.json")).turns.single()
         assertNull(turn.instruction); assertNull(turn.assistantText); assertNull(turn.title)
@@ -122,6 +285,56 @@ class ProtocolFixturesTest {
         assertNull(DysonJson.decodeFromString<WorkDirectoryDto>("""{"id":"a","name":"n","path":"p"}""").lastOpenedUtc)
         val q = DysonJson.decodeFromString<TurnDto>("""{"id":"a","kind":"Normal","startedUtc":"2026-11-29T09:00:00Z","question":{"id":"q","question":"?"}}""").question!!
         assertTrue(q.choices.isEmpty()); assertFalse(q.multiSelect); assertNull(q.answer)
+    }
+
+    @Test
+    fun toolCallFixturesKeepStatusesFlagsAndIgnoreFutureFields() {
+        val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-tool-calls.json")).turns
+        val old = turns[0]
+        assertTrue(old.toolCallCount > old.toolCalls.size) // older calls were cut by the server's window
+        val live = turns[1]
+        assertEquals(7, live.toolCalls.size)
+        assertEquals(listOf("Completed", "Failed", "Completed", "Completed", "Working", "Queued", "Paused"), live.toolCalls.map { it.status })
+        assertEquals(listOf(0, 0, 0, 1, 1, 1, 1), live.toolCalls.map { it.round })
+        assertEquals("Paused", live.toolCalls.last().status) // unknown status survives as raw text
+        assertNull(live.toolCalls.last().summary)
+        assertTrue(live.toolCalls[1].isError)
+        assertFalse(live.toolCalls[0].isError)
+        assertTrue(live.toolCalls[2].redacted)
+        assertFalse(live.toolCalls[0].redacted)
+        assertNull(live.toolCalls[2].resultPreview)
+        assertNull(live.toolCalls[4].completedUtc)
+        live.toolCalls.mapNotNull { it.startedUtc }.forEach { assertNotNull(it, parseUtc(it)) }
+        assertEquals(listOf(0, 1), live.interimTexts.map { it.round })
+        assertTrue(live.interimTexts[1].text.contains("seconds"))
+        assertTrue(old.interimTexts.isEmpty())
+        // a turn without the C27 fields (old server, Meta root) decodes with empty defaults
+        val plain = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-page.json")).turns
+        assertTrue(plain.all { it.toolCalls.isEmpty() && it.interimTexts.isEmpty() })
+
+        val detail = DysonJson.decodeFromString<ToolCallDetailDto>(Fixtures.text("hub-tool-call.json"))
+        assertEquals("Failed", detail.status)
+        assertTrue(detail.argumentsTruncated)
+        assertTrue(detail.resultTruncated)
+        assertTrue(detail.isError)
+        assertFalse(detail.redacted)
+        assertTrue(detail.argumentsJson.startsWith("{"))
+        assertTrue(detail.result!!.contains("Expected: 200"))
+        assertNull(detail.argumentsError)
+
+        val pushed = DysonJson.decodeFromString<List<kotlinx.serialization.json.JsonElement>>(Fixtures.text("hub-event-turn-upserted-tool-calls.json"))
+        val pushedTurn = DysonJson.decodeFromString<TurnDto>(pushed[1].toString())
+        assertEquals("Working", pushedTurn.toolCalls.single().status)
+        assertNull(pushedTurn.completedUtc)
+    }
+
+    @Test
+    fun turnCommentsDecodeAndDefaultToEmpty() {
+        val harness = DysonJson.decodeFromString<TurnDto>("""{"id":"h","kind":"SubagentReportProcessing","startedUtc":"2026-12-07T09:00:00Z","toolCallCount":0,"comments":["steer"]}""")
+        assertEquals(listOf("steer"), harness.comments)
+        assertNull(harness.instruction)
+        val old = DysonJson.decodeFromString<TurnDto>("""{"id":"o","kind":"Normal","startedUtc":"2026-12-07T09:00:00Z"}""")
+        assertTrue(old.comments.isEmpty())
     }
 
     @Test
@@ -152,5 +365,31 @@ class ProtocolFixturesTest {
     @Test
     fun txtRecordsFixtureIsAnObject() {
         assertTrue(DysonJson.parseToJsonElement(Fixtures.text("txt-records.json")) is JsonObject)
+    }
+}
+
+/** C28: its own class because [FuncRouter] parses URLs with android.net.Uri, which needs Robolectric. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35])
+class ProtocolFixturesActionsTest {
+    @Test
+    fun actionsFixtureKeepsRunsOnAndRoutesOnlyThePhoneFuncs() {
+        val pushed = DysonJson.parseToJsonElement(Fixtures.text("hub-event-turn-upserted-actions.json")).jsonArray
+        val actions = DysonJson.decodeFromString<TurnDto>(pushed[1].toString()).actions
+        assertEquals(8, actions.size)
+        assertTrue(actions.take(5).all { it.isPhone })
+        assertTrue(actions.take(5).all { FuncRouter.route(it.func) != null })
+        assertEquals(FuncRoute.OpenFolder(""), FuncRouter.route(actions[3].func))
+        assertFalse(actions[5].isPhone) // pc, custom key
+        assertNull(FuncRouter.route(actions[5].func))
+        assertFalse(actions[6].isPhone) // pc, bad path
+        assertNull(FuncRouter.route("open_file:../secrets.txt"))
+        assertFalse(actions[7].isPhone) // "watch": unknown runsOn is pc even though the func itself is routable
+        assertEquals("watch", actions[7].runsOn)
+    }
+
+    @Test
+    fun aTurnFromAnOldServerHasNoActions() {
+        assertTrue(DysonJson.decodeFromString<TurnDto>("""{"id":"o","kind":"Normal","startedUtc":"2026-12-07T09:00:00Z"}""").actions.isEmpty())
     }
 }

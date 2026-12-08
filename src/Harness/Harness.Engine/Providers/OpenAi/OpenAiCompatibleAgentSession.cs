@@ -1119,8 +1119,10 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
                         return closed;
                     }
 
-                    // Continuing tool loop — interim assistant words (not final reply).
-                    CommitInterimText(turn, reply.Content, round);
+                    // Continuing tool loop — interim assistant words (not final reply). Tagged with the tool-round ordinal
+                    // (what ToolRoundCallCounts / the remote tool log use), not the loop index: that also advances on
+                    // non-tool rounds (report nudge, comment delivery).
+                    CommitInterimText(turn, reply.Content, turn.ToolRoundCallCounts.Count - 1);
 
                     // Safe point 2: this round's tools ran and are in inFlight; no next hop.
                     if (IsCompactionRequested(turn))

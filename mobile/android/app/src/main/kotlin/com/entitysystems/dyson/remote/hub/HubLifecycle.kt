@@ -6,15 +6,29 @@ import android.net.Network
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.entitysystems.dyson.remote.events.AppEventBus
+import com.entitysystems.dyson.remote.events.AppVisibility
+import com.entitysystems.dyson.remote.events.Topics
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Foreground only: ON_START connects, ON_STOP stops after the manager's 5 s grace. Call [install] from Application.onCreate. */
-class HubLifecycle(private val manager: HubConnectionManager) : DefaultLifecycleObserver {
+/**
+ * ON_START connects, ON_STOP stops after the manager's 5 s grace unless the connection foreground service holds the hub
+ * ([HubConnectionManager.setHeld], F35). Visibility is published on
+ * [Topics.App] at once, before the manager is told. Call [install] from Application.onCreate.
+ */
+class HubLifecycle(private val manager: HubConnectionManager, private val bus: AppEventBus) : DefaultLifecycleObserver {
     fun install() = ProcessLifecycleOwner.get().lifecycle.addObserver(this)
 
-    override fun onStart(owner: LifecycleOwner) = manager.setForeground(true)
-    override fun onStop(owner: LifecycleOwner) = manager.setForeground(false)
+    override fun onStart(owner: LifecycleOwner) {
+        bus.publish(Topics.App, AppVisibility(true))
+        manager.setForeground(true)
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        bus.publish(Topics.App, AppVisibility(false))
+        manager.setForeground(false)
+    }
 }
 
 /** Online while a default network exists. A late onLost for a network that is no longer the default is ignored (wifi -> cellular handover). */

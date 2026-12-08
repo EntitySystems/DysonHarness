@@ -1,0 +1,31 @@
+[
+  "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+  {
+    "id": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
+    "kind": "DisplayInfo",
+    "assistantText": "Answer both questions below.",
+    "startedUtc": "2026-12-07T09:31:00Z",
+    "completedUtc": "2026-12-07T09:31:00Z",
+    "toolCallCount": 0,
+    "a2ui": {
+      "surfaceId": "layout",
+      "components": [
+        { "id": "root", "component": "Column", "children": ["q0", "q1"] },
+        { "id": "q0", "component": "QuestionSlot", "@catalogId": "a2ui://dyson/catalogs/v1/catalog.json", "questionId": "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f" },
+        { "id": "q1", "component": "QuestionSlot", "@catalogId": "a2ui://dyson/catalogs/v1/catalog.json", "questionId": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a" }
+      ],
+      "dataModel": {},
+      "revision": 1,
+      "embeddedQuestions": [
+        {
+          "id": "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+          "question": "Which environment?",
+          "choices": ["staging", "production"],
+          "multiSelect": false,
+          "allowCustomAnswer": true
+        },
+        { "id": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a", "withdrawn": true }
+      ]
+    }
+  }
+]

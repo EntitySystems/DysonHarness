@@ -492,6 +492,108 @@ public class OpenAiResponsesStoreChainTests
             StringComparison.Ordinal);
     }
 
+    /// <summary>Plan 459 §2.10: a turn's id is written once from its own Id; appending turns never changes older bytes.</summary>
+    [Fact]
+    public void Transcript_prefix_is_byte_stable_when_a_turn_is_appended()
+    {
+        var session = new OpenAiProviderSession(MakeProvider("gpt-4o", managedSource: null));
+        var posted = new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.DisplayInfo,
+            AssistantText = "posted by the Meta Agent",
+            StartedUtc = DateTime.UtcNow,
+            CompletedUtc = DateTime.UtcNow,
+        };
+        var withPost = new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.Normal,
+            Instruction = "say hi",
+            AssistantText = "done",
+            StartedUtc = DateTime.UtcNow,
+            CompletedUtc = DateTime.UtcNow,
+        };
+        withPost.ToolCalls.Add(new DysonToolCall
+        {
+            CallId = "post1",
+            ToolName = "PostConversationMessage",
+            Stage = 0,
+            ArgumentsJson = """{"message":"posted by the Meta Agent"}""",
+        });
+        withPost.ResponseLog.Enqueue(new DysonToolCallResult
+        {
+            CallId = "post1",
+            ToolName = "PostConversationMessage",
+            Stage = 0,
+            Content = $$"""{"ok":true,"turnId":"{{posted.Id:D}}"}""",
+        });
+        withPost.ToolRoundCallCounts.Add(1);
+
+        DysonAgentTurn Done(DysonAgentTurnKind kind, string instruction) => new()
+        {
+            Kind = kind,
+            Instruction = instruction,
+            AssistantText = "ok",
+            StartedUtc = DateTime.UtcNow,
+            CompletedUtc = DateTime.UtcNow,
+        };
+
+        var report = Done(DysonAgentTurnKind.SubagentReportProcessing, "child report");
+        var parentEvent = Done(DysonAgentTurnKind.ParentEvent, "child asks");
+        var modeSwitch = Done(DysonAgentTurnKind.ModeSwitch, "Work→Plan");
+        var dropped = Done(DysonAgentTurnKind.Normal, "DROPPED_BODY");
+        dropped.IsExcludedFromContext = true;
+        Assert.True(dropped.EnqueueUserComment("kept comment").IsSuccess);
+
+        foreach (var t in new[] { withPost, posted, report, parentEvent, modeSwitch, dropped })
+            session.AddTurnForTest(t);
+
+        var completions1 = OpenAiCacheFriendlyTranscriptBuilder.BuildCompletions(session, null, null).Messages;
+        var responses1 = OpenAiCacheFriendlyTranscriptBuilder.BuildResponsesFull(session, null, null).Input;
+        var snapshot1 = completions1.ToJsonString();
+        var snapshot2 = responses1.ToJsonString();
+
+        var appendedNormal = Done(DysonAgentTurnKind.Normal, "next question");
+        session.AddTurnForTest(appendedNormal);
+        session.AddTurnForTest(new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.DisplayInfo,
+            AssistantText = "second post",
+            StartedUtc = DateTime.UtcNow,
+            CompletedUtc = DateTime.UtcNow,
+        });
+
+        var completions2 = OpenAiCacheFriendlyTranscriptBuilder.BuildCompletions(session, null, null).Messages;
+        var responses2 = OpenAiCacheFriendlyTranscriptBuilder.BuildResponsesFull(session, null, null).Input;
+        Assert.Equal(snapshot1, completions1.ToJsonString());
+        Assert.Equal(snapshot2, responses1.ToJsonString());
+        AssertJsonPrefix(completions1, completions2);
+        AssertJsonPrefix(responses1, responses2);
+
+        foreach (var items in new[] { completions2, responses2 })
+        {
+            foreach (var turn in new[] { withPost, report, parentEvent, modeSwitch, appendedNormal })
+                Assert.Contains(items, n => FirstUserLineIs(n, $"[turnId={turn.Id:D}]"));
+
+            // Excluded turn: only its comment is replayed, and that message carries the header.
+            Assert.Contains(items, n => FirstUserLineIs(n, $"[turnId={dropped.Id:D}]"));
+            Assert.DoesNotContain("DROPPED_BODY", items.ToJsonString(), StringComparison.Ordinal);
+
+            var modeMessage = items.First(n => FirstUserLineIs(n, $"[turnId={modeSwitch.Id:D}]"))!["content"]!.ToString();
+            Assert.StartsWith($"[turnId={modeSwitch.Id:D}]\n[Harness: agent mode switched from Work to Plan.", modeMessage, StringComparison.Ordinal);
+            // The agent's own post resolves through the tool result, not through a DisplayInfo transcript message.
+            Assert.Contains(posted.Id.ToString("D"), items.ToJsonString(), StringComparison.Ordinal);
+            Assert.DoesNotContain($"[turnId={posted.Id:D}]", items.ToJsonString(), StringComparison.Ordinal);
+        }
+    }
+
+    private static bool FirstUserLineIs(JsonNode? node, string header) =>
+        node is JsonObject obj
+        && obj["role"]?.GetValue<string>() == "user"
+        && obj["content"]?.ToString() is { } content
+        && content.StartsWith(header, StringComparison.Ordinal)
+        && content.Length > header.Length
+        && content[header.Length] is '\n' or '\r'; // FormatTurnUserContent uses AppendLine (CRLF on Windows)
+
     private static void AssertJsonPrefix(JsonArray earlier, JsonArray later)
     {
         Assert.True(

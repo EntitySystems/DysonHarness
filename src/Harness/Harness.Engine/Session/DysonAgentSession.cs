@@ -5,6 +5,27 @@ using System.Text.Json.Nodes;
 
 namespace DysonHarness;
 
+/// <summary>
+/// One node of the typed child roster (<see cref="DysonAgentSession.GetChildRosterAsync"/>). Live nodes fill every field;
+/// persisted-only nodes have no <see cref="ModelLabel"/>, <see cref="LatestStep"/> or todo counts, and
+/// <see cref="WorktreeBranch"/> / <see cref="LastReport"/> / <see cref="FinishedAt"/> only when persisted reports were loaded.
+/// <see cref="LastReport"/> is always the full text; callers cut previews themselves.
+/// </summary>
+public sealed record DysonRosterNode(
+    int SubagentId,
+    Guid PersistenceId,
+    string AgentMode,
+    string? Title,
+    DysonSessionStatus Status,
+    string? ModelLabel,
+    string? WorktreeBranch,
+    string? LastReport,
+    DateTime? FinishedAt,
+    string? LatestStep,
+    int TodoDone,
+    int TodoTotal,
+    IReadOnlyList<DysonRosterNode> Children);
+
 public abstract class DysonAgentSession
 {
     private int _nextSubagentId;
@@ -888,6 +909,107 @@ public abstract class DysonAgentSession
     }
 
     /// <summary>
+    /// Rebuilds <see cref="SubSessions"/> / <see cref="SubagentsById"/> from persisted child rows, recursively
+    /// (depth cap <see cref="RosterMaxDepth"/>). The next subagent id is always bumped past the largest persisted
+    /// <c>RuntimeId</c>, even when a child fails to load. Already registered children are reused, so a repeat call is
+    /// a no-op. <paramref name="loadChild"/> loads one child by persistence id (the host's load path, without
+    /// re-entering a non-reentrant gate); <paramref name="onRestored"/> lets the host register it. Per-child failures
+    /// are skipped and returned as one joined error. A row whose <c>RuntimeId</c> is already taken by a different session
+    /// (duplicate ids written before the next-id bump existed) is skipped without loading and logged. When
+    /// <paramref name="runReportWatch"/> is true (hosts that consume <see cref="InterruptEnqueued"/>), the restore-time
+    /// report watch runs per child only while this session is Active, so restoring an Interrupted drone does not wake it
+    /// with its workers' restart reports. The watch is idempotent (an accepted synthetic report is not re-sent).
+    /// </summary>
+    /// <remarks>ponytail: eager whole-tree load (one host load per descendant); lazy per-node load is the upgrade if big trees open slowly.</remarks>
+    public Task<VoidResult<string>> HydratePersistedChildrenAsync(
+        Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
+        Action<DysonAgentSession>? onRestored,
+        bool runReportWatch = true,
+        CancellationToken cancellationToken = default) =>
+        HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth: 0, cancellationToken);
+
+    private async Task<VoidResult<string>> HydratePersistedChildrenAsync(
+        Func<Guid, CancellationToken, Task<Result<DysonAgentSession, string>>> loadChild,
+        Action<DysonAgentSession>? onRestored,
+        bool runReportWatch,
+        int depth,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(loadChild);
+        if (SessionStore is null || PersistenceId == Guid.Empty || depth >= RosterMaxDepth)
+            return VoidResult<string>.Success;
+
+        var listed = await SessionStore.ListChildSessionsAsync(PersistenceId, cancellationToken)
+            .ConfigureAwait(false);
+        if (listed.IsError)
+            return VoidResult<string>.AsError(listed.Error);
+
+        var rows = listed.Value
+            .Where(r => r.RuntimeId >= 1 && !DysonSessionPolicy.IsVoiceSidecar(r.AgentMode))
+            .ToArray();
+        if (rows.Length > 0)
+            BumpNextSubagentId(rows.Max(r => r.RuntimeId));
+
+        var errors = new List<string>();
+        foreach (var row in rows)
+        {
+            try
+            {
+                DysonAgentSession child;
+                var alreadyRegistered = TryGetSubagent(row.RuntimeId, out var registered);
+                if (alreadyRegistered)
+                {
+                    if (registered.PersistenceId != row.Id)
+                    {
+                        AppendLog($"restore: skipped subagent '{row.Title ?? row.Id.ToString()}' ({row.Id}): id {row.RuntimeId} is already taken by {registered.PersistenceId}");
+                        continue;
+                    }
+
+                    child = registered;
+                }
+                else
+                {
+                    var loaded = await loadChild(row.Id, cancellationToken).ConfigureAwait(false);
+                    if (loaded.IsError)
+                    {
+                        errors.Add($"Failed to restore subagent '{row.Title ?? row.Id.ToString()}': {loaded.Error}");
+                        continue;
+                    }
+
+                    child = loaded.Value;
+                }
+
+                RestoreRegisteredSubagent(child);
+                onRestored?.Invoke(child);
+
+                // Grandchildren first: the watch's IsAwaitingDescendants must see the real subtree.
+                var nested = await child
+                    .HydratePersistedChildrenAsync(loadChild, onRestored, runReportWatch, depth + 1, cancellationToken)
+                    .ConfigureAwait(false);
+                if (nested.IsError)
+                    errors.Add(nested.Error);
+
+                // Only under an Active parent: an Interrupted drone is not woken on every restart by its workers'
+                // restart reports (they stay Interrupted and resumable; the drone sees them via ListSubagents /
+                // WaitForSubagent once messaged).
+                // An already linked live child is re-checked only when terminal (the synthetic report is idempotent),
+                // so a runtime-only first load is still reported once and an idle Active child is not re-reminded.
+                if (runReportWatch && Status == DysonSessionStatus.Active && (!alreadyRegistered || child.IsTerminal))
+                    await child.ApplyChildReportWatchAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // RestoreRegisteredSubagent throws only on invariant breaks (id clash); skip that child.
+                errors.Add($"Failed to restore subagent '{row.Title ?? row.Id.ToString()}': {ex.Message}");
+            }
+        }
+
+        return errors.Count == 0
+            ? VoidResult<string>.Success
+            : VoidResult<string>.AsError(string.Join("; ", errors));
+    }
+
+    /// <summary>
     /// Ensures the next <see cref="AllocateSubagentId"/> is strictly greater than <paramref name="seenId"/>.
     /// </summary>
     private void BumpNextSubagentId(int seenId)
@@ -1005,69 +1127,93 @@ public abstract class DysonAgentSession
         FormatChildRosterJsonAsync(includeReports: false, cancellationToken);
 
     /// <summary>
-    /// Shared child-roster projection. Top level is the live <see cref="SubSessions"/>. Each entry nests its
-    /// descendants under <c>children</c>: loaded agents report live state, unloaded ones (e.g. after restart) their
-    /// persisted row; deleted rows are gone. When <paramref name="includeReports"/> is false the shape matches
-    /// <see cref="FormatListSubagentsJsonAsync"/>. When true, adds <c>kind</c>, <c>worktreeBranch</c>,
+    /// JSON roster for <c>ListSubagents</c> / <c>ListMetaAgentDrones</c>, mapped from <see cref="GetChildRosterAsync"/>
+    /// (persisted reports loaded when <paramref name="includeReports"/>). When <paramref name="includeReports"/> is false the
+    /// shape matches <see cref="FormatListSubagentsJsonAsync"/>. When true, adds <c>kind</c>, <c>worktreeBranch</c>,
     /// <c>lastReport</c> (descendants: one-line preview), and <c>finishedAt</c> (plain, stable — no notices).
+    /// The live-only <see cref="DysonRosterNode.LatestStep"/> and todo counts are not part of this JSON.
     /// </summary>
     public async Task<string> FormatChildRosterJsonAsync(
         bool includeReports,
         CancellationToken cancellationToken = default)
     {
-        var items = new List<object>();
-        foreach (var c in SubSessions.OrderBy(c => c.Id))
-            items.Add(await ProjectLiveRosterNodeAsync(c, includeReports, 0, cancellationToken).ConfigureAwait(false));
-
-        return JsonSerializer.Serialize(items);
+        var roster = await GetChildRosterAsync(includeReports, loadPersistedReports: true, cancellationToken)
+            .ConfigureAwait(false);
+        return JsonSerializer.Serialize(roster.Select(n => ProjectRosterNode(n, includeReports, 0)).ToList());
     }
 
-    private readonly record struct RosterFields(
-        int SubagentId,
-        Guid PersistenceId,
-        string AgentMode,
-        string? Title,
-        DysonSessionStatus Status,
-        string? ModelLabel,
-        string? WorktreeBranch,
-        string? LastReport,
-        DateTime? FinishedAt);
-
-    private async Task<object> ProjectLiveRosterNodeAsync(
-        DysonAgentSession c,
+    /// <summary>
+    /// Typed child roster. Top level is the live <see cref="SubSessions"/> ordered by subagent id. Each node nests its
+    /// descendants under <see cref="DysonRosterNode.Children"/>: loaded agents report live state (incl. latest step title and
+    /// todo counts), unloaded ones (e.g. after restart) their persisted row; deleted rows and voice sidecars are gone;
+    /// depth is capped at <see cref="RosterMaxDepth"/>. Persisted nodes load the full session (branch, last report, finish time)
+    /// only when <paramref name="includeReports"/> and <paramref name="loadPersistedReports"/> are both true.
+    /// </summary>
+    // ponytail: the remote (mobile) path passes loadPersistedReports: false, so persisted nodes carry no report/activity there;
+    // upgrade path: a slim repository projection instead of GetFullSessionAsync.
+    public async Task<IReadOnlyList<DysonRosterNode>> GetChildRosterAsync(
         bool includeReports,
+        bool loadPersistedReports,
+        CancellationToken cancellationToken = default)
+    {
+        var loadPersisted = includeReports && loadPersistedReports;
+        var items = new List<DysonRosterNode>();
+        foreach (var c in SubSessions.OrderBy(c => c.Id))
+            items.Add(await ProjectLiveRosterNodeAsync(c, loadPersisted, 0, cancellationToken).ConfigureAwait(false));
+
+        return items;
+    }
+
+    private async Task<DysonRosterNode> ProjectLiveRosterNodeAsync(
+        DysonAgentSession c,
+        bool loadPersisted,
         int depth,
         CancellationToken cancellationToken)
     {
         var children = await ProjectRosterDescendantsAsync(
-                c.SubSessions, c.PersistenceId, includeReports, depth + 1, cancellationToken)
+                c.SubSessions, c.PersistenceId, loadPersisted, depth + 1, cancellationToken)
             .ConfigureAwait(false);
-        return ProjectRosterNode(
-            new RosterFields(
-                c.Id,
-                c.PersistenceId,
-                c.Mode,
-                c.DisplayTitle,
-                c.Status,
-                FormatSubagentModelLabel(c.SelectedProvider),
-                c.WorktreeBranch,
-                c.LastReportSummary,
-                c.IsTerminal ? RosterFinishedAt(c) : null),
-            includeReports,
-            depth,
+        var todos = c.Todos;
+        var turns = c.Turns;
+        return new DysonRosterNode(
+            c.Id,
+            c.PersistenceId,
+            c.Mode,
+            c.DisplayTitle,
+            c.Status,
+            FormatSubagentModelLabel(c.SelectedProvider),
+            c.WorktreeBranch,
+            c.LastReportSummary,
+            c.IsTerminal ? RosterFinishedAt(c) : null,
+            DysonReasoningHistoryUi.TryGetLatestStepTitle(LastTurnOrNull(turns)),
+            todos.Count(t => t.Status == DysonSessionTodoStatus.Complete),
+            todos.Count,
             children);
     }
 
-    private async Task<object> ProjectPersistedRosterNodeAsync(
+    /// <summary>Last turn of a live list another thread may be trimming (RemoveAll): a lost race reads as no turn.</summary>
+    private static DysonAgentTurn? LastTurnOrNull(IReadOnlyList<DysonAgentTurn> turns)
+    {
+        try
+        {
+            return turns.Count > 0 ? turns[^1] : null;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<DysonRosterNode> ProjectPersistedRosterNodeAsync(
         DysonSessionSummary row,
-        bool includeReports,
+        bool loadPersisted,
         int depth,
         CancellationToken cancellationToken)
     {
         string? branch = null;
         string? report = null;
         DateTime? finishedAt = null;
-        if (includeReports && SessionStore is not null)
+        if (loadPersisted && SessionStore is not null)
         {
             // ponytail: full aggregate load per unloaded descendant; add a slim repository projection if rosters get slow.
             var full = await SessionStore.GetFullSessionAsync(row.Id, cancellationToken).ConfigureAwait(false);
@@ -1081,22 +1227,19 @@ public abstract class DysonAgentSession
             }
         }
 
-        var children = await ProjectRosterDescendantsAsync([], row.Id, includeReports, depth + 1, cancellationToken)
+        var children = await ProjectRosterDescendantsAsync([], row.Id, loadPersisted, depth + 1, cancellationToken)
             .ConfigureAwait(false);
-        return ProjectRosterNode(
-            new RosterFields(row.RuntimeId, row.Id, row.AgentMode, row.Title, row.Status, null, branch, report, finishedAt),
-            includeReports,
-            depth,
-            children);
+        return new DysonRosterNode(
+            row.RuntimeId, row.Id, row.AgentMode, row.Title, row.Status, null, branch, report, finishedAt, null, 0, 0, children);
     }
 
     /// <summary>
     /// Children of one roster node: live instances where loaded, persisted rows otherwise, ordered by subagent id.
     /// </summary>
-    private async Task<List<object>> ProjectRosterDescendantsAsync(
+    private async Task<List<DysonRosterNode>> ProjectRosterDescendantsAsync(
         IReadOnlyList<DysonAgentSession> live,
         Guid parentPersistenceId,
-        bool includeReports,
+        bool loadPersisted,
         int depth,
         CancellationToken cancellationToken)
     {
@@ -1112,7 +1255,7 @@ public abstract class DysonAgentSession
                 rows = listed.Value;
         }
 
-        var nodes = new List<(int Id, object Node)>();
+        var nodes = new List<(int Id, DysonRosterNode Node)>();
         foreach (var c in live)
         {
             if (c.IsVoiceSidecar)
@@ -1120,7 +1263,7 @@ public abstract class DysonAgentSession
 
             // A deleted row is gone from the store; a still-spawning child has no row yet.
             if (rows is null || c.PersistenceId == Guid.Empty || rows.Any(r => r.Id == c.PersistenceId))
-                nodes.Add((c.Id, await ProjectLiveRosterNodeAsync(c, includeReports, depth, cancellationToken).ConfigureAwait(false)));
+                nodes.Add((c.Id, await ProjectLiveRosterNodeAsync(c, loadPersisted, depth, cancellationToken).ConfigureAwait(false)));
         }
 
         if (rows is not null)
@@ -1132,15 +1275,17 @@ public abstract class DysonAgentSession
                     || live.Any(c => c.PersistenceId == row.Id))
                     continue;
 
-                nodes.Add((row.RuntimeId, await ProjectPersistedRosterNodeAsync(row, includeReports, depth, cancellationToken).ConfigureAwait(false)));
+                nodes.Add((row.RuntimeId, await ProjectPersistedRosterNodeAsync(row, loadPersisted, depth, cancellationToken).ConfigureAwait(false)));
             }
         }
 
         return nodes.OrderBy(n => n.Id).Select(n => n.Node).ToList();
     }
 
-    private static object ProjectRosterNode(RosterFields f, bool includeReports, int depth, List<object> children)
+    /// <summary>Maps a typed node back to the anonymous JSON shape of <see cref="FormatChildRosterJsonAsync"/> (property order is part of the contract).</summary>
+    private static object ProjectRosterNode(DysonRosterNode f, bool includeReports, int depth)
     {
+        var children = f.Children.Select(c => ProjectRosterNode(c, includeReports, depth + 1)).ToList();
         var status = f.Status.ToString();
         if (!includeReports)
         {
@@ -2142,7 +2287,7 @@ public abstract class DysonAgentSession
     /// <summary>True when at least one harness follow-up turn is still queued on the session.</summary>
     public bool HasPendingTurn => !_pendingTurns.IsEmpty;
 
-    /// <summary>True when a queued harness turn has <paramref name="kind"/> (e.g. a CompactConversation FullSummarize).</summary>
+    /// <summary>True when a queued harness turn has <paramref name="kind"/> (e.g. a queued FullSummarize).</summary>
     internal bool HasPendingTurnOfKind(DysonAgentTurnKind kind) => _pendingTurns.Any(t => t.Kind == kind);
 
     /// <summary>True when the fresh Continuation a successful summary queues is already queued.</summary>
@@ -4329,10 +4474,17 @@ public abstract class DysonAgentSession
 
     internal void RaiseTurnUpdated(DysonAgentTurn turn) => TurnUpdated?.Invoke(this, turn);
 
-    /// <summary>Appends a turn to history and raises <see cref="TurnAdded"/>.</summary>
+    /// <summary>
+    /// Appends a turn to history and raises <see cref="TurnAdded"/>. A turn that has not completed is
+    /// restamped <see cref="DysonAgentTurn.StartedUtc"/> = now: factories stamp it at creation, but queued /
+    /// held turns start much later, and the transcript sorts by <c>StartedUtc</c> (execution order).
+    /// Completed turns keep their stamp. Restore from persistence does not go through here.
+    /// </summary>
     protected void AddTurn(DysonAgentTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
+        if (turn.CompletedUtc is null)
+            turn.StartedUtc = DateTime.UtcNow;
         TurnHistory.Add(turn);
         BumpTranscriptGeneration();
         TurnAdded?.Invoke(this, turn);
@@ -4367,6 +4519,16 @@ public abstract class DysonAgentSession
             // child-report watch does not re-synthesize it as "application restart".
             _subagentReportAccepted = true;
             LastReportSummary = LastStatusReason(state.Logs, stoppedOnly: true) ?? LastReportSummary;
+        }
+        else if (IsTerminal)
+        {
+            // Completed / Failed / Blocked / Interrupted: restore the last report so the roster and a
+            // later WaitForSubagent see it. The report watch decides on its own whether to synthesize.
+            var reason = LastStatusReason(state.Logs, stoppedOnly: false);
+            // Recovery logs the interruption code; reports and the roster use the readable text.
+            LastReportSummary = reason == DysonTurnInterruptionReasons.ApplicationRestart
+                ? DysonChildReportWatch.ApplicationRestartReason
+                : reason ?? LastReportSummary;
         }
 
         if (IsTerminal)

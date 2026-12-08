@@ -75,6 +75,47 @@ public class DysonSessionRuntimeTests
     }
 
     [Fact]
+    public async Task LoadSessionAsync_registers_grandchildren()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var created = await harness.Runtime.CreateRootAsync(RootRequest());
+        Assert.True(created.IsSuccess, created.IsError ? created.Error : null);
+        var rootId = created.Value.PersistenceId;
+
+        var childRow = await harness.Sessions.CreateSessionAsync(new DysonSessionCreateRequest
+        {
+            RuntimeId = 1,
+            ParentSessionId = rootId,
+            AgentMode = DysonAgentModes.Explore,
+            Title = "child",
+            SystemPromptSnapshot = "child",
+        });
+        Assert.True(childRow.IsSuccess, childRow.IsError ? childRow.Error : null);
+        var grandchildRow = await harness.Sessions.CreateSessionAsync(new DysonSessionCreateRequest
+        {
+            RuntimeId = 1,
+            ParentSessionId = childRow.Value,
+            AgentMode = DysonAgentModes.Explore,
+            Title = "grandchild",
+            SystemPromptSnapshot = "grandchild",
+        });
+        Assert.True(grandchildRow.IsSuccess, grandchildRow.IsError ? grandchildRow.Error : null);
+
+        await harness.Runtime.DisposeAsync();
+        await using var reloaded = new DysonSessionRuntime(
+            new DysonTempDb.MutableSubjectContext(harness.SubjectId),
+            harness.Sessions,
+            harness.Factory);
+
+        var loaded = await reloaded.LoadSessionAsync(rootId);
+        Assert.True(loaded.IsSuccess, loaded.IsError ? loaded.Error : null);
+        Assert.True(reloaded.TryGetSession(childRow.Value, out _));
+        Assert.True(reloaded.TryGetSession(grandchildRow.Value, out _));
+        Assert.True(reloaded.TryGetParentSessionId(grandchildRow.Value, out var parentId));
+        Assert.Equal(childRow.Value, parentId);
+    }
+
+    [Fact]
     public async Task Turn_log_todo_and_tool_events_persist()
     {
         await using var harness = await Harness.CreateAsync();

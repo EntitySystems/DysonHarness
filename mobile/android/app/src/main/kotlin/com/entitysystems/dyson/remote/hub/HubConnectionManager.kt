@@ -1,8 +1,15 @@
 package com.entitysystems.dyson.remote.hub
 
+import com.entitysystems.dyson.remote.events.AppEventBus
+import com.entitysystems.dyson.remote.events.ConnectionEvent
+import com.entitysystems.dyson.remote.events.MetaAgentsEvent
+import com.entitysystems.dyson.remote.events.PlansEvent
+import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.net.HostEndpoint
 import com.entitysystems.dyson.remote.net.applyPinning
 import com.entitysystems.dyson.remote.protocol.DysonJson
+import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
+import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.protocol.ServerInfo
 import com.entitysystems.dyson.remote.protocol.SessionStatusDto
 import com.entitysystems.dyson.remote.protocol.TurnDto
@@ -26,16 +33,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.rx3.await
@@ -67,12 +73,16 @@ data class HubTiming(
 )
 
 /**
- * The one hub connection for the active host, foreground only. The SignalR Java client has no reconnect, so this owns
+ * The one hub connection for the active host, while the app is in the foreground or held by the connection foreground
+ * service ([setHeld], plan 443 B2). The SignalR Java client has no reconnect, so this owns
  * it: a loop starts a fresh HubConnection per attempt (negotiate kept, WebSockets, pinned TLS, Bearer header), waits
  * for it to close, then backs off. [connectedEpoch] increments after every successful (re)connect; a conversation
  * resyncs (Subscribe, GetConversation(sinceTurnId), id-replace) whenever it changes. The token is never logged.
  *
  * [connectivity] is true while the phone has a network; a false-to-true flip skips the current wait.
+ *
+ * Pushes go to [bus] through [push] (hub/{hostId}, plus session/{id} for per-session events); state changes are
+ * published on [Topics.Connection]. There is no callback or SharedFlow for consumers: subscribe to a topic.
  */
 class HubConnectionManager(
     private val scope: CoroutineScope,
@@ -85,12 +95,10 @@ class HubConnectionManager(
     private val connectivity: StateFlow<Boolean> = MutableStateFlow(true),
     private val backoff: (attempt: Int) -> Long = { Backoff.delayFor(it) },
     private val timing: HubTiming = HubTiming(),
+    private val bus: AppEventBus = AppEventBus(),
 ) {
     private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
     val state: StateFlow<ConnState> = _state.asStateFlow()
-
-    private val _events = MutableSharedFlow<HubEvent>(extraBufferCapacity = 256)
-    val events: SharedFlow<HubEvent> = _events.asSharedFlow()
 
     private val _epoch = MutableStateFlow(0)
 
@@ -102,6 +110,9 @@ class HubConnectionManager(
     @Volatile private var connection: HubConnection? = null
     private var endpoint: HostEndpoint? = null
     private var foreground = false
+
+    /** True while the connection foreground service holds the hub: the loop then outlives ON_STOP. */
+    @Volatile private var held = false
     private var blocked = false
     private var loop: Job? = null
     private var graceJob: Job? = null
@@ -123,7 +134,7 @@ class HubConnectionManager(
         loop = null
         endpoint = ep
         blocked = false
-        _state.value = ConnState.Idle
+        setState(ConnState.Idle)
         reconcile()
     }
 
@@ -143,20 +154,35 @@ class HubConnectionManager(
         }
     }
 
+    /** The keeper's hold (D3): keeps the loop running in the background; false lets it stop once the app is not foreground. */
+    @Synchronized
+    fun setHeld(h: Boolean) {
+        if (held == h) return
+        held = h
+        reconcile()
+    }
+
     /** "Retry now": skips the current wait; also lifts a version block so the next try can succeed after an update. */
     @Synchronized
     fun retryNow() {
         skip.trySend(Unit)
         if (_state.value is ConnState.VersionMismatch) {
             blocked = false
-            _state.value = ConnState.Idle
+            setState(ConnState.Idle)
             reconcile()
         }
     }
 
+    /** The only writer of [_state]; publishes [ConnectionEvent.HubConnection] when the value changes. Callers hold the lock. */
+    private fun setState(s: ConnState) {
+        if (_state.value == s) return
+        _state.value = s
+        bus.publish(Topics.Connection, ConnectionEvent.HubConnection(endpoint?.id, s, _epoch.value))
+    }
+
     private fun reconcile() {
         val ep = endpoint
-        if (ep != null && foreground) {
+        if (ep != null && (foreground || held)) {
             if (!blocked && loop?.isActive != true) {
                 val gen = generation
                 loop = scope.launch { run(ep, gen) }
@@ -165,7 +191,7 @@ class HubConnectionManager(
             generation++
             loop?.cancel()
             loop = null
-            if (!blocked) _state.value = ConnState.Idle
+            if (!blocked) setState(ConnState.Idle)
         }
     }
 
@@ -173,12 +199,12 @@ class HubConnectionManager(
         synchronized(this) {
             if (gen != generation) return
             blocked = true
-            _state.value = s
+            setState(s)
         }
     }
 
     private fun set(gen: Int, s: ConnState) {
-        synchronized(this) { if (gen == generation) _state.value = s }
+        synchronized(this) { if (gen == generation) setState(s) }
     }
 
     /** Epoch first: a collector that sees Connected must already see the new epoch. */
@@ -186,7 +212,7 @@ class HubConnectionManager(
         synchronized(this) {
             if (gen != generation) return
             _epoch.value += 1
-            _state.value = ConnState.Connected
+            setState(ConnState.Connected)
         }
     }
 
@@ -286,6 +312,18 @@ class HubConnectionManager(
         }
     }
 
+    /** Routes one push: the host topic gets everything, the per-session topic gets that session's events. */
+    private fun push(hostId: String, e: HubEvent) {
+        bus.publish(Topics.hub(hostId), e)
+        when (e) {
+            is HubEvent.TurnUpserted -> bus.publish(Topics.session(e.sessionId), e)
+            is HubEvent.SessionStatus -> bus.publish(Topics.session(e.sessionId), e)
+            is HubEvent.MetaAgentsChanged -> bus.publish(Topics.metaAgents(e.sessionId), MetaAgentsEvent.Snapshot(e.sessionId, e.agents))
+            is HubEvent.PlansChanged -> bus.publish(Topics.plans(e.workDirectoryId), PlansEvent.Snapshot(e.workDirectoryId, e.plans))
+            HubEvent.Revoked -> Unit
+        }
+    }
+
     private fun build(ep: HostEndpoint, a: Attempt): HubConnection {
         val conn = HubConnectionBuilder.create(ep.url("hubs", "remote").toString())
             .withTransport(TransportEnum.WEBSOCKETS)
@@ -303,7 +341,7 @@ class HubConnectionManager(
             Action2<JsonElement, JsonElement> { sid, turn ->
                 val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
                 val dto = decode<TurnDto>(turn) ?: return@Action2
-                _events.tryEmit(HubEvent.TurnUpserted(id, dto))
+                push(ep.id, HubEvent.TurnUpserted(id, dto))
             },
             JsonElement::class.java,
             JsonElement::class.java,
@@ -313,7 +351,27 @@ class HubConnectionManager(
             Action2<JsonElement, JsonElement> { sid, status ->
                 val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
                 val dto = decode<SessionStatusDto>(status) ?: return@Action2
-                _events.tryEmit(HubEvent.SessionStatus(id, dto))
+                push(ep.id, HubEvent.SessionStatus(id, dto))
+            },
+            JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "MetaAgentsChanged",
+            Action2<JsonElement, JsonElement> { sid, agents ->
+                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
+                val dto = decode<MetaAgentsDto>(agents) ?: return@Action2
+                push(ep.id, HubEvent.MetaAgentsChanged(id, dto))
+            },
+            JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "PlansChanged",
+            Action2<JsonElement, JsonElement> { wd, plans ->
+                val id = (wd as? JsonPrimitive)?.asString ?: return@Action2
+                val dto = decode<List<PlanDto>>(plans) ?: return@Action2
+                push(ep.id, HubEvent.PlansChanged(id, dto))
             },
             JsonElement::class.java,
             JsonElement::class.java,
@@ -324,7 +382,7 @@ class HubConnectionManager(
                 // Mark revoked BEFORE the server's abort arrives so the close does not start a reconnect.
                 a.revoked = true
                 a.closed.complete(Unit)
-                _events.tryEmit(HubEvent.Revoked)
+                push(ep.id, HubEvent.Revoked)
             },
         )
         conn.onClosed { a.closed.complete(Unit) }
@@ -389,7 +447,10 @@ class HubConnectionManager(
                 HubResult.Ok("")
             }
         } catch (e: CancellationException) {
-            throw e
+            // SignalR cancels a pending call with its own CancellationException when the connection closes cleanly:
+            // that is a dying connection, not our cancellation. Only a cancelled caller rethrows.
+            currentCoroutineContext().ensureActive()
+            HubResult.NotConnected
         } catch (e: HubException) {
             HubResult.Failed(e.message ?: "hub_error")
         } catch (_: Exception) {

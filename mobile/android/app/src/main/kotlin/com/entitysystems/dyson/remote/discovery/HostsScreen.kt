@@ -1,7 +1,10 @@
 package com.entitysystems.dyson.remote.discovery
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,9 +36,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
@@ -55,6 +60,7 @@ fun HostsScreen(
     onAbout: () -> Unit,
     onRetryDiscovery: () -> Unit,
     modifier: Modifier = Modifier,
+    onSettings: () -> Unit = {},
 ) {
     var forgetting by rememberSaveable { mutableStateOf<String?>(null) }
     var overflow by remember { mutableStateOf(false) }
@@ -65,7 +71,13 @@ fun HostsScreen(
             LargeTopAppBar(
                 modifier = Modifier.testTag("S1.a"),
                 scrollBehavior = scroll,
-                title = { Text(stringResource(R.string.hosts_title)) },
+                // S1.a logo: decorative DysonHarness mark (F33); the title text carries the meaning.
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Image(painterResource(R.drawable.dyson_logo), contentDescription = null, modifier = Modifier.size(28.dp).testTag("S1.a.logo"))
+                        Text(stringResource(R.string.hosts_title))
+                    }
+                },
                 actions = {
                     IconButton(onClick = onEnterAddress, modifier = Modifier.testTag("S1.a.enter")) {
                         Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.hosts_enter_address))
@@ -75,6 +87,11 @@ fun HostsScreen(
                             Icon(Icons.Rounded.MoreVert, contentDescription = null)
                         }
                         DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.hosts_settings)) },
+                                onClick = { overflow = false; onSettings() },
+                                modifier = Modifier.testTag("S1.a.settings"),
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.hosts_about)) },
                                 onClick = { overflow = false; onAbout() },

@@ -40,6 +40,58 @@ public class DysonUiHostRuntimeDelegationTests
     }
 
     [Fact]
+    public async Task New_session_after_focused_meta_root_creates_work_root_and_keeps_valid_modes()
+    {
+        await using var harness = await HostHarness.CreateAsync();
+        await using var host = harness.CreateHost();
+
+        var opened = await host.OpenMetaAgentRootAsync(harness.WorkDirectoryId, harness.SlugId);
+        Assert.True(opened.IsSuccess, opened.IsError ? opened.Error : null);
+        var metaId = host.ActiveSessionId ?? throw new InvalidOperationException("Expected Meta focus.");
+        Assert.Equal(DysonAgentModes.MetaAgent, host.Session!.Mode);
+
+        // What Home does after "Open full session": the inherited mode is Meta Agent.
+        var fresh = await host.StartNewSessionAsync(
+            DysonAgentModes.MetaAgent, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(fresh.IsSuccess, fresh.IsError ? fresh.Error : null);
+        Assert.NotEqual(metaId, host.ActiveSessionId);
+        Assert.Equal(DysonAgentModes.Work, host.Session!.Mode);
+
+        var plan = await host.StartNewSessionAsync(
+            DysonAgentModes.Plan, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(plan.IsSuccess, plan.IsError ? plan.Error : null);
+        Assert.Equal(DysonAgentModes.Plan, host.Session!.Mode);
+
+        var roots = await harness.Sessions.ListSessionsAsync(harness.WorkDirectoryId, rootsOnly: true);
+        Assert.Single(roots.Value, s => DysonSessionPolicy.IsMetaAgent(s.AgentMode));
+        Assert.Equal(3, roots.Value.Count);
+    }
+
+    [Fact]
+    public async Task OpenMetaAgentRoot_from_parallel_hosts_creates_exactly_one_root()
+    {
+        await using var harness = await HostHarness.CreateAsync();
+        var hosts = Enumerable.Range(0, 8).Select(_ => harness.CreateHost()).ToArray();
+        try
+        {
+            var results = await Task.WhenAll(hosts.Select(h => Task.Run(
+                () => h.OpenMetaAgentRootAsync(harness.WorkDirectoryId, harness.SlugId))));
+            Assert.All(results, r => Assert.True(r.IsSuccess, r.IsError ? r.Error : null));
+
+            var ids = hosts.Select(h => h.ActiveSessionId).Distinct().ToArray();
+            Assert.Single(ids);
+            var roots = await harness.Sessions.ListSessionsAsync(harness.WorkDirectoryId, rootsOnly: true);
+            var meta = Assert.Single(roots.Value, s => DysonSessionPolicy.IsMetaAgent(s.AgentMode));
+            Assert.Equal(meta.Id, ids[0]);
+        }
+        finally
+        {
+            foreach (var h in hosts)
+                await h.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Dispose_during_runtime_prompt_does_not_cancel_and_second_host_reattaches()
     {
         await using var harness = await HostHarness.CreateAsync(waiting: true);

@@ -20,8 +20,7 @@ public static class DysonMetaChatWindow
         ArgumentNullException.ThrowIfNull(turn);
 
         var count = 0;
-        if (turn.Kind == DysonAgentTurnKind.Normal
-            && !DysonInjectedUserComments.IsPipelineText(turn.Instruction)
+        if (ShowsInstruction(turn)
             && (!string.IsNullOrWhiteSpace(turn.Instruction)
                 || !string.IsNullOrWhiteSpace(turn.HiddenInstruction)
                 || turn.UserImages.Any(i =>
@@ -32,9 +31,7 @@ public static class DysonMetaChatWindow
 
         foreach (var segment in turn.ReasoningLog)
         {
-            if (segment.Kind == DysonReasoningSegmentKind.UserComment
-                && !string.IsNullOrWhiteSpace(segment.Text)
-                && segment.Marker != DysonInjectedUserComments.PipelineMarker)
+            if (IsChatComment(segment))
                 count++;
         }
 
@@ -43,6 +40,22 @@ public static class DysonMetaChatWindow
 
         return count;
     }
+
+    /// <summary>
+    /// True when the turn's <c>Instruction</c> is the user's words: a <see cref="DysonAgentTurnKind.Normal"/> turn that is
+    /// not a pipeline batch. Every other kind's instruction is a harness prompt (subagent report, parent event, resume…).
+    /// </summary>
+    public static bool ShowsInstruction(DysonAgentTurn turn) =>
+        turn.Kind == DysonAgentTurnKind.Normal && !DysonInjectedUserComments.IsPipelineText(turn.Instruction);
+
+    /// <summary>A non-blank user comment injected during a turn (not a pipeline status event): one user bubble.</summary>
+    public static bool IsChatComment(DysonReasoningSegment segment) =>
+        segment.Kind == DysonReasoningSegmentKind.UserComment
+        && !string.IsNullOrWhiteSpace(segment.Text)
+        && segment.Marker != DysonInjectedUserComments.PipelineMarker;
+
+    /// <summary>True when <paramref name="turn"/> projects to at least one Meta chat bubble (the desktop visible-turn rule).</summary>
+    public static bool IsVisible(DysonAgentTurn turn) => InteractionCount(turn) > 0;
 
     /// <summary>
     /// Index of the first turn whose bubbles fall inside the newest <paramref name="max"/> interactions.

@@ -27,6 +27,11 @@
       "Description": "Local debug UI restart on port 5181 after UI/engine changes; never stop the installed DysonHarness.exe"
     },
     {
+      "Path": "rules/rules_android_restart.md",
+      "Mode": "AgentOptional",
+      "Description": "Install the debug build and relaunch the Android app on the user's devices after mobile/android changes are merged; keep app data, never touch agent test emulators"
+    },
+    {
       "Path": "rules/rules_ui_css.md",
       "Mode": "AgentOptional",
       "Description": "New UI CSS lives in <Component>.razor.css; what must stay global in app.css"
@@ -40,6 +45,16 @@
       "Path": "rules/rules_mobile_parity.md",
       "Mode": "AgentOptional",
       "Description": "Android and iOS clients keep feature parity in native code; contract first, then server, then both apps"
+    },
+    {
+      "Path": "rules/rules_a2ui_mobile_parity.md",
+      "Mode": "AgentOptional",
+      "Description": "Every desktop A2UI catalog component/function/func is implemented natively in Android and iOS (iOS may be a PARITY todo until the app exists); guarded by a2ui-catalog fixture tests"
+    },
+    {
+      "Path": "rules/rules_android_event_bus.md",
+      "Mode": "AgentOptional",
+      "Description": "Android app: cross-component reactivity goes through AppEventBus topics (hub pushes, connection changes, notifications); UI-only state and current values stay in Compose/ViewModel StateFlow"
     },
     {
       "Path": "rules/rules_ponytail.md",
@@ -86,6 +101,11 @@
       "Path": "skills/ef-core-sqlite/SKILL.md",
       "Mode": "AgentOptional",
       "Description": "EF Core + SQLite conventions for DysonHarness"
+    },
+    {
+      "Path": "skills/modern-fluid-ui-ux-styling/SKILL.md",
+      "Mode": "AgentOptional",
+      "Description": "Modern and fluid UI/UX styling skill: responsive, accessible native/web UI workflow (hierarchy, typography, adaptive layout, contrast, focus, motion, verification)"
     },
     {
       "Path": "skills/dyson-a2ui/SKILL.md",
