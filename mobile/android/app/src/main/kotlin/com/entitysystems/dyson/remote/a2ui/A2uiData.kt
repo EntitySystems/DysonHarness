@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -178,7 +179,9 @@ private fun StatCard(n: A2uiNode, o: JsonObject, modifier: Modifier = Modifier) 
     val delta = n.str(o["delta"])
     val caption = n.str(o["caption"])
     val trendColor = toneColor(tone, when (trend) { "up" -> LocalDysonColors.current.success; "down" -> MaterialTheme.colorScheme.error; else -> muted() })
-    OutlinedCard(modifier) {
+    OutlinedCard(modifier.testTag("a2ui:StatCard")) {
+        // No fillMaxWidth: the frame's propagateMinConstraints already hands a pinned cell width down; in a StatGroup FlowRow it would
+        // take the whole row.
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (o.containsKey("icon")) Icon(A2uiIcons.get(n.str(o["icon"])), null, Modifier.size(16.dp), tint = toneColor(tone))

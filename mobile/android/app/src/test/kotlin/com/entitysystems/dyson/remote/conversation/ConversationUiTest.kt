@@ -7,6 +7,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -149,6 +153,18 @@ class ConversationUiTest {
         compose.onNodeWithTag("S6.f.field").performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
         assertEquals(0, sent)
         assertTrue(text.startsWith("one\ntwo"))
+    }
+
+    @Test
+    fun composerIsOneSlimPillWithAttachAndSendInsideIt() {
+        compose.setContent { DysonTheme { Composer("", {}, busy = false, sendEnabled = true, sendTonal = false, showSendError = false, onSend = {}, onStop = {}) } }
+        val field = compose.onNodeWithTag("S6.f.field").getBoundsInRoot()
+        val attach = compose.onNodeWithTag("S6.f.attach").getBoundsInRoot()
+        val send = compose.onNodeWithTag("S6.f.send").getBoundsInRoot()
+        assertTrue("empty field is one line, was ${field.height}", field.height <= 64.dp)
+        assertTrue("attach sits left of the field", attach.right <= field.left + 1.dp)
+        assertTrue("send sits right of the field", send.left >= field.right - 1.dp)
+        assertTrue("touch targets are 48dp", attach.width >= 48.dp && send.width >= 48.dp)
     }
 
     @Test
@@ -508,6 +524,18 @@ class ConversationUiTest {
         assertEquals(false, isMarkdownKind(unknown.kind))
         screen(ConversationUiState(loading = false, turns = listOf(unknown)))
         compose.onNodeWithText("**not bold**").assertIsDisplayed()
+    }
+
+    @Test
+    fun anAgentMessageCarriesTheSentByAiMarkAndRoomAroundIt() {
+        val t = TurnDto("a", "Normal", instruction = null, assistantText = "hello there", startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:00:01Z")
+        screen(ConversationUiState(loading = false, turns = listOf(t)))
+        val mark = compose.onNodeWithTag("S6.d3a", useUnmergedTree = true)
+        mark.assertExists()
+        compose.onNodeWithContentDescription("Sent by AI", useUnmergedTree = true).assertExists()
+        val msg = compose.onNodeWithTag("S6.d3").getBoundsInRoot()
+        assertTrue("the mark sits on the right", mark.getBoundsInRoot().left > msg.left + msg.width / 2)
+        assertTrue("12 dp above the text", compose.onNodeWithText("hello there").getBoundsInRoot().top - msg.top >= 12.dp)
     }
 
     // ---- Meta chat comments (S6.d8, S6.i) ----

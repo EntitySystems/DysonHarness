@@ -2,9 +2,10 @@ package com.entitysystems.dyson.remote.conversation
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,13 +23,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.files.FuncRoute
@@ -94,24 +100,33 @@ fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modif
 
 @Composable
 internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifier: Modifier, textWrapper: TextWrapper, toolChip: Boolean = true) {
-    Column(
+    // An AI message has no bubble: extra vertical margin (12 dp, user bubbles keep 4) and a small robot mark on the right show where it
+    // starts and ends.
+    Row(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
             .then(if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        textWrapper { if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge) }
-        // toolChip false (classic sessions): the S6.d9h header of the tool log carries the count.
-        val chip = toolChip && turn.toolCallCount > 0
-        if (chip || turn.completedUtc == null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (chip) {
-                    AssistChip(onClick = {}, enabled = false, label = { Text(stringResource(R.string.conv_tool_calls, turn.toolCallCount)) })
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            textWrapper { if (isMarkdownKind(turn.kind)) LocalMarkdownRenderer.current(text, Modifier) else Text(text, style = MaterialTheme.typography.bodyLarge) }
+            // toolChip false (classic sessions): the S6.d9h header of the tool log carries the count.
+            val chip = toolChip && turn.toolCallCount > 0
+            if (chip || turn.completedUtc == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (chip) {
+                        AssistChip(onClick = {}, enabled = false, label = { Text(stringResource(R.string.conv_tool_calls, turn.toolCallCount)) })
+                    }
+                    if (turn.completedUtc == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
-                if (turn.completedUtc == null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             }
         }
+        Icon(
+            painterResource(R.drawable.ic_smart_toy), stringResource(R.string.conv_sent_by_ai),
+            Modifier.padding(top = 4.dp).size(15.dp).testTag("S6.d3a"),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+        )
     }
 }
 
@@ -119,18 +134,46 @@ internal fun AgentMessage(turn: TurnDto, text: String, announce: Boolean, modifi
  * S6.d10 (C28): the message action buttons. A `phone` action whose func also passes [FuncRouter] is an outlined button that calls [onAction]
  * (disabled while its route is [loading], or without a handler); anything else (`pc`, unknown `runsOn`, a func that fails the check) is a [PcOnlyButton].
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ActionRow(actions: List<ActionDto>, onAction: ((FuncRoute) -> Unit)?, loading: FuncRoute?, modifier: Modifier = Modifier) {
-    FlowRow(
-        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("S6.d10"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for (a in actions) {
-            val route = if (a.isPhone) FuncRouter.route(a.func) else null
-            if (route == null) PcOnlyButton(a.label)
-            else OutlinedButton(onClick = { onAction?.invoke(route) }, enabled = onAction != null && route != loading) { Text(a.label) }
+    // A grid, not a row: 1 to 3 columns by width (about 140 dp each), every button the same width and the same (tallest) height.
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("S6.d10")) {
+        EqualGrid((maxWidth / ACTION_MIN_CELL).toInt().coerceIn(1, 3), 8.dp) {
+            for (a in actions) {
+                val route = if (a.isPhone) FuncRouter.route(a.func) else null
+                if (route == null) PcOnlyButton(a.label, Modifier.fillMaxSize())
+                else OutlinedButton(
+                    onClick = { onAction?.invoke(route) },
+                    modifier = Modifier.fillMaxSize(),
+                    enabled = onAction != null && route != loading,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text(a.label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+    }
+}
+
+private val ACTION_MIN_CELL = 140.dp
+
+/**
+ * Lays the children out in [columns] equal-width columns, row after row; every child gets the same fixed size: the cell width by the
+ * tallest child's height (measured by intrinsics at the cell width). Children should fill their cell (`fillMaxSize`).
+ */
+@Composable
+internal fun EqualGrid(columns: Int, gap: Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val cols = columns.coerceAtLeast(1)
+        val gapPx = gap.roundToPx()
+        // An unbounded width (never in the feed LazyColumn) falls back to the widest child's own width instead of an infinite cell.
+        val cellW = if (constraints.hasBoundedWidth) ((constraints.maxWidth - gapPx * (cols - 1)) / cols).coerceAtLeast(0)
+        else measurables.maxOfOrNull { it.maxIntrinsicWidth(Constraints.Infinity) } ?: 0
+        val cellH = measurables.maxOfOrNull { it.maxIntrinsicHeight(cellW) } ?: 0
+        val cell = Constraints.fixed(cellW, cellH)
+        val placeables = measurables.map { it.measure(cell) }
+        val rows = (placeables.size + cols - 1) / cols
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else cellW * cols + gapPx * (cols - 1)
+        layout(width, rows * cellH + (rows - 1).coerceAtLeast(0) * gapPx) {
+            placeables.forEachIndexed { i, p -> p.placeRelative((i % cols) * (cellW + gapPx), (i / cols) * (cellH + gapPx)) }
         }
     }
 }

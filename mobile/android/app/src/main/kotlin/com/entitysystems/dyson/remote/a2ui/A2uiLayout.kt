@@ -154,7 +154,10 @@ private fun Linear(n: A2uiNode, horizontal: Boolean, scroll: Boolean = false, wr
         FlowRow(Modifier.fillMaxWidth().padding(pad), Arrangement.spacedBy(gap), Arrangement.spacedBy(gap)) { refs.forEach { n.RenderChild(it) } }
         return
     }
-    val stretch = align == "stretch"
+    // IntrinsicSize.Min asks every child for its intrinsic height, which a BoxWithConstraints/pager child cannot answer (it throws).
+    // ponytail: only direct children are checked, so such a component nested deeper (a Card holding a Table) in a stretch Row still
+    // throws; upgrade path: a two-pass SubcomposeLayout row instead of intrinsics.
+    val stretch = align == "stretch" && refs.none { BindingProp.literal(n.componentOf(it.id)?.get("component")) in NO_INTRINSICS }
     val weights = refs.map { if (scroll) null else n.weightOf(it.id) }
     var mod = Modifier.fillMaxWidth()
     if (stretch) mod = mod.height(IntrinsicSize.Min)
@@ -168,6 +171,9 @@ private fun Linear(n: A2uiNode, horizontal: Boolean, scroll: Boolean = false, wr
         }
     }
 }
+
+/** Components built on BoxWithConstraints or a pager (SubcomposeLayout): they cannot report intrinsic sizes. */
+private val NO_INTRINSICS = setOf("Table", "DataTable", "ComparisonTable", "Grid", "Flow", "Carousel", "KeyValueList", "ImageGrid", "ImageGallery")
 
 /** GridItem / FlowItem / CarouselItem: their `children`, else the single `child`. */
 @Composable

@@ -79,6 +79,26 @@ class ActionRowTest {
     }
 
     @Test
+    fun actionsFormAGridOfEquallySizedButtons() {
+        row(
+            listOf(
+                ActionDto("Trailer with disclaimer", "open_plan:1", "phone"),
+                ActionDto("Raw recorder cut", "open_plan:2", "phone"),
+                ActionDto("Progress notes", "open_plan:3", "phone"),
+                ActionDto("Go", "open_plan:4", "phone"),
+                ActionDto("Rebuild the whole index", "rebuild_index", "pc"),
+            ),
+        )
+        val sizes = listOf("Trailer with disclaimer", "Raw recorder cut", "Progress notes", "Go").map {
+            compose.onNodeWithText(it).fetchSemanticsNode().size
+        }
+        assertEquals("all phone buttons share one size: $sizes", 1, sizes.toSet().size)
+        val pc = compose.onNodeWithContentDescription("Rebuild the whole index. Runs on PC only").fetchSemanticsNode().size
+        assertEquals(sizes.first(), pc)
+        assertTrue("no per-letter wrapping: ${sizes.first()}", sizes.first().width >= 100)
+    }
+
+    @Test
     fun withoutAHandlerPhoneButtonsAreDisabled() {
         row(listOf(ActionDto("Plan", "open_plan:1", "phone")), onAction = null)
         compose.onNodeWithText("Plan").assertIsNotEnabled()

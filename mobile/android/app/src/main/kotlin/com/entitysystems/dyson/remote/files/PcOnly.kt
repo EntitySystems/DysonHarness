@@ -1,6 +1,7 @@
 package com.entitysystems.dyson.remote.files
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -15,6 +16,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -37,15 +40,17 @@ fun PcOnlyButton(label: String, modifier: Modifier = Modifier) {
     val hint = stringResource(R.string.pc_only_hint)
     val explain = { Toast.makeText(context, hint, Toast.LENGTH_SHORT).show() }
     // The disabled button swallows nothing, so a wrapping clickable receives the tap for the hint.
+    // propagateMinConstraints: inside a fixed-size grid cell (S6.d10) the button fills the cell; with wrap constraints it changes nothing.
     Box(
         modifier
             .clickable(onClickLabel = hint) { explain() }
             .semantics { contentDescription = "$label. $pcOnly"; onClick(hint) { explain(); true } },
+        propagateMinConstraints = true,
     ) {
-        OutlinedButton(onClick = {}, enabled = false) {
+        OutlinedButton(onClick = {}, enabled = false, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
             PcIcon()
             Spacer(Modifier.width(8.dp))
-            Text(label)
+            Text(label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
