@@ -10,7 +10,7 @@ Every drone a root Meta Agent starts with `StartAsyncMetaAgentDrone` or `BeginBu
   - Orchestrators: every `BeginBuildPlan` coordinator, and every coordinator drone (a `useWorktree` true drone that splits work across `StartSubagent` workers).
 - **Coordinator workers:** `claude-sonnet-5-5`, `reasoningEffort` `high`.
   - Coordinator workers: the classic Drone workers a coordinator starts with `StartSubagent`.
-  - The coordinator MUST pass `modelSlug` `claude-sonnet-5-5` and `reasoningEffort` `high` explicitly on those `StartSubagent` calls. Omitting them inherits the Opus coordinator.
+  - For non-UI workers the coordinator MUST pass `modelSlug` `claude-sonnet-5-5` and `reasoningEffort` `high` explicitly on those `StartSubagent` calls. Omitting them inherits the Opus coordinator.
   - A worker given a UI slice (UI work row) MUST instead get the highest Opus slug and `reasoningEffort` `high` on its `StartSubagent`. Non-UI workers stay `claude-sonnet-5-5` `high`.
 - **Planning:** `modelSlug` `claude-opus-5-5`, `reasoningEffort` `high`.
   - Planning: purpose=plan drones, plan revisions.
