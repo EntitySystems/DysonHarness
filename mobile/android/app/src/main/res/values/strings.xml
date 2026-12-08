@@ -42,7 +42,7 @@
     <string name="about_licenses">Open-source licenses</string>
     <string name="about_title">About</string>
     <string name="about_version">Version %1$s (api %2$s)</string>
-    <string name="app_name">Dyson Remote</string>
+    <string name="app_name">Dyson Harness Remote</string>
     <string name="banner_connecting">Connecting…</string>
     <string name="banner_offline">No network connection</string>
     <string name="banner_rate_limited">Too many attempts. Retrying in %1$d s.</string>

@@ -2,7 +2,7 @@
 
 After Android app changes are merged, install the debug build on the user's device(s) and relaunch the app so the user sees the change quickly. This is the Android counterpart of [rules_ui_restart.md](rules_ui_restart.md).
 
-Package `com.entitysystems.dyson.remote`, launcher activity `.MainActivity` (checked against `mobile/android/app/src/main/AndroidManifest.xml` and `MainActivity.kt`).
+Package `co.entitysystems.dysonremote`, launcher activity `.MainActivity` (checked against `mobile/android/app/src/main/AndroidManifest.xml` and `MainActivity.kt`). The earlier id `com.entitysystems.dyson.remote` is a different app to Android: installing this build does not update it and carries no data over, so the user re-pairs and may uninstall the old one.
 
 ## When this applies
 
@@ -26,11 +26,11 @@ Skip for docs-only or non-Android changes.
 
 ```powershell
 adb -s <serial> logcat -c
-adb -s <serial> shell am force-stop com.entitysystems.dyson.remote
-adb -s <serial> shell am start -n com.entitysystems.dyson.remote/.MainActivity
+adb -s <serial> shell am force-stop co.entitysystems.dysonremote
+adb -s <serial> shell am start -n co.entitysystems.dysonremote/.MainActivity
 ```
 
-5. Confirm: `adb -s <serial> shell dumpsys activity activities` shows `topResumedActivity` as `com.entitysystems.dyson.remote/.MainActivity`, and `adb -s <serial> logcat -d` has no `FATAL EXCEPTION`. A locked or off screen can leave the activity not resumed; report that instead of unlocking.
+5. Confirm: `adb -s <serial> shell dumpsys activity activities` shows `topResumedActivity` as `co.entitysystems.dysonremote/.MainActivity`, and `adb -s <serial> logcat -d` has no `FATAL EXCEPTION`. A locked or off screen can leave the activity not resumed; report that instead of unlocking.
 
 ## Keep the user's data
 

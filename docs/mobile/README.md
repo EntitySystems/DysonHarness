@@ -25,12 +25,12 @@ mobile/android/
   app/                          # the only module
     build.gradle.kts
     proguard-rules.pro          # R8 keep rules (SignalR / Gson)
-    src/main/                   # AndroidManifest.xml, res/, kotlin/com/entitysystems/dyson/remote/
+    src/main/                   # AndroidManifest.xml, res/, kotlin/co/entitysystems/dysonremote/
     src/test/                   # JVM + Robolectric unit tests
     src/androidTest/            # Compose UI tests (emulator)
 ```
 
-Package and application id: `com.entitysystems.dyson.remote`. `minSdk` 29, `targetSdk` 36 (do not raise before slice A10, Local Network Protection), `compileSdk` 37.1 (Compose 1.13 requires it). `versionName` comes from `mobile/android/version.properties`; `versionCode` from `GITHUB_RUN_NUMBER` (1 locally).
+Package and application id: `co.entitysystems.dysonremote` (launcher label "Dyson Harness Remote"; no `applicationIdSuffix`, debug and release share the id; the future iOS bundle ID is the same, see [PARITY.md](../../mobile/PARITY.md)). It replaced `com.entitysystems.dyson.remote`, which is a different app to Android: reinstalling does not carry data over, so re-pair each desktop and uninstall the old app. `minSdk` 29, `targetSdk` 36 (do not raise before slice A10, Local Network Protection), `compileSdk` 37.1 (Compose 1.13 requires it). `versionName` comes from `mobile/android/version.properties`; `versionCode` from `GITHUB_RUN_NUMBER` (1 locally).
 
 ## Prerequisites
 
@@ -55,7 +55,7 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 
 ## Run on an emulator
 
-1. Start an AVD (API 34 or newer) and run `./gradlew :app:installDebug`, then launch "Dyson Remote".
+1. Start an AVD (API 34 or newer) and run `./gradlew :app:installDebug`, then launch "Dyson Harness Remote".
 2. NSD does not cross the emulator NAT, so discovery finds nothing. Use **Enter address** and type `10.0.2.2` with port `47100` (the desktop on the host machine; turn on Settings > Remote access in Dyson first), then confirm the fingerprint against the one on the desktop.
 3. Instrumented tests: `./gradlew :app:connectedDebugAndroidTest` with the emulator running.
 
@@ -140,12 +140,12 @@ Plan 443. Classes live in `background/`; settings are S12 (F34–F37).
 - **Notification permission (API 33+).** `POST_NOTIFICATIONS` is requested once, in context: the first time S4 is shown connected while `notifPromptShown` is false (`workdirs/NotifPrompt.kt`). The system dialog opens directly; when Android says a rationale applies, the S4.d card (`notif_rationale`, Allow / Not now) shows first. `notifPromptShown` is set after either answer; S12.c1 is the way back. A denied permission never blocks the service (its notice stays in the task manager). API 29–32 have no prompt.
 - **Channels.** `connection` (LOW, silent: the service notification and "available") and `attention_v2` (DEFAULT, `notif_channel_attention`: questions and updates), both created in `DysonApp.onCreate`. The attention channel plays the bundled Dyson notify sound (`res/raw/meta_notify.mp3`, the same bytes as the desktop chime; F41) through the system notification path, so Do Not Disturb and silent mode apply; the connection channel stays silent. Channel sounds are immutable once created, so the sound changed with a new id: `createChannels` creates `attention_v2` and deletes the legacy `attention` channel (a user block on it, `IMPORTANCE_NONE`, is carried over; a custom sound the user set on the old channel is not). Later launches find no legacy channel and leave the user's edits to `attention_v2` alone. To change the sound again, bump the suffix (`attention_v3`) and extend the same migration. The sound itself is changed in the system notification settings for the app.
 - **Attention notifications.** `AttentionNotifier` is a pure bus subscriber (no `HubConnectionManager`): it follows `Topics.App` (visibility), the active host from `Topics.Connection` and that host's `Topics.hub(id)`. `AttentionRules.decide` (pure) turns pushes into notifications, only while the app is not visible and S12.c2 is on: an unanswered question (once per question id), a session going busy → idle, a Meta agent leaving Active for Blocked / Failed / Completed and a plan going Building → Completed (the first snapshot after each connect is a baseline and never notifies). The desktop pushes only for sessions the connection subscribed to, so attention covers the conversations the app has open; there is no server-side push (FCM or similar is not planned). The tap carries `hostId`, `workDirId`, `sessionId`; `MainActivity` publishes `NotificationEvent.Opened` and `AppNav` opens that conversation (S4 when the work directory is unknown).
-- **adb recipe** (package `com.entitysystems.dyson.remote`; use `grep` instead of `findstr` on macOS/Linux):
-  - `adb shell dumpsys activity services com.entitysystems.dyson.remote`: is the service running, with which `foregroundServiceType`.
+- **adb recipe** (package `co.entitysystems.dysonremote`; use `grep` instead of `findstr` on macOS/Linux):
+  - `adb shell dumpsys activity services co.entitysystems.dysonremote`: is the service running, with which `foregroundServiceType`.
   - `adb shell dumpsys alarm | findstr dyson`: the pending reconnect alarm (empty when reconnect is off).
-  - `adb shell cmd appops set com.entitysystems.dyson.remote SCHEDULE_EXACT_ALARM allow` (or `deny`): grant or revoke the exact-alarm opt-in.
+  - `adb shell cmd appops set co.entitysystems.dysonremote SCHEDULE_EXACT_ALARM allow` (or `deny`): grant or revoke the exact-alarm opt-in.
   - `adb shell dumpsys deviceidle force-idle` / `unforce`: Doze; no crash, and the next tick is at least 9 min later.
-  - `adb shell pm revoke com.entitysystems.dyson.remote android.permission.POST_NOTIFICATIONS` (then `pm clear-permission-flags … user-set user-fixed`): fresh-install prompt.
+  - `adb shell pm revoke co.entitysystems.dysonremote android.permission.POST_NOTIFICATIONS` (then `pm clear-permission-flags … user-set user-fixed`): fresh-install prompt.
   - `adb shell dumpsys notification --noredact | findstr dyson`: posted notifications and their channels.
   - Use an isolated emulator with a fake host (`10.0.2.2:<port>`); never pair with a real desktop for these checks.
 
