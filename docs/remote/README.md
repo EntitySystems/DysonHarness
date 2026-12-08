@@ -391,7 +391,7 @@ Discovery: the client browses `_dysonharness._tcp` through the OS responder (Win
 1. Build once: `$env:DYSON_APP_MODE='Test'; dotnet build src/Harness/Harness.UI` (the app mode is fixed at build time).
 2. Host: `$env:DYSON_DATA_ROOT='<dirB>'; $env:ASPNETCORE_ENVIRONMENT='Development'; dotnet run --project src/Harness/Harness.UI --no-build --no-launch-profile --urls http://localhost:5191`. Client: the same with `<dirA>` and port 5190. `DYSON_DATA_ROOT` keeps the two databases apart ([models.md](../storage/models.md)); on two real PCs skip it.
 3. Host: Settings → Remote access, set a name and a free port (not one an installed copy already uses), enable it, add a work directory. Settings → Demo gives plans, agents and question cards without a model.
-4. Client: work-directory switcher → Connect to PC → pick the mDNS row or enter `127.0.0.1:<port>` → Pair; check the code matches and Allow on the host.
+4. Client: work-directory switcher → Connect to PC → pick the mDNS row or enter `127.0.0.1:<port>` → Pair. Manual entry first shows the host's certificate fingerprint: compare it with Settings → Remote access on the host, then Confirm and pair (an mDNS row is checked against its TXT `fp` automatically). Check the 6-digit code matches and Allow on the host.
 5. Open the host's work directory from the client.
 
 ### Future transports (intent)
