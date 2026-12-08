@@ -36,6 +36,8 @@ Prebuild scripts (`scripts/resolve-app-mode.sh` / `.ps1`) and MSBuild `GenerateA
 | macOS | `~/Library/Application Support` |
 | Linux | `$XDG_DATA_HOME` or `~/.local/share` |
 
+`DYSON_DATA_ROOT` (runtime env var, `DysonAppPaths.DataRootEnvVar`) replaces the platform base when set; the value is made absolute with `Path.GetFullPath`. Use it to run two instances on one machine with separate data, e.g. a host and a client for a Remote PCs smoke test ([remote/README.md](../remote/README.md#desktop-client)).
+
 - `GetRoot(mode)` → `{base}/{DysonDev|DysonTest|DysonProd}`
 - `GetDatabasePath(mode)` → `{root}/dyson.db`
 - `GetLogFilePath(mode)` → `{root}/dyson.log` — host diagnostic file (not SQLite / not `session_logs`): UTF-8, Error+ only, written by the UI MEL `ILoggerProvider`; keeps the newest 5000 **physical** lines (`\n`)

@@ -39,6 +39,7 @@ public class DysonRemotePeerTextTests
         Assert.Contains("re-pair", DysonRemotePeerText.Describe(DysonLanHubTransport.IdentityChangedError));
         Assert.NotEqual("unreachable", DysonRemotePeerText.Describe("unreachable"));
         Assert.Equal("some other error", DysonRemotePeerText.Describe("some other error"));
+        Assert.Contains("plan", DysonRemotePeerText.Describe("unknown_plan"));
     }
 
     [Fact]

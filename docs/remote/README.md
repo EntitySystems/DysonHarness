@@ -386,6 +386,14 @@ Transport: the client uses `skipNegotiation` WebSockets with the bearer in the `
 
 Discovery: the client browses `_dysonharness._tcp` through the OS responder (Windows `dnsapi.dll`, macOS `libsystem_dnssd`), excludes its own install id and reads the same TXT keys as the phones. The Windows browse is the tested path; the macOS browse is implemented but unverified on a Mac. Linux has no mDNS browse (a no-op, as for the advertiser), so a Linux client enters `host:port` manually.
 
+### Manual test (two instances on one PC)
+
+1. Build once: `$env:DYSON_APP_MODE='Test'; dotnet build src/Harness/Harness.UI` (the app mode is fixed at build time).
+2. Host: `$env:DYSON_DATA_ROOT='<dirB>'; $env:ASPNETCORE_ENVIRONMENT='Development'; dotnet run --project src/Harness/Harness.UI --no-build --no-launch-profile --urls http://localhost:5191`. Client: the same with `<dirA>` and port 5190. `DYSON_DATA_ROOT` keeps the two databases apart ([models.md](../storage/models.md)); on two real PCs skip it.
+3. Host: Settings → Remote access, set a name and a free port (not one an installed copy already uses), enable it, add a work directory. Settings → Demo gives plans, agents and question cards without a model.
+4. Client: work-directory switcher → Connect to PC → pick the mDNS row or enter `127.0.0.1:<port>` → Pair; check the code matches and Allow on the host.
+5. Open the host's work directory from the client.
+
 ### Future transports (intent)
 
 Not designed or built; this records the direction so the seams stay clean. A new way to find or reach a PC is a new `IDysonPeerDiscovery` and/or `IDysonPeerTransport` registered next to the LAN ones. The master machines, the UI and this hub contract stay unchanged, because they only speak the DTOs over an `IDysonPeerChannel`. Candidate providers:
