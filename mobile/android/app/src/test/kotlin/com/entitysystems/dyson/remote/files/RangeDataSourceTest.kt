@@ -65,8 +65,8 @@ class RangeDataSourceTest {
         return HttpRangeFetch(HttpClients("test", false).forHost(ep.id, ep.fingerprint), ep, bearer)
     }
 
-    private fun source(token: String = "tok", windowBytes: Int = RangeDataSource.WINDOW_BYTES, refresh: suspend () -> String? = { null }) =
-        RangeDataSource(fetcher(), token, refresh, windowBytes)
+    private fun source(token: String = "tok", windowBytes: Int = RangeDataSource.WINDOW_BYTES, readAhead: Int = 0, refresh: suspend () -> String? = { null }) =
+        RangeDataSource(fetcher(), token, refresh, windowBytes, readAhead = readAhead)
 
     private fun RangeDataSource.read(position: Long, n: Int): ByteArray {
         val buf = ByteArray(n)
@@ -103,6 +103,19 @@ class RangeDataSourceTest {
         assertArrayEquals(expect(1000, 5000), s.read(1000, 5000))
         s.read(300_000, 1000)
         assertEquals(1, server.ranges.size)
+    }
+
+    @Test
+    fun readingAWindowPrefetchesTheNextOnesInTheBackground() {
+        val s = source(windowBytes = 1024, readAhead = 3)
+        s.read(0, 10)
+        val deadline = System.currentTimeMillis() + 5000
+        while (server.ranges.size < 4 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(setOf("bytes=0-1023", "bytes=1024-2047", "bytes=2048-3071", "bytes=3072-4095"), server.ranges.toSet())
+        // The prefetched windows are served from the ring, in order, without another request for the same window.
+        assertArrayEquals(expect(2048, 100), s.read(2048, 100))
+        assertEquals(1, server.ranges.count { it == "bytes=2048-3071" })
+        s.close()
     }
 
     @Test
