@@ -47,7 +47,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 | Method + path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /api/remote/info` | none | | `200 { id, name, ver, api: 1, fingerprint }` |
-| `POST /api/remote/auth/requests` | none | `{ deviceName, platform, appVersion }`. `deviceName` 1-64 chars with no control chars. `platform` is `"android"` or `"ios"`. `appVersion` at most 32 chars. | `201 { ticketId, pairingCode, pollAfterMs: 2000, expiresInMs: 300000 }`. `400` on invalid input. `429` (with `Retry-After`) when rate-limited or when 3 requests are already pending. When remote access is disabled the listener is not running, so the connection is refused (no `503`). |
+| `POST /api/remote/auth/requests` | none | `{ deviceName, platform, appVersion }`. `deviceName` 1-64 chars with no control chars. `platform` is `"android"`, `"ios"` or `"desktop"` (C39: another desktop pairing with this PC). `appVersion` at most 32 chars. | `201 { ticketId, pairingCode, pollAfterMs: 2000, expiresInMs: 300000 }`. `400` on invalid input. `429` (with `Retry-After`) when rate-limited or when 3 requests are already pending. When remote access is disabled the listener is not running, so the connection is refused (no `503`). |
 | `GET /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `200 { status, retryAfterMs?, token?, deviceId? }`. `404` for an unknown, cancelled or already-delivered ticket. `429` if polled faster than once per second. |
 | `DELETE /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `204`. The phone cancels its own request while it is `pending`; the desktop modal closes via the bus event. Later polls return `404`. Returns `404` if the ticket is unknown or already terminal. |
 | `GET /api/remote/me` | bearer | | `200 { deviceId, name, platform, createdUtc }`. `401` if revoked or invalid. |
@@ -81,7 +81,7 @@ Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
 - **Auth:** an `Authorization: Bearer <token>` header on **every** request, including `POST /hubs/remote/negotiate` and the WebSocket upgrade `GET`. Both mobile clients send the header. The `access_token` query parameter is accepted only as a fallback for clients that cannot set upgrade headers.
 - **Transport:** WebSockets only, JSON hub protocol. The server accepts **both** modes:
   - With negotiate: the Android SignalR Java client always negotiates.
-  - With `skipNegotiation` (a direct WebSocket to `wss://host:port/hubs/remote`, then the `{"protocol":"json","version":1}\u001e` handshake): the iOS hand-written client.
+  - With `skipNegotiation` (a direct WebSocket to `wss://host:port/hubs/remote`, then the `{"protocol":"json","version":1}\u001e` handshake): the iOS hand-written client. A desktop client (C39) does the same: `skipNegotiation` WebSockets plus a bearer header, like iOS.
   - Server config: `HttpConnectionDispatcherOptions.Transports = WebSockets` only.
 - **Auth failures** on negotiate and on the WebSocket upgrade return a readable `401` with `application/problem+json` before any upgrade. The `title` is `invalid_token` (missing, malformed or unknown) or `revoked`. Clients treat `revoked` as "wipe token, show re-pair". An already-open connection gets `Revoked()` and is then aborted.
 - Keep-alive is 15 s and the client timeout is 30 s, the server defaults.
@@ -105,6 +105,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)).
+- New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -134,6 +135,7 @@ Server to client:
 - `SessionStatus(sessionId, { status, isBusy, queuedCount })`.
 - `MetaAgentsChanged(sessionId, { agents })` (C21): the full agent tree of a Meta root. Sent only to a client subscribed to that Meta root. See [Meta panel](#meta-panel-additive).
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22): the full plan list of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
+- `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40): the full scratch file list (no bodies) of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
@@ -180,6 +182,11 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
   - `buildAgentId?`: the GUID of the agent building the plan, while one is.
 
+**Scratch files (C40)**
+- `ListScratchFiles(workDirectoryId)` returns `[ScratchFileSummaryDto]`, newest `updatedUtc` first, then `id` descending. It fails with a `HubException` `unknown_work_directory` for an unknown work directory. Bodies are fetched with `GetScratchFile` (C29). Additive (`api` stays 1); an old server answers "method does not exist".
+- `ScratchFileSummaryDto` is `{ id, title, updatedUtc, chars }`: `id` a JSON number (a 64-bit integer), `chars` the body length.
+- Only the desktop client uses it (mobile has no scratch list); fixtures `hub-scratch-files.json` and `hub-event-scratch-changed.json`.
+
 **Questions (C38)**
 - `ListPendingQuestions(sessionId)` returns `[PendingQuestionDto]` for a **Meta root**; any other session fails with a `HubException` `not_meta_session`, an unknown one with `unknown_session`. It is additive (`api` stays 1); an old server answers "method does not exist".
 - `PendingQuestionDto` is `{ turnId, message, postedUtc, question }`:
@@ -194,16 +201,17 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
 - `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22) is sent when a plan is created, edited, changes status, starts a build, is archived or restored, or is deleted.
-- Both are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
+- `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40) is sent when a scratch file is created, edited, renamed, reordered or deleted.
+- All are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
 
 **Subscription (no new method)**
-- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` for the root's work directory.
+- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` and `ScratchChanged` for the root's work directory.
 - It uses the same lease and counts once toward the 10-subscription cap. `Unsubscribe(sessionId)` stops both.
 - A non-Meta session gets nothing new.
 
 **Reconnect resync** (extends checklist item 8):
 1. `Subscribe(sessionId)` first.
-2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)` and `ListPendingQuestions(sessionId)`.
+2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)`, `ListPendingQuestions(sessionId)` and (desktop client) `ListScratchFiles(workDirectoryId)`.
 3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
    Invocation results are not ordered with server pushes, so a list result can arrive after a newer push. A client must therefore drop a list result when a push snapshot for the same list arrived while the list call was in flight.
 

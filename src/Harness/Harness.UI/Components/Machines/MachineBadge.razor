@@ -1,0 +1,16 @@
+@namespace Harness.UI.Components.Machines
+@using DysonHarness
+
+<span class="machine-badge machine-badge--@State.ToString().ToLowerInvariant()" title="@(Name is null ? Label : $"{Name} · {Label}")">
+    <span class="machine-badge__dot" aria-hidden="true"></span>
+    <span>@(Name ?? Label)</span>
+</span>
+
+@code {
+    [Parameter] public DysonMachineConnectionState State { get; set; }
+
+    /// <summary>Host name to show instead of the state label (the state stays in the tooltip and the dot).</summary>
+    [Parameter] public string? Name { get; set; }
+
+    private string Label => DysonRemotePeerText.StateLabel(State);
+}

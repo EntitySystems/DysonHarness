@@ -88,9 +88,6 @@ public sealed record DysonMetaPromptRequest(
     IReadOnlyList<PromptImageDto>? Images = null,
     IReadOnlyList<Guid>? UploadIds = null);
 
-/// <summary>C40: one Meta scratch file in a list, without its body.</summary>
-public sealed record ScratchFileSummaryDto(long Id, string Title, DateTime UpdatedUtc, int Chars);
-
 /// <summary>C41: one session todo. <see cref="Status"/> is the <see cref="DysonSessionTodoStatus"/> name.</summary>
 public sealed record TodoDto(
     string TaskCode,

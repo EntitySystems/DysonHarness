@@ -223,6 +223,9 @@
 
     [Parameter] public IReadOnlyList<DysonAgentTurn> Turns { get; set; } = [];
     [Parameter] public IReadOnlyList<QueuedPrompt> Queued { get; set; } = [];
+
+    /// <summary>Prebuilt items (remote feed); when set, <see cref="Turns"/> and <see cref="Queued"/> are ignored.</summary>
+    [Parameter] public IReadOnlyList<MetaChatItem>? Items { get; set; }
     [Parameter] public bool SessionBusy { get; set; }
     [Parameter] public string EmptyMessage { get; set; } = "Tell the meta agent what to orchestrate.";
     [Parameter] public EventCallback<Guid> OnRemoveQueued { get; set; }
@@ -367,7 +370,7 @@
     protected override void OnParametersSet()
     {
         var previous = _items.Select(i => i.Key);
-        _items = MetaChatItems.Build(Turns, Queued);
+        _items = Items ?? MetaChatItems.Build(Turns, Queued);
         var keys = new string[_items.Count];
         for (var i = 0; i < _items.Count; i++)
             keys[i] = _items[i].Key;

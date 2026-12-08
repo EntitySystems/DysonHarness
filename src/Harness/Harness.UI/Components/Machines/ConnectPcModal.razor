@@ -1,0 +1,338 @@
+@namespace Harness.UI.Components.Machines
+@using DysonHarness
+@implements IAsyncDisposable
+@inject IServiceProvider Services
+@inject DysonMessageBus Bus
+
+<DysonTransition Item="_open" ExitMs="140" RestoreFocus="true" Context="ctx">
+    <div class="confirm-dialog-backdrop dyson-fade-scale @ctx.StateClass"
+         tabindex="-1"
+         @onclick="() => { if (!ctx.IsExiting) Close(); }"
+         @onkeydown="OnKeyDown">
+        <div class="connect-pc"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="connect-pc-title"
+             @onclick:stopPropagation="true">
+            <div class="connect-pc__header">
+                <h3 id="connect-pc-title">Connect to PC</h3>
+                <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="Close">×</button>
+            </div>
+
+            @if (_connector is null)
+            {
+                <p class="connect-pc__hint">Remote PCs are only available in the local desktop app.</p>
+            }
+            else
+            {
+                <p class="connect-pc__hint">
+                    A paired PC is as trusted as a paired phone: it can run prompts, tools and shells on that PC.
+                    Remote access must be enabled on the other PC.
+                </p>
+
+                @if (!string.IsNullOrEmpty(_error))
+                {
+                    <div class="error-banner" role="alert">@_error</div>
+                }
+
+                @if (_pairing is { } pairing)
+                {
+                    <section class="connect-pc__pairing" aria-live="polite">
+                        @if (_ticket is { } ticket)
+                        {
+                            <p>Confirm this code on <b>@pairing</b>:</p>
+                            <p class="connect-pc__code mono">@DysonRemotePeerText.FormatCode(ticket.PairingCode)</p>
+                            <p class="connect-pc__hint">Waiting for approval…</p>
+                        }
+                        else
+                        {
+                            <p><span class="turn-block__spinner" aria-hidden="true"></span> Contacting @pairing…</p>
+                        }
+                        <button type="button" class="btn" @onclick="CancelPairing">Cancel</button>
+                    </section>
+                }
+
+                <section class="connect-pc__section" aria-labelledby="connect-pc-paired">
+                    <div class="connect-pc__section-head">
+                        <h4 id="connect-pc-paired">Paired PCs</h4>
+                    </div>
+                    @if (_peers.Count == 0)
+                    {
+                        <p class="connect-pc__empty">No paired PCs yet.</p>
+                    }
+                    @foreach (var peer in _peers)
+                    {
+                        var state = _connector.GetState(peer.PeerId);
+                        var busy = _busyPeers.Contains(peer.PeerId);
+                        <div class="connect-pc__row" @key="peer.PeerId">
+                            <div class="connect-pc__row-text">
+                                <span class="connect-pc__name">@peer.Name</span>
+                                <span class="connect-pc__meta mono" title="@peer.Fingerprint">@peer.Host:@peer.Port · @DysonRemotePeerText.ShortFingerprint(peer.Fingerprint)</span>
+                                @if (state == DysonMachineConnectionState.IdentityChanged)
+                                {
+                                    <span class="connect-pc__warn" role="alert">Server identity changed — re-pair. Forget this PC, then pair again only if you trust it.</span>
+                                }
+                                else if (state == DysonMachineConnectionState.RePairNeeded)
+                                {
+                                    <span class="connect-pc__warn">This PC needs to be paired again. Forget it, then pair again.</span>
+                                }
+                            </div>
+                            <MachineBadge State="state" />
+                            <div class="btn-row connect-pc__actions">
+                                @if (state is DysonMachineConnectionState.Connected or DysonMachineConnectionState.Reconnecting or DysonMachineConnectionState.Connecting)
+                                {
+                                    <button type="button" class="btn btn-sm" disabled="@busy" @onclick="() => DisconnectAsync(peer)">Disconnect</button>
+                                }
+                                else if (state is not (DysonMachineConnectionState.IdentityChanged or DysonMachineConnectionState.RePairNeeded))
+                                {
+                                    <button type="button" class="btn btn-sm btn-primary" disabled="@busy" @onclick="() => ConnectAsync(peer)">Connect</button>
+                                }
+                                <button type="button" class="btn btn-sm btn-ghost" disabled="@busy" aria-label="Forget @peer.Name" @onclick="() => ForgetAsync(peer)">Forget</button>
+                            </div>
+                        </div>
+                    }
+                </section>
+
+                <section class="connect-pc__section" aria-labelledby="connect-pc-found">
+                    <div class="connect-pc__section-head">
+                        <h4 id="connect-pc-found">On this network</h4>
+                        <button type="button" class="btn btn-sm btn-ghost" disabled="@_scanning" @onclick="ScanAsync">
+                            @(_scanning ? "Scanning…" : "Rescan")
+                        </button>
+                    </div>
+                    @if (_found.Count == 0)
+                    {
+                        <p class="connect-pc__empty">@(_scanning ? "Looking for PCs…" : "No PCs found. Enter an address below.")</p>
+                    }
+                    @foreach (var a in _found)
+                    {
+                        var paired = _peers.Any(p => string.Equals(p.PeerId.ToString("D"), a.Endpoint.PeerId, StringComparison.OrdinalIgnoreCase));
+                        <div class="connect-pc__row" @key="a.Endpoint.PeerId">
+                            <div class="connect-pc__row-text">
+                                <span class="connect-pc__name">@(a.Info?.Name ?? a.Endpoint.Host)</span>
+                                <span class="connect-pc__meta mono" title="@a.Info?.Fingerprint">@a.Endpoint.Host:@a.Endpoint.Port · @DysonRemotePeerText.ShortFingerprint(a.Info?.Fingerprint)</span>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-primary" disabled="@(paired || _pairing is not null)"
+                                    @onclick="() => PairAsync(a.Endpoint, a.Info?.Name ?? a.Endpoint.Host)">
+                                @(paired ? "Paired" : "Pair")
+                            </button>
+                        </div>
+                    }
+                </section>
+
+                <form class="connect-pc__manual" @onsubmit="PairManualAsync">
+                    <label for="connect-pc-address">Address</label>
+                    <input id="connect-pc-address" class="mono" type="text" placeholder="host or host:port"
+                           @bind="_manual" @bind:event="oninput" disabled="@(_pairing is not null)" />
+                    <button type="submit" class="btn btn-primary" disabled="@(_pairing is not null || string.IsNullOrWhiteSpace(_manual))">Pair</button>
+                </form>
+            }
+        </div>
+    </div>
+</DysonTransition>
+
+@code {
+    private DysonRemotePeerConnector? _connector;
+    private DysonMasterMachineRegistry? _registry;
+    private bool _open;
+    private bool _scanning;
+    private bool _disposed;
+    private string? _error;
+    private string _manual = "";
+    private string? _pairing;
+    private DysonPairingTicket? _ticket;
+    private CancellationTokenSource? _pairCts;
+    private CancellationTokenSource? _scanCts;
+    private IReadOnlyList<DysonRemotePeerView> _peers = [];
+    private IReadOnlyList<DysonPeerAnnouncement> _found = [];
+    private readonly HashSet<Guid> _busyPeers = [];
+    private readonly Dictionary<Guid, IDisposable> _stateSubs = [];
+
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    protected override void OnInitialized()
+    {
+        // Cloud mode registers neither.
+        _connector = Services.GetService<DysonRemotePeerConnector>();
+        _registry = Services.GetService<DysonMasterMachineRegistry>();
+        if (_registry is not null)
+            _registry.Changed += OnRegistryChanged;
+    }
+
+    public async Task OpenAsync()
+    {
+        _open = true;
+        _error = null;
+        StateHasChanged();
+        await RefreshPeersAsync();
+        await ScanAsync();
+    }
+
+    private void Close()
+    {
+        CancelPairing();
+        _scanCts?.Cancel();
+        _open = false;
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            Close();
+    }
+
+    private void OnRegistryChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_open)
+            await RefreshPeersAsync();
+    });
+
+    private async Task RefreshPeersAsync()
+    {
+        if (_connector is null || _disposed)
+            return;
+        var connector = _connector;
+        var listed = await Task.Run(() => connector.ListPeersAsync());
+        if (_disposed)
+            return;
+        if (listed.IsError)
+        {
+            _error = DysonRemotePeerText.Describe(listed.Error);
+            return;
+        }
+
+        _peers = listed.Value;
+        foreach (var peer in _peers.Where(p => !_stateSubs.ContainsKey(p.PeerId)))
+        {
+            var sub = Bus.Subscribe<DysonRemoteMachineStateEvent>(
+                DysonBusScopes.RemotePeer(peer.PeerId), OnPeerState);
+            if (sub.IsSuccess)
+                _stateSubs[peer.PeerId] = sub.Value;
+        }
+
+        StateHasChanged();
+    }
+
+    private void OnPeerState(DysonRemoteMachineStateEvent evt) => _ = InvokeAsync(StateHasChanged);
+
+    private async Task ScanAsync()
+    {
+        if (_connector is null || _scanning)
+            return;
+        var connector = _connector;
+        _scanCts?.Dispose();
+        _scanCts = new CancellationTokenSource();
+        var ct = _scanCts.Token;
+        _scanning = true;
+        StateHasChanged();
+        try
+        {
+            var found = await Task.Run(() => connector.DiscoverAsync(TimeSpan.FromSeconds(4), ct));
+            if (!_disposed)
+                _found = found;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _scanning = false;
+            // OpenAsync runs from the parent's handler, which does not re-render this component.
+            if (!_disposed)
+                StateHasChanged();
+        }
+    }
+
+    private Task PairManualAsync()
+    {
+        var parsed = DysonRemotePeerText.ParseHostPort(_manual);
+        if (parsed.IsError)
+        {
+            _error = parsed.Error;
+            return Task.CompletedTask;
+        }
+
+        // The peer id comes from the probe; manual entry does not know it.
+        var (host, port) = parsed.Value;
+        return PairAsync(new DysonPeerEndpoint(DysonLanHubTransport.TransportName, host, port, ""), $"{host}:{port}");
+    }
+
+    private async Task PairAsync(DysonPeerEndpoint endpoint, string label)
+    {
+        if (_connector is null || _pairing is not null)
+            return;
+        var connector = _connector;
+        _error = null;
+        _pairing = label;
+        _ticket = null;
+        _pairCts = new CancellationTokenSource();
+        var ct = _pairCts.Token;
+        try
+        {
+            var paired = await Task.Run(() => connector.PairAsync(
+                endpoint, t => _ = InvokeAsync(() => { _ticket = t; StateHasChanged(); }), ct));
+            if (paired.IsError && paired.Error != DysonPeerPairingClient.CancelledError)
+                _error = DysonRemotePeerText.Describe(paired.Error);
+            else if (paired.IsSuccess)
+                _manual = "";
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _pairCts?.Dispose();
+            _pairCts = null;
+            _pairing = null;
+            _ticket = null;
+        }
+
+        await RefreshPeersAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    private void CancelPairing() => _pairCts?.Cancel();
+
+    private Task ConnectAsync(DysonRemotePeerView peer) =>
+        RunPeerAsync(peer.PeerId, c => c.ConnectAsync(peer.PeerId));
+
+    private Task DisconnectAsync(DysonRemotePeerView peer) =>
+        RunPeerAsync(peer.PeerId, c => c.DisconnectAsync(peer.PeerId));
+
+    private Task ForgetAsync(DysonRemotePeerView peer) =>
+        RunPeerAsync(peer.PeerId, c => c.ForgetAsync(peer.PeerId));
+
+    private async Task RunPeerAsync(Guid peerId, Func<DysonRemotePeerConnector, Task<VoidResult<string>>> action)
+    {
+        if (_connector is null || !_busyPeers.Add(peerId))
+            return;
+        var connector = _connector;
+        _error = null;
+        try
+        {
+            var done = await Task.Run(() => action(connector));
+            if (done.IsError)
+                _error = DysonRemotePeerText.Describe(done.Error);
+        }
+        finally
+        {
+            _busyPeers.Remove(peerId);
+        }
+
+        await RefreshPeersAsync();
+        await OnChanged.InvokeAsync();
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_registry is not null)
+            _registry.Changed -= OnRegistryChanged;
+        foreach (var sub in _stateSubs.Values)
+            sub.Dispose();
+        _stateSubs.Clear();
+        _pairCts?.Cancel();
+        _scanCts?.Cancel();
+        return ValueTask.CompletedTask;
+    }
+}

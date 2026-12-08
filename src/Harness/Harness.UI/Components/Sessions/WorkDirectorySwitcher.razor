@@ -2,7 +2,11 @@
 @using DysonHarness
 @using Harness.UI.UiHost
 @using Microsoft.AspNetCore.Components.Web
+@using Harness.UI.Components.Machines
+@implements IDisposable
 @inject IDysonWorkDirectoryRepository WorkDirs
+@inject IServiceProvider Services
+@inject IJSRuntime Js
 @inject DysonWorkDirectoryService WorkDirectoryService
 @inject DysonUiHost Host
 
@@ -57,6 +61,10 @@
             </div>
 
             <div class="workdir-modal__list" role="listbox">
+                @if (_remoteGroups.Count > 0)
+                {
+                    <div class="workdir-modal__group" role="presentation">This PC</div>
+                }
                 @if (_items.Count == 0)
                 {
                     <div class="workdir-modal__empty">
@@ -112,6 +120,39 @@
                         </div>
                     }
                 }
+
+                @foreach (var group in _remoteGroups)
+                {
+                    var rows = FilterRemote(group.Items);
+                    <div class="workdir-modal__group" role="presentation" @key="group.PeerId">
+                        <span>@group.Name</span>
+                        <MachineBadge State="group.State" />
+                    </div>
+                    @if (group.Error is not null)
+                    {
+                        <div class="workdir-modal__empty">@group.Error</div>
+                    }
+                    else if (rows.Count == 0)
+                    {
+                        <div class="workdir-modal__empty">@(group.State == DysonMachineConnectionState.Connected ? "No matching work directories." : DysonRemotePeerText.StateLabel(group.State))</div>
+                    }
+                    @foreach (var item in rows)
+                    {
+                        var selected = ActiveRemote is { } r && r.Machine.PeerId == group.PeerId && r.WorkDirectoryId == item.Id;
+                        var peerId = group.PeerId;
+                        <div class="workdir-modal__row @(selected ? "is-selected" : null)" role="option" aria-selected="@selected" @key="(peerId, item.Id)">
+                            <button type="button"
+                                    class="workdir-modal__option"
+                                    disabled="@ControlsLocked"
+                                    @onclick="() => ctx.IsExiting ? Task.CompletedTask : SelectRemoteAsync(peerId, item.Id)">
+                                <span class="workdir-modal__option-text">
+                                    <span class="workdir-modal__option-name">@item.Name</span>
+                                    <span class="workdir-modal__option-path mono" title="@item.Path">@TruncatePath(item.Path)</span>
+                                </span>
+                            </button>
+                        </div>
+                    }
+                }
             </div>
 
             <div class="workdir-modal__footer btn-row">
@@ -123,12 +164,28 @@
                         @onclick="() => ctx.IsExiting ? Task.CompletedTask : AddAsync()">
                     <img src="icons/folder-plus.svg" alt="Add work directory" />
                 </button>
+                @if (_connector is not null)
+                {
+                    <button type="button"
+                            class="btn workdir-modal__connect"
+                            disabled="@ControlsLocked"
+                            title="Connect to another PC running Dyson"
+                            @onclick="() => ctx.IsExiting ? Task.CompletedTask : OpenConnectAsync()">
+                        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                            <rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.25" fill="none" stroke="currentColor" stroke-width="1.25" />
+                            <path d="M5.5 13.5h5M8 11v2.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+                        </svg>
+                        <span>Connect to PC</span>
+                    </button>
+                }
             </div>
         </div>
     </div>
 </DysonTransition>
 
 <WorkDirectorySettingsModal @ref="_settingsModal" Busy="Busy" OnChanged="OnChanged" />
+
+<ConnectPcModal @ref="_connectModal" OnChanged="RefreshRemotesAsync" />
 
 @code {
     private readonly List<DysonWorkDirectoryEntity> _items = [];
@@ -139,6 +196,19 @@
     private ElementReference _searchInput;
     private ElementReference _backdropEl;
     private WorkDirectorySettingsModal? _settingsModal;
+    private ConnectPcModal? _connectModal;
+    private DysonRemotePeerConnector? _connector;
+    private DysonMasterMachineRegistry? _registry;
+    private IReadOnlyList<RemoteGroup> _remoteGroups = [];
+    private bool _disposed;
+
+    private sealed record RemoteGroup(Guid PeerId, string Name, DysonMachineConnectionState State, IReadOnlyList<WorkDirectoryDto> Items, string? Error);
+
+    /// <summary>Set on the remote Meta page: the remote work directory on screen (label + selection).</summary>
+    [Parameter] public DysonWorkDirectoryRef? ActiveRemote { get; set; }
+
+    /// <summary>Label for <see cref="ActiveRemote"/> ("name · @host"); the host page knows it.</summary>
+    [Parameter] public string? ActiveRemoteLabel { get; set; }
 
     [Parameter] public Guid? ActiveWorkDirectoryId { get; set; }
     [Parameter] public EventCallback<Guid?> ActiveWorkDirectoryIdChanged { get; set; }
@@ -147,7 +217,8 @@
 
     private bool ControlsLocked => Busy || _selectingId is not null;
 
-    private string CurrentLabel => Active?.Name ?? "Select work directory…";
+    private string CurrentLabel =>
+        ActiveRemote is not null ? ActiveRemoteLabel ?? "Remote work directory" : Active?.Name ?? "Select work directory…";
 
     private DysonWorkDirectoryEntity? Active =>
         ActiveWorkDirectoryId is Guid id
@@ -182,7 +253,81 @@
         _items.Insert(0, item);
     }
 
-    protected override async Task OnInitializedAsync() => await RefreshAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        // Cloud mode registers neither: no remote groups, no Connect button.
+        _connector = Services.GetService<DysonRemotePeerConnector>();
+        _registry = Services.GetService<DysonMasterMachineRegistry>();
+        if (_registry is not null)
+            _registry.Changed += OnRegistryChanged;
+        await RefreshAsync();
+    }
+
+    private void OnRegistryChanged() => _ = InvokeAsync(async () =>
+    {
+        if (_modalOpen)
+            await RefreshRemotesAsync();
+    });
+
+    private async Task RefreshRemotesAsync()
+    {
+        if (_registry is null || _disposed)
+            return;
+        var machines = _registry.Remotes;
+        var groups = await Task.Run(async () =>
+        {
+            var list = new List<RemoteGroup>();
+            foreach (var m in machines)
+            {
+                if (m.State != DysonMachineConnectionState.Connected)
+                {
+                    list.Add(new RemoteGroup(m.Id.PeerId, m.DisplayName, m.State, [], null));
+                    continue;
+                }
+
+                var listed = await m.ListWorkDirectoriesAsync();
+                list.Add(new RemoteGroup(m.Id.PeerId, m.DisplayName, m.State,
+                    listed.IsSuccess ? listed.Value : [], listed.IsError ? DysonRemotePeerText.Describe(listed.Error) : null));
+            }
+
+            return list;
+        });
+        if (_disposed)
+            return;
+        _remoteGroups = groups;
+        StateHasChanged();
+    }
+
+    private IReadOnlyList<WorkDirectoryDto> FilterRemote(IReadOnlyList<WorkDirectoryDto> items)
+    {
+        if (string.IsNullOrWhiteSpace(_search))
+            return items;
+        var term = _search.Trim();
+        return items.Where(w =>
+            w.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || w.Path.Contains(term, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    private async Task SelectRemoteAsync(Guid peerId, Guid workDirectoryId)
+    {
+        if (ControlsLocked)
+            return;
+        _modalOpen = false;
+        await DysonCircuitJs.NavigateAsync(Js, $"/remote/{peerId:D}/meta/{workDirectoryId:D}");
+    }
+
+    private async Task OpenConnectAsync()
+    {
+        if (_connectModal is not null)
+            await _connectModal.OpenAsync();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_registry is not null)
+            _registry.Changed -= OnRegistryChanged;
+    }
 
     private async Task FocusSearchAsync()
     {
@@ -212,6 +357,7 @@
     {
         _search = "";
         _modalOpen = true;
+        _ = RefreshRemotesAsync();
     }
 
     /// <summary>Public entry for New-session / external open (same as trigger click).</summary>
@@ -249,7 +395,7 @@
     {
         if (ControlsLocked)
             return;
-        if (ActiveWorkDirectoryId == id)
+        if (ActiveWorkDirectoryId == id && ActiveRemote is null)
         {
             CloseModal();
             return;

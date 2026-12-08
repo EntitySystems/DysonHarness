@@ -13,4 +13,7 @@ public sealed record DysonRemoteMetaAgentsEvent(Guid PeerId, Guid SessionId, Met
 /// <summary>Full plan list of the Meta root <paramref name="SessionId"/>'s work directory.</summary>
 public sealed record DysonRemotePlansEvent(Guid PeerId, Guid SessionId, IReadOnlyList<PlanDto> Plans) : IDysonMessageBusEvent;
 
+/// <summary>Full scratch list (C40) of <paramref name="WorkDirectoryId"/> on the peer, newest first.</summary>
+public sealed record DysonRemoteScratchEvent(Guid PeerId, Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files) : IDysonMessageBusEvent;
+
 public sealed record DysonRemoteMachineStateEvent(Guid PeerId, DysonMachineConnectionState State) : IDysonMessageBusEvent;

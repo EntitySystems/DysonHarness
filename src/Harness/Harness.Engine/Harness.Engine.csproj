@@ -31,6 +31,8 @@
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3" Version="4.0.102.4" />
     <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.15.0" />
+    <!-- Platform client for our own remote hub (DysonLanHubTransport): WebSockets + skipNegotiation + bearer header. -->
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.14" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers.Data.Cl100kBase" Version="2.0.0" />
     <PackageReference Include="ModelContextProtocol.Core" Version="1.4.1" />

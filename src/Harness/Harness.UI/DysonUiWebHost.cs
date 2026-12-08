@@ -194,6 +194,37 @@ public static class DysonUiWebHost
         {
             builder.Services.AddSingleton<DysonLocalMasterMachine>();
             builder.Services.AddSingleton<DysonMasterMachineRegistry>();
+            builder.Services.AddSingleton<IDysonMdnsBrowser, global::Harness.UI.Remote.Mdns.DysonMdnsBrowser>();
+            builder.Services.AddSingleton<IDysonPeerDiscovery>(sp => new DysonLanMdnsDiscovery(
+                sp.GetRequiredService<IDysonMdnsBrowser>(),
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var id = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteInstallId, ct).ConfigureAwait(false);
+                    return id.IsSuccess ? id.Value : null;
+                }));
+            // Remote peers (this desktop as a client). The sealer takes its own protector: the scoped one cannot feed a singleton.
+            builder.Services.AddSingleton(_ => new DysonRemotePeerTokenSealer(DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current)));
+            builder.Services.AddSingleton<IDysonPeerTransport, DysonLanHubTransport>();
+            builder.Services.AddSingleton<DysonPeerPairingClient>();
+            builder.Services.AddSingleton(sp => new DysonRemotePeerConnectorOptions(
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var id = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteInstallId, ct).ConfigureAwait(false);
+                    return id.IsSuccess ? id.Value : null;
+                },
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var name = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteAccessDisplayName, ct).ConfigureAwait(false);
+                    return name.IsSuccess && !string.IsNullOrWhiteSpace(name.Value) ? name.Value.Trim() : Environment.MachineName;
+                },
+                () => DysonAppVersionInfo.Local.Version));
+            builder.Services.AddSingleton<DysonRemotePeerConnector>();
         }
         builder.Services.AddSingleton<DysonGitRepoChangePublisher>();
         // Cloud registers no provider: gh would carry the operator's credentials across subjects.
@@ -340,6 +371,17 @@ public static class DysonUiWebHost
             DysonQwenSpeech.StopBridge();
             DysonChatterboxSpeech.StopBridge();
         });
+
+        // Peers left connected at last exit reconnect in the background (plan 468 Q7). Never blocks startup; the container
+        // disposes the connector (and its loops / channels) on shutdown.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            app.Lifetime.ApplicationStarted.Register(() =>
+            {
+                if (app.Services.GetService<DysonRemotePeerConnector>() is { } connector)
+                    _ = Task.Run(() => connector.AutoReconnectAsync(app.Lifetime.ApplicationStopping));
+            });
+        }
 
         if (!app.Environment.IsDevelopment())
         {

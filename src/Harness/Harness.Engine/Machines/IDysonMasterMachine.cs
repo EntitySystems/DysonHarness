@@ -138,6 +138,12 @@ public interface IDysonPeerChannel : IAsyncDisposable
 
     event Action<DysonPeerChannelState>? StateChanged;
 
+    /// <summary>True once the peer rejected the token (HTTP 401 or a <c>Revoked()</c> push): the channel stops retrying and the token is dead.</summary>
+    bool AuthRejected { get; }
+
+    /// <summary>True once a (re)connect saw a certificate that is not the pinned one: the channel stops retrying and never sends.</summary>
+    bool IdentityChanged { get; }
+
     Task<Result<T, string>> InvokeAsync<T>(string method, object?[] args, CancellationToken ct);
 
     /// <summary>Registers a server push handler. Dispose to unregister.</summary>

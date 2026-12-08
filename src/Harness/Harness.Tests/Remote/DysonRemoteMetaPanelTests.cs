@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DysonHarness;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,6 +43,7 @@ public class DysonRemoteMetaPanelTests
             services.AddScoped<IDysonSessionRepository>(_ => DysonTempDb.Sessions(accessor));
             services.AddScoped<IDysonPlanRepository>(_ => DysonTempDb.Plans(accessor));
             services.AddScoped<IDysonWorkDirectoryRepository>(_ => DysonTempDb.WorkDirectories(accessor));
+            services.AddScoped<IDysonMetaScratchFileRepository>(_ => DysonTempDb.ScratchFiles(accessor));
             _services = services.BuildServiceProvider();
             Sessions = DysonTempDb.Sessions(accessor);
             _publisher = new DysonSessionEventPublisher(Bus);
@@ -136,9 +138,12 @@ public class DysonRemoteMetaPanelTests
         private readonly object _gate = new();
         private readonly List<MetaAgentsDto> _agents = [];
         private readonly List<IReadOnlyList<PlanDto>> _plans = [];
+        private readonly List<(Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files)> _scratch = [];
 
         public int AgentPushes { get { lock (_gate) return _agents.Count; } }
         public int PlanPushes { get { lock (_gate) return _plans.Count; } }
+        public int ScratchPushes { get { lock (_gate) return _scratch.Count; } }
+        public (Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files) LastScratch { get { lock (_gate) return _scratch[^1]; } }
         public MetaAgentsDto LastAgents { get { lock (_gate) return _agents[^1]; } }
         public IReadOnlyList<PlanDto> LastPlans { get { lock (_gate) return _plans[^1]; } }
 
@@ -152,6 +157,12 @@ public class DysonRemoteMetaPanelTests
         {
             lock (_gate)
                 _plans.Add(plans);
+        }
+
+        public void OnScratch(Guid workDirectoryId, IReadOnlyList<ScratchFileSummaryDto> files)
+        {
+            lock (_gate)
+                _scratch.Add((workDirectoryId, files));
         }
 
         public static async Task WaitUntilAsync(Func<bool> condition)
@@ -333,6 +344,69 @@ public class DysonRemoteMetaPanelTests
         f.Bus.Publish(DysonBusScopes.WorkDirectory(f.WorkDirectoryId), new DysonPlansChangedEvent(f.WorkDirectoryId, created.Value));
         await Recorder.WaitUntilAsync(() => rec.PlanPushes >= 1);
         Assert.Equal(created.Value, Assert.Single(rec.LastPlans).Id);
+    }
+
+    // ---- Scratch files (C40) -----------------------------------------------------------------
+
+    [Fact]
+    public async Task ListScratchFiles_returns_newest_first_without_bodies_and_rejects_unknown_directories()
+    {
+        await using var f = await Fixture.StartAsync();
+        var scratch = DysonTempDb.ScratchFiles(f.Accessor);
+        var older = await scratch.CreateAsync(f.WorkDirectoryId, "Older", "abc");
+        await Task.Delay(20);
+        var newer = await scratch.CreateAsync(f.WorkDirectoryId, "Newer", "hello world");
+
+        var listed = await f.Facade.ListScratchFilesAsync(f.WorkDirectoryId);
+
+        Assert.True(listed.IsSuccess, listed.IsError ? listed.Error : null);
+        Assert.Equal([newer.Value, older.Value], listed.Value.Select(s => s.Id).ToArray());
+        Assert.Equal("Newer", listed.Value[0].Title);
+        Assert.Equal(11, listed.Value[0].Chars);
+        Assert.All(listed.Value, s => Assert.Equal(DateTimeKind.Utc, s.UpdatedUtc.Kind));
+
+        var unknown = await f.Facade.ListScratchFilesAsync(Guid.NewGuid());
+        Assert.True(unknown.IsError);
+        Assert.Equal("unknown_work_directory", unknown.Error);
+        Assert.True((await f.Facade.ListScratchFilesAsync(Guid.Empty)).IsError);
+    }
+
+    [Fact]
+    public async Task ListScratchFiles_output_matches_the_contract_fixture_shape()
+    {
+        await using var f = await Fixture.StartAsync();
+        await DysonTempDb.ScratchFiles(f.Accessor).CreateAsync(f.WorkDirectoryId, "Build notes", "x");
+
+        var listed = await f.Facade.ListScratchFilesAsync(f.WorkDirectoryId);
+
+        var fixture = DysonRemoteToolCallsTests.Load<List<ScratchFileSummaryDto>>("hub-scratch-files.json", out var node);
+        Assert.Equal(2, fixture.Count);
+        Assert.True(fixture[0].UpdatedUtc >= fixture[1].UpdatedUtc);
+        DysonRemoteToolCallsTests.AssertSameKeys(node.AsArray()[0]!, JsonSerializer.SerializeToNode(listed.Value[0], DysonRemoteToolCallsTests.HubJson)!);
+
+        var evt = DysonRemoteToolCallsTests.Load<JsonElement>("hub-event-scratch-changed.json", out var eventNode);
+        Assert.Equal(JsonValueKind.Array, evt.ValueKind);
+        Assert.True(Guid.TryParse(eventNode.AsArray()[0]!.GetValue<string>(), out _));
+        DysonRemoteToolCallsTests.AssertSameKeys(node, eventNode.AsArray()[1]!);
+    }
+
+    [Fact]
+    public async Task Feed_pushes_scratch_only_for_the_roots_work_directory()
+    {
+        await using var f = await Fixture.StartAsync();
+        var id = (await DysonTempDb.ScratchFiles(f.Accessor).CreateAsync(f.WorkDirectoryId, "Notes", "body")).Value;
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeMetaPanelAsync(f.RootId, rec.OnAgents, rec.OnPlans, onScratch: rec.OnScratch)).Value;
+
+        var other = Guid.NewGuid();
+        f.Bus.Publish(DysonBusScopes.WorkDirectory(other), new DysonMetaScratchFilesChangedEvent(other, 1));
+        await Task.Delay(800);
+        Assert.Equal(0, rec.ScratchPushes);
+
+        f.Bus.Publish(DysonBusScopes.WorkDirectory(f.WorkDirectoryId), new DysonMetaScratchFilesChangedEvent(f.WorkDirectoryId, id));
+        await Recorder.WaitUntilAsync(() => rec.ScratchPushes >= 1);
+        Assert.Equal(f.WorkDirectoryId, rec.LastScratch.WorkDirectoryId);
+        Assert.Equal(id, Assert.Single(rec.LastScratch.Files).Id);
     }
 
     [Fact]

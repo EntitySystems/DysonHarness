@@ -173,6 +173,25 @@
   align-self: center;
 }
 
+.workdir-modal__group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.workdir-modal__connect {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .workdir-modal__footer {
   display: flex;
   justify-content: flex-start;

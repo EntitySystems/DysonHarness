@@ -285,6 +285,36 @@ public sealed partial class DysonRemoteSessionFacade
         return Result<IReadOnlyList<PlanDto>, string>.AsValue(dtos);
     }
 
+    /// <summary>C40. Meta scratch files of the work directory without bodies, newest <c>UpdatedUtc</c> first. Error <c>unknown_work_directory</c>.</summary>
+    public async Task<Result<IReadOnlyList<ScratchFileSummaryDto>, string>> ListScratchFilesAsync(
+        Guid workDirectoryId,
+        CancellationToken cancellationToken = default)
+    {
+        if (workDirectoryId == Guid.Empty)
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(DysonRemoteWorkFiles.UnknownWorkDirectoryError);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var directories = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
+        var directory = await directories.GetAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (directory.IsError)
+        {
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(
+                IsNotFound(directory.Error) ? DysonRemoteWorkFiles.UnknownWorkDirectoryError : directory.Error);
+        }
+
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonMetaScratchFileRepository>();
+        var listed = await repo.ListAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(listed.Error);
+
+        IReadOnlyList<ScratchFileSummaryDto> dtos = listed.Value
+            .OrderByDescending(f => f.UpdatedUtc)
+            .ThenByDescending(f => f.Id)
+            .Select(f => new ScratchFileSummaryDto(f.Id, f.Title, AsUtc(f.UpdatedUtc), f.ContentLength))
+            .ToList();
+        return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsValue(dtos);
+    }
+
     /// <summary>One plan with its body. Error <see cref="UnknownPlanError"/> when missing or in another work directory.</summary>
     public async Task<Result<PlanDetailDto, string>> GetPlanAsync(
         Guid workDirectoryId,
@@ -847,7 +877,8 @@ public sealed partial class DysonRemoteSessionFacade
 
     /// <summary>
     /// Meta root only (any other session gets a no-op lease): full <see cref="MetaAgentsDto"/> snapshots when the
-    /// tree changes and full plan lists when the root's work directory plans change, each coalesced to one push per
+    /// tree changes, full plan lists when the root's work directory plans change and (C40, when <c>onScratch</c> is set)
+    /// full scratch lists when its scratch files change, each coalesced to one push per
     /// <see cref="MetaPanelPushIntervalMs"/>. Callbacks run on thread-pool threads and must not block. Ref-counted per
     /// Meta root; disposing the last lease unsubscribes from the bus.
     /// </summary>
@@ -855,7 +886,8 @@ public sealed partial class DysonRemoteSessionFacade
         Guid sessionId,
         Action<Guid, MetaAgentsDto> onAgents,
         Action<Guid, IReadOnlyList<PlanDto>> onPlans,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? onScratch = null)
     {
         ArgumentNullException.ThrowIfNull(onAgents);
         ArgumentNullException.ThrowIfNull(onPlans);
@@ -876,7 +908,7 @@ public sealed partial class DysonRemoteSessionFacade
             workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
         }
 
-        var subscriber = new MetaSubscriber(onAgents, onPlans);
+        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch);
         MetaPanelFeed? created = null;
         lock (_feedGate)
         {
@@ -1368,7 +1400,8 @@ public sealed partial class DysonRemoteSessionFacade
 
     private sealed record MetaSubscriber(
         Action<Guid, MetaAgentsDto> OnAgents,
-        Action<Guid, IReadOnlyList<PlanDto>> OnPlans);
+        Action<Guid, IReadOnlyList<PlanDto>> OnPlans,
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? OnScratch = null);
 
     private sealed class NoopLease : IDisposable
     {
@@ -1481,8 +1514,11 @@ public sealed partial class DysonRemoteSessionFacade
         private readonly SemaphoreSlim _projecting = new(1, 1);
         // Same for plans lists.
         private readonly SemaphoreSlim _plansProjecting = new(1, 1);
+        // And for scratch lists (C40).
+        private readonly SemaphoreSlim _scratchProjecting = new(1, 1);
         private readonly Throttle _agentsThrottle;
         private readonly Throttle _plansThrottle;
+        private readonly Throttle _scratchThrottle;
         // Root + every node of the last projection: O(1) filter for the wildcard handlers. Starts as just the root; the
         // initial projection (run after Start) fills it in.
         private volatile HashSet<Guid> _treeIds;
@@ -1504,6 +1540,7 @@ public sealed partial class DysonRemoteSessionFacade
             _treeIds = [_rootId];
             _agentsThrottle = new Throttle(() => _ = Task.Run(PushAgentsAsync), MetaPanelPushIntervalMs);
             _plansThrottle = new Throttle(() => _ = Task.Run(PushPlansAsync), MetaPanelPushIntervalMs);
+            _scratchThrottle = new Throttle(() => _ = Task.Run(PushScratchAsync), MetaPanelPushIntervalMs);
         }
 
         /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>
@@ -1523,6 +1560,9 @@ public sealed partial class DysonRemoteSessionFacade
                 results.Add(bus.Subscribe<DysonPlansChangedEvent>(
                     DysonBusScopes.WorkDirectory(_workDirectoryId),
                     _ => _plansThrottle.Notify()));
+                results.Add(bus.Subscribe<DysonMetaScratchFilesChangedEvent>(
+                    DysonBusScopes.WorkDirectory(_workDirectoryId),
+                    _ => _scratchThrottle.Notify()));
             }
 
             foreach (var result in results)
@@ -1562,6 +1602,7 @@ public sealed partial class DysonRemoteSessionFacade
             _subscriptions.Clear();
             _agentsThrottle.Dispose();
             _plansThrottle.Dispose();
+            _scratchThrottle.Dispose();
         }
 
         // The root's own events (its streaming activity, todos) are not panel content; its children's are.
@@ -1676,6 +1717,44 @@ public sealed partial class DysonRemoteSessionFacade
             catch (Exception)
             {
                 // The next plan event retries.
+            }
+        }
+
+        private async Task PushScratchAsync()
+        {
+            try
+            {
+                // Serialized like plans: an older list must not overtake a newer one.
+                await _scratchProjecting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_closed)
+                        return;
+
+                    var files = await _owner.ListScratchFilesAsync(_workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                    if (files.IsError)
+                        return;
+
+                    foreach (var subscriber in Snapshot())
+                    {
+                        try
+                        {
+                            subscriber.OnScratch?.Invoke(_workDirectoryId, files.Value);
+                        }
+                        catch (Exception)
+                        {
+                            // See RefreshAsync.
+                        }
+                    }
+                }
+                finally
+                {
+                    _scratchProjecting.Release();
+                }
+            }
+            catch (Exception)
+            {
+                // The next scratch event retries.
             }
         }
 

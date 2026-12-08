@@ -69,7 +69,8 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
                 channel.SessionId,
                 (id, agents) => Publish(new DysonRemoteMetaAgentsEvent(Id.PeerId, id, agents)),
                 (id, plans) => Publish(new DysonRemotePlansEvent(Id.PeerId, id, plans)),
-                ct)
+                ct,
+                (id, files) => Publish(new DysonRemoteScratchEvent(Id.PeerId, id, files)))
             .ConfigureAwait(false);
         if (panel.IsError)
             return Result<IDysonMetaAgentChannel, string>.AsError(panel.Error);
@@ -155,25 +156,8 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
         public Task<Result<PlanDetailDto, string>> GetPlanAsync(long planId, CancellationToken ct) =>
             _facade.GetPlanAsync(WorkDirectoryId, planId, ct);
 
-        public async Task<Result<IReadOnlyList<ScratchFileSummaryDto>, string>> ListScratchAsync(CancellationToken ct)
-        {
-            await using var scope = owner._scopeFactory.CreateAsyncScope();
-            var directories = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
-            if ((await directories.GetAsync(WorkDirectoryId, ct).ConfigureAwait(false)).IsError)
-                return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(UnknownWorkDirectoryError);
-
-            var repo = scope.ServiceProvider.GetRequiredService<IDysonMetaScratchFileRepository>();
-            var listed = await repo.ListAsync(WorkDirectoryId, ct).ConfigureAwait(false);
-            if (listed.IsError)
-                return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(listed.Error);
-
-            IReadOnlyList<ScratchFileSummaryDto> dtos = listed.Value
-                .OrderByDescending(f => f.UpdatedUtc)
-                .ThenByDescending(f => f.Id)
-                .Select(f => new ScratchFileSummaryDto(f.Id, f.Title, AsUtc(f.UpdatedUtc), f.ContentLength))
-                .ToList();
-            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsValue(dtos);
-        }
+        public Task<Result<IReadOnlyList<ScratchFileSummaryDto>, string>> ListScratchAsync(CancellationToken ct) =>
+            _facade.ListScratchFilesAsync(WorkDirectoryId, ct);
 
         public Task<Result<ScratchFileDto, string>> GetScratchAsync(long id, CancellationToken ct) =>
             _facade.GetScratchFileAsync(WorkDirectoryId, id, ct);

@@ -332,8 +332,8 @@ public sealed class DysonRemoteAccessService
             return Result<(string, string, string), string>.AsError("deviceName must be 1-64 characters.");
         if (HasUnsafeChars(name))
             return Result<(string, string, string), string>.AsError("deviceName contains control or bidi characters.");
-        if (platform is not ("android" or "ios"))
-            return Result<(string, string, string), string>.AsError("platform must be \"android\" or \"ios\".");
+        if (platform is not ("android" or "ios" or "desktop"))
+            return Result<(string, string, string), string>.AsError("platform must be \"android\", \"ios\" or \"desktop\".");
         var version = appVersion?.Trim() ?? "";
         if (version.Length > 32 || HasUnsafeChars(version))
             return Result<(string, string, string), string>.AsError("appVersion must be at most 32 printable characters.");

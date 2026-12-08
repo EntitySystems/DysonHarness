@@ -9,7 +9,8 @@ namespace Harness.UI.Remote;
 /// <see cref="DysonRemoteHubConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
 /// message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
 /// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
-/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c> and <c>PlansChanged(workDirectoryId, PlanDto[])</c>.
+/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c>, <c>PlansChanged(workDirectoryId, PlanDto[])</c> and
+/// <c>ScratchChanged(workDirectoryId, ScratchFileSummaryDto[])</c>.
 /// </summary>
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
@@ -63,6 +64,10 @@ public sealed class DysonRemoteHub(
 
     public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
         Unwrap(await facade.ListPlansAsync(workDirectoryId, Context.ConnectionAborted));
+
+    /// <summary>C40. Meta scratch files without bodies, newest first. Errors: <c>unknown_work_directory</c>.</summary>
+    public async Task<IReadOnlyList<ScratchFileSummaryDto>> ListScratchFiles(Guid workDirectoryId) =>
+        Unwrap(await facade.ListScratchFilesAsync(workDirectoryId, Context.ConnectionAborted));
 
     public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
         Unwrap(await facade.GetPlanAsync(workDirectoryId, planId, Context.ConnectionAborted));
@@ -264,7 +269,8 @@ public sealed class DysonRemoteHubConnections : IDisposable
             sessionId,
             (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
             (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            (workDirectoryId, files) => _ = Send(entry, "ScratchChanged", workDirectoryId, files)).ConfigureAwait(false);
         // A panel failure only means no panel feed: the conversation subscription still stands.
         var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;
