@@ -4,6 +4,8 @@ One shared matrix for the Android (`mobile/android`) and iOS (`mobile/ios`) apps
 
 Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason`. Empty means not started. Each app's slices fill in only their own column. A new feature gets a new F-id row in the same change on both apps.
 
+**iOS todo:** the future iOS app's bundle ID is `co.entitysystems.dysonremote` (same as the Android applicationId, registered on Google Play) and its display name is "Dyson Harness Remote".
+
 | Id | Feature | Contract ref | Screens | Android | iOS | Notes |
 | -- | ------- | ------------ | ------- | ------- | --- | ----- |
 | F1 | Discover hosts via mDNS `_dysonharness._tcp`: live list, multiple hosts keyed by TXT `id`, port from SRV | C1 | [S1](LAYOUT.md) | done |  | Android: `NsdManager`, `registerServiceInfoCallback` on API 34+, serial `resolveService` below; multicast lock below T-ext 7 |
