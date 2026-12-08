@@ -303,5 +303,6 @@
   "workdirs_empty_body": "Open a folder in Dyson on the desktop.",
   "workdirs_empty_title": "No work directories",
   "workdirs_switch_host": "Switch desktop",
-  "workdirs_title": "Work directories"
+  "workdirs_title": "Work directories",
+  "conv_sent_by_ai": "Sent by AI"
 }

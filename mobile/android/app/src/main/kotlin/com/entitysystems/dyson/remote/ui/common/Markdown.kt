@@ -17,6 +17,24 @@ internal fun isOpenableLink(uri: String): Boolean {
     return scheme == "http" || scheme == "https"
 }
 
+private val INLINE_CODE = Regex("(?<!`)`([^`\\n]+)`(?!`)")
+private val BREAK_AFTER = Regex("([_/,])")
+
+/**
+ * Inline code spans (`a_long_file_name.mp4`) have no break opportunity, so the renderer clips them at the right edge. Adds a zero-width space
+ * after `_`, `/` and `,` inside each span (outside fenced blocks, which scroll and stay verbatim) so the span wraps there.
+ * ponytail: a copied span carries the invisible spaces; the upgrade is a custom code-span renderer.
+ */
+internal fun softWrapInlineCode(md: String): String {
+    if ('`' !in md) return md
+    var fenced = false
+    return md.lineSequence().joinToString("\n") { line ->
+        if (line.trimStart().startsWith("```") || line.trimStart().startsWith("~~~")) { fenced = !fenced; line }
+        else if (fenced) line
+        else INLINE_CODE.replace(line) { m -> "`" + BREAK_AFTER.replace(m.groupValues[1], "$1\u200B") + "`" }
+    }
+}
+
 /**
  * Markdown renderer wrapper (plan Q4). The library stays behind this file so it can be swapped for an in-house renderer.
  * Server text is rendered as markdown only, never as HTML.
@@ -39,6 +57,6 @@ fun Markdown(content: String, modifier: Modifier = Modifier) {
             text = DysonMarkdownBody,
             paragraph = DysonMarkdownBody,
         )
-        LibMarkdown(content = content, typography = typography, modifier = modifier)
+        LibMarkdown(content = softWrapInlineCode(content), typography = typography, modifier = modifier)
     }
 }

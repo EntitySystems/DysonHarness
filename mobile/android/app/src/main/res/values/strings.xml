@@ -306,4 +306,5 @@
     <string name="workdirs_empty_title">No work directories</string>
     <string name="workdirs_switch_host">Switch desktop</string>
     <string name="workdirs_title">Work directories</string>
+    <string name="conv_sent_by_ai">Sent by AI</string>
 </resources>

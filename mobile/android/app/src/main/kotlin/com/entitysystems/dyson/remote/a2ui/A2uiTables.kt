@@ -5,7 +5,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -52,9 +55,10 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * Slice A4 table group (Table, TableSection, TableRow, TableCell, DataTable, ComparisonTable). Mobile limits: fixed-width columns
- * (120 dp) in one horizontal scroll; `rowSpan` is ignored (the text stays); at most 200 rows and 2000 cells are drawn (not lazy);
- * a header row is styled, not pinned.
+ * Slice A4 table group (Table, TableSection, TableRow, TableCell, DataTable, ComparisonTable). Mobile limits: a table fills the width
+ * it is given and shares it between the columns in proportion to their content (min 80 dp each, [fitColumnWidths]); only when the
+ * columns cannot fit (many columns, or an unbounded parent) do they take a fixed 120 dp and scroll horizontally. `rowSpan` is
+ * ignored (the text stays); at most 200 rows and 2000 cells are drawn (not lazy); a header row is styled, not pinned.
  * ponytail: rows are composed eagerly (server caps 200 rows / 2000 cells); upgrade path: LazyColumn inside a bounded height.
  */
 internal val tableRenderers: Map<String, A2uiRenderer> = mapOf(
@@ -70,6 +74,29 @@ private const val MAX_COLUMNS = 20
 private const val MAX_ROWS = 200
 private const val MAX_CELLS = 2000
 private val CELL_W = 120.dp
+private val MIN_COL_W = 80.dp
+
+/** Width of one cell unit (a colSpan 1 cell) inside a Table built from TableRow/TableCell children. */
+private val LocalCellWidth = compositionLocalOf { CELL_W }
+
+/**
+ * Column widths that add up to [avail], each at least [MIN_COL_W] and the rest shared by [weights]; null when the columns cannot fit
+ * (the caller then uses fixed widths and scrolls). An empty [weights] gives null.
+ */
+internal fun fitColumnWidths(avail: Dp, weights: List<Int>): List<Dp>? {
+    if (weights.isEmpty()) return null
+    // 0.5 dp less than the exact share: per-item px rounding must never push the last column past the edge.
+    val spare = avail - 0.5.dp - MIN_COL_W * weights.size
+    if (spare < 0.dp) return null
+    val total = weights.sum().coerceAtLeast(1)
+    return weights.map { MIN_COL_W + spare * (it.toFloat() / total) }
+}
+
+/** Share of the width a column asks for: the longest of its texts, 6..40 characters. */
+private fun columnWeight(texts: List<String>): Int = (texts.maxOfOrNull { it.length } ?: 0).coerceIn(6, 40)
+
+/** A break opportunity after each underscore, so `NS_MEDIA_RETENTION_FAIL` wraps at `_` and not in the middle of a word. */
+internal fun softWrapTokens(text: String): String = if ('_' in text) text.replace("_", "_\u200B") else text
 
 // ---- pure helpers (port of DysonA2uiTable) --------------------------------------------------------------------------------
 
@@ -162,10 +189,40 @@ private fun Modifier.rowLine(color: Color): Modifier = drawBehind {
 
 @Composable
 private fun CellText(text: String, header: Boolean, align: TextAlign?, modifier: Modifier = Modifier) {
+    // No maxLines/ellipsis: a cell grows to show its text (desktop does not truncate either).
     Text(
-        text, modifier, style = MaterialTheme.typography.bodyMedium, fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-        textAlign = align, maxLines = 4, overflow = TextOverflow.Ellipsis,
+        softWrapTokens(text), modifier, style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal, textAlign = align,
     )
+}
+
+/**
+ * The scroll frame of a table body. [weights] (one per column) give the widths passed to [content]: they fill the available width
+ * when the columns fit, else every column is [CELL_W] and the body scrolls horizontally (also when the parent is unbounded).
+ */
+@Composable
+private fun FitTable(weights: List<Int>, content: @Composable ColumnScope.(List<Dp>) -> Unit) {
+    BoxWithConstraints {
+        val fit = if (constraints.hasBoundedWidth) fitColumnWidths(maxWidth, weights) else null
+        val widths = fit ?: weights.map { CELL_W }
+        val scroll = rememberScrollState()
+        Column(Modifier.testTag("a2ui:TableBody").then(if (fit != null) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll))) { content(widths) }
+    }
+}
+
+/** Columns of a Table made of TableSection/TableRow/TableCell children (a row's `label` is one more); 0 when unknown (templates). */
+private fun A2uiNode.structuredColumns(): Int {
+    fun ids(e: JsonElement?): List<String> = (e as? JsonArray)?.mapNotNull { BindingProp.literal(it) }.orEmpty()
+    fun cells(id: String): Int {
+        val c = componentOf(id) ?: return 0
+        return when (BindingProp.literal(c["component"])) {
+            "TableCell" -> (BindingProp.number(c["colSpan"]) ?: 1.0).let { if (it == floor(it)) it.toInt() else 1 }.coerceIn(1, MAX_COLUMNS)
+            "TableRow" -> (if (BindingProp.literal(c["label"])?.isNotBlank() == true) 1 else 0) + ids(c["children"]).sumOf(::cells)
+            "TableSection" -> ids(c["children"]).maxOfOrNull(::cells) ?: 0
+            else -> 0
+        }
+    }
+    return children().maxOfOrNull { cells(it.id) }?.coerceAtMost(MAX_COLUMNS) ?: 0
 }
 
 @Composable
@@ -190,12 +247,16 @@ private fun TableView(n: A2uiNode) {
     val caption = n.string("caption")
     val line = MaterialTheme.colorScheme.outlineVariant
     OutlinedCard(Modifier.fillMaxWidth().let { if (caption.isNotBlank()) it.semantics { contentDescription = caption } else it }) {
-        Column(Modifier.horizontalScroll(rememberScrollState())) {
-            if (n.has("children")) {
-                val kids = n.children()
-                CompositionLocalProvider(LocalTableHeader provides false) { for (k in kids) n.RenderChild(k) }
+        if (n.has("children")) {
+            val kids = n.children()
+            FitTable(List(n.structuredColumns()) { 1 }) { widths ->
+                CompositionLocalProvider(LocalTableHeader provides false, LocalCellWidth provides (widths.firstOrNull() ?: CELL_W)) {
+                    for (k in kids) n.RenderChild(k)
+                }
                 if (kids.isEmpty()) CellBox(CELL_W) { CellText(n.emptyLabel(), false, null) }
-            } else {
+            }
+        } else {
+            run {
                 val cols = n.entries("columns", MAX_COLUMNS).map { e ->
                     if (e is JsonObject) ColSpec(n.show(e["label"]), alignOf(n.show(e["align"])), n.str(e["componentId"]).ifBlank { null })
                     else ColSpec(display(e, null).text, null, null)
@@ -208,22 +269,28 @@ private fun TableView(n: A2uiNode) {
                     if (cells > MAX_CELLS) break
                     rows.add(row)
                 }
-                if (cols.isNotEmpty()) {
-                    Row(Modifier.background(headerFill()).rowLine(line)) {
-                        for (c in cols) {
-                            CellBox(CELL_W) {
-                                if (c.componentId != null) n.RenderChild(c.componentId) else CellText(c.label, true, c.align, Modifier.semantics { heading() })
+                val count = maxOf(cols.size, rows.maxOfOrNull { it.size } ?: 0)
+                val weights = List(count) { c ->
+                    columnWeight(listOfNotNull(cols.getOrNull(c)?.label) + rows.mapNotNull { it.getOrNull(c) }.map { display(n.valueOf(it), null).text })
+                }
+                FitTable(weights) { widths ->
+                    if (cols.isNotEmpty()) {
+                        Row(Modifier.background(headerFill()).rowLine(line)) {
+                            cols.forEachIndexed { i, c ->
+                                CellBox(widths.getOrElse(i) { CELL_W }) {
+                                    if (c.componentId != null) n.RenderChild(c.componentId) else CellText(c.label, true, c.align, Modifier.semantics { heading() })
+                                }
                             }
                         }
                     }
-                }
-                if (rows.isEmpty()) CellBox(CELL_W) { CellText(n.emptyLabel(), false, null) }
-                for (row in rows) {
-                    Row(Modifier.rowLine(line)) {
-                        row.forEachIndexed { c, cell ->
-                            CellBox(CELL_W) {
-                                val id = (cell as? JsonObject)?.let { n.str(it["componentId"]) }?.ifBlank { null }
-                                if (id != null) n.RenderChild(id) else CellText(display(n.valueOf(cell), null).text, false, cols.getOrNull(c)?.align)
+                    if (rows.isEmpty()) CellBox(CELL_W) { CellText(n.emptyLabel(), false, null) }
+                    for (row in rows) {
+                        Row(Modifier.rowLine(line)) {
+                            row.forEachIndexed { c, cell ->
+                                CellBox(widths.getOrElse(c) { CELL_W }) {
+                                    val id = (cell as? JsonObject)?.let { n.str(it["componentId"]) }?.ifBlank { null }
+                                    if (id != null) n.RenderChild(id) else CellText(display(n.valueOf(cell), null).text, false, cols.getOrNull(c)?.align)
+                                }
                             }
                         }
                     }
@@ -246,7 +313,7 @@ private fun TableRowView(n: A2uiNode) {
     val label = n.string("label")
     CompositionLocalProvider(LocalTableHeader provides header) {
         Row(Modifier.then(if (header) Modifier.background(headerFill()) else Modifier).rowLine(MaterialTheme.colorScheme.outlineVariant)) {
-            if (label.isNotBlank()) CellBox(CELL_W) { CellText(label, true, null) }
+            if (label.isNotBlank()) CellBox(LocalCellWidth.current) { CellText(label, true, null) }
             n.RenderChildren()
         }
     }
@@ -257,7 +324,7 @@ private fun TableCellView(n: A2uiNode) {
     val header = LocalTableHeader.current
     val span = ((n.number("colSpan") ?: 1.0).let { if (it == floor(it)) it.toInt() else 1 }).coerceIn(1, MAX_COLUMNS)
     val inner = n.child()
-    CellBox(CELL_W * span) {
+    CellBox(LocalCellWidth.current * span) {
         if (inner != null) n.RenderChild(inner) else CellText(n.string("text"), header, null)
     }
 }
@@ -294,10 +361,11 @@ private fun DataTableView(n: A2uiNode) {
             )
         }
         OutlinedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.horizontalScroll(rememberScrollState())) {
+            val weights = List(cols.size) { c -> columnWeight(listOf(cols[c].label) + rows.map { it[c].text }) }
+            FitTable(weights) { widths ->
                 Row(Modifier.background(headerFill()).rowLine(line)) {
                     cols.forEachIndexed { i, c ->
-                        CellBox(CELL_W) {
+                        CellBox(widths[i]) {
                             val mark = if (sort != i) "" else if (desc) " ▼" else " ▲"
                             CellText(
                                 c.label + mark, true, c.align,
@@ -310,13 +378,13 @@ private fun DataTableView(n: A2uiNode) {
                     }
                 }
                 if (page.rows.isEmpty()) {
-                    CellBox(CELL_W * cols.size.coerceAtLeast(1)) {
+                    CellBox(widths.fold(0.dp) { a, b -> a + b }.coerceAtLeast(CELL_W)) {
                         CellText(if (query.isNotEmpty()) stringResource(R.string.a2ui_no_rows) else n.emptyLabel(), false, null)
                     }
                 }
                 for (r in page.rows) {
                     Row(Modifier.rowLine(line)) {
-                        cols.forEachIndexed { c, spec -> CellBox(CELL_W) { CellText(rows[r][c].text, false, spec.align) } }
+                        cols.forEachIndexed { c, spec -> CellBox(widths[c]) { CellText(rows[r][c].text, false, spec.align) } }
                     }
                 }
             }
@@ -350,6 +418,9 @@ private fun ComparisonTableView(n: A2uiNode) {
         val title = n.string("title")
         if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
         OutlinedCard(Modifier.fillMaxWidth()) {
+          BoxWithConstraints {
+            // The options share what the frozen feature column leaves; they only scroll when 100 dp each does not fit.
+            val optW = if (options.isEmpty() || !constraints.hasBoundedWidth) 100.dp else maxOf(100.dp, (maxWidth - 112.dp - 0.5.dp) / options.size)
             Row {
                 // Frozen feature column; the options scroll beside it. Rows have one fixed height so both sides line up.
                 Column(Modifier.width(112.dp)) {
@@ -365,7 +436,7 @@ private fun ComparisonTableView(n: A2uiNode) {
                 Column(Modifier.horizontalScroll(rememberScrollState())) {
                     Row(Modifier.background(headerFill()).rowLine(line)) {
                         options.forEachIndexed { i, o ->
-                            Box(Modifier.width(100.dp).height(rowH).background(if (i == highlight) tint else Color.Transparent).padding(8.dp), contentAlignment = Alignment.CenterStart) {
+                            Box(Modifier.width(optW).height(rowH).background(if (i == highlight) tint else Color.Transparent).padding(8.dp), contentAlignment = Alignment.CenterStart) {
                                 CellText(o, true, null)
                             }
                         }
@@ -375,7 +446,7 @@ private fun ComparisonTableView(n: A2uiNode) {
                         Row(Modifier.rowLine(line)) {
                             options.forEachIndexed { i, _ ->
                                 val v = values?.getOrNull(i)
-                                Box(Modifier.width(100.dp).height(rowH).background(if (i == highlight) tint else Color.Transparent).padding(8.dp), contentAlignment = Alignment.CenterStart) {
+                                Box(Modifier.width(optW).height(rowH).background(if (i == highlight) tint else Color.Transparent).padding(8.dp), contentAlignment = Alignment.CenterStart) {
                                     val flag = (v as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.content
                                     when (flag) {
                                         "true" -> Text("✓", color = ok, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { contentDescription = "Yes" })
@@ -388,6 +459,7 @@ private fun ComparisonTableView(n: A2uiNode) {
                     }
                 }
             }
+          }
         }
     }
 }

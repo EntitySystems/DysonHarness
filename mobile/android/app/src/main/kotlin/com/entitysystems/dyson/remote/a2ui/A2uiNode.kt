@@ -269,9 +269,18 @@ internal fun A2uiNodeFrame(node: A2uiNode, modifier: Modifier) {
             }
         }
     }
-    Box(frame) {
+    // propagateMinConstraints: a block frame that the parent pins to a width (Grid cell, fillMaxWidth, Row weight) hands that width on
+    // to the component, so a Stat/Card/Table fills its cell instead of sizing to its content (desktop: block children stretch).
+    // Inline things (Badge, Button, Chip, Text ...) keep their own width.
+    Box(frame, propagateMinConstraints = node.name in FILL_BLOCKS) {
         if (render != null) render(node) else A2uiUnknown(node.name)
     }
 }
 
 private const val ENTER_MS = 250
+
+/** Containers and cards that stretch to the width their parent gives them unless the spec says otherwise. */
+private val FILL_BLOCKS = setOf(
+    "Stat", "StatGroup", "Card", "Section", "Column", "Tabs", "Accordion", "Grid", "Flow", "GridItem", "FlowItem", "CarouselItem",
+    "Table", "DataTable", "ComparisonTable", "KeyValueList",
+)
