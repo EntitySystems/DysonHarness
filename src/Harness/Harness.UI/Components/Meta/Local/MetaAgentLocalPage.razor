@@ -14,6 +14,8 @@
 @inject IDysonPendingUserQuestionRepository PendingQuestions
 @inject DysonDemoScenarioRunner DemoRunner
 @inject DysonVersionControlRegistry Vcs
+@inject IDysonPlanRepository Plans
+@inject IDysonMetaScratchFileRepository Scratch
 
 <PageTitle>Meta agent — @(_workDirectoryName ?? "DysonHarness")</PageTitle>
 
@@ -118,26 +120,33 @@
                                 <button type="button" role="tab"
                                         class="rail-tabs__tab@(_plansTab == MetaPlansTab.Plans ? " rail-tabs__tab--active" : null)"
                                         aria-selected="@(_plansTab == MetaPlansTab.Plans)"
-                                        @onclick="() => _plansTab = MetaPlansTab.Plans">
+                                        @onclick="() => SelectPlansTabAsync(MetaPlansTab.Plans)">
                                     Plans
                                 </button>
                                 <button type="button" role="tab"
                                         class="rail-tabs__tab@(_plansTab == MetaPlansTab.Scratch ? " rail-tabs__tab--active" : null)"
                                         aria-selected="@(_plansTab == MetaPlansTab.Scratch)"
-                                        @onclick="() => _plansTab = MetaPlansTab.Scratch">
+                                        @onclick="() => SelectPlansTabAsync(MetaPlansTab.Scratch)">
                                     Scratch
                                 </button>
                             </div>
                             <div class="rail-tabs__body" role="tabpanel">
                                 @if (_plansTab == MetaPlansTab.Plans)
                                 {
-                                    <MetaPlanList @ref="_planList"
-                                                  WorkDirectoryId="WorkDirectoryId"
-                                                  CanBuildPlans="IsMetaFocused" />
+                                    <MetaPlanList Items="_planItems"
+                                                  Error="@_planError"
+                                                  CanBuildPlans="IsMetaFocused"
+                                                  OnOpen="OpenPlanAsync"
+                                                  OnBuild="BuildPlanAsync"
+                                                  OnRestore="RestorePlanAsync" />
                                 }
                                 else
                                 {
-                                    <MetaScratchList WorkDirectoryId="WorkDirectoryId" />
+                                    <MetaScratchList Items="_scratchItems"
+                                                     Error="@_scratchError"
+                                                     OnOpen="OpenScratchAsync"
+                                                     OnMove="MoveScratchAsync"
+                                                     OnDelete="DeleteScratchAsync" />
                                 }
                             </div>
                         </div>
@@ -377,7 +386,14 @@
     private ModelSlugPicker? _modelPicker;
     private IReadOnlyList<string> _effortModes = [];
     private Guid? _effortModesSlugId;
-    private MetaPlanList? _planList;
+    private IReadOnlyList<PlanDto> _planItems = [];
+    private string? _planError;
+    private IReadOnlyList<ScratchFileSummaryDto> _scratchItems = [];
+    private string? _scratchError;
+    private Guid? _listsBoundId;
+    private bool _planListFocused;
+    private IDisposable? _plansChangedSub;
+    private IDisposable? _scratchChangedSub;
     private MetaChatFeed? _chatFeed;
     private MetaChatComments? _chatComments;
     private bool _commentDockVisible;
@@ -420,7 +436,7 @@
     private bool _imageCaptureBound;
     private bool _dragOver;
     private int _fileInputKey;
-    private DotNetObjectReference<MetaAgent>? _imageCaptureRef;
+    private DotNetObjectReference<MetaAgentLocalPage>? _imageCaptureRef;
 
     /// <summary>Toast gate. Null (not empty) is what clears <c>DysonTransition</c>.</summary>
     private string? BannerError =>
@@ -529,6 +545,8 @@
     protected override async Task OnParametersSetAsync()
     {
         _activeWorkDirectoryId = WorkDirectoryId;
+        // Before the prerender gate: the lists used to load themselves in prerender too.
+        await BindListsAsync();
         // Prerender is a separate instance on every full load (F5, reconnect reload, second window).
         // It must not re-assert this route's work directory over a switch made since, nor start
         // session work with no browser; the interactive instance does both.
@@ -570,6 +588,7 @@
         await RefreshSessionsAsync();
         await EnsureMetaSessionAsync();
         await SyncModelFromHostAsync();
+        await RefreshPlansOnFocusChangeAsync();
     }
 
     /// <summary>
@@ -732,12 +751,209 @@
     private void OnHostChanged(DysonHostStateChangedEvent evt) => _ = InvokeAsync(async () =>
     {
         _sessions = OverlayLiveTitle(_sessions);
-        if ((evt.Kind & PlanRefreshMask) != 0)
-            await (_planList?.RefreshAsync() ?? Task.CompletedTask);
+        if ((evt.Kind & PlanRefreshMask) != 0 && _plansTab == MetaPlansTab.Plans)
+        {
+            _planListFocused = IsMetaFocused;
+            await RefreshPlansAsync();
+        }
+        else
+        {
+            await RefreshPlansOnFocusChangeAsync();
+        }
         await SyncModelFromHostAsync();
         await RefreshRealProviderAsync();
         StateHasChanged();
     });
+
+    /// <summary>
+    /// Plans | Scratch feed. The lists are presentational; this owns the load, the bus refresh
+    /// (<see cref="DysonPlansChangedEvent"/> / <see cref="DysonMetaScratchFilesChangedEvent"/> on the work directory)
+    /// and the actions, exactly as the lists did themselves before.
+    /// </summary>
+    private async Task BindListsAsync()
+    {
+        if (WorkDirectoryId == _listsBoundId)
+            return;
+
+        DisposeListSubscriptions();
+        _listsBoundId = WorkDirectoryId;
+        if (WorkDirectoryId != Guid.Empty)
+        {
+            var scope = DysonBusScopes.WorkDirectory(WorkDirectoryId);
+            var plansSub = Bus.Subscribe<DysonPlansChangedEvent>(scope, OnPlansChanged);
+            if (plansSub.IsSuccess)
+                _plansChangedSub = plansSub.Value;
+
+            var scratchSub = Bus.Subscribe<DysonMetaScratchFilesChangedEvent>(scope, OnScratchChanged);
+            if (scratchSub.IsSuccess)
+                _scratchChangedSub = scratchSub.Value;
+        }
+
+        await RefreshVisibleListAsync();
+    }
+
+    // Only the visible list loads, as before: the hidden one was unmounted.
+    private Task RefreshVisibleListAsync() =>
+        _plansTab == MetaPlansTab.Plans ? RefreshPlansAsync() : RefreshScratchAsync();
+
+    /// <summary>The plan list used to reload whenever its <c>CanBuildPlans</c> parameter flipped.</summary>
+    private async Task RefreshPlansOnFocusChangeAsync()
+    {
+        var focused = IsMetaFocused;
+        if (focused == _planListFocused)
+            return;
+
+        _planListFocused = focused;
+        if (_plansTab == MetaPlansTab.Plans)
+            await RefreshPlansAsync();
+    }
+
+    private void DisposeListSubscriptions()
+    {
+        _plansChangedSub?.Dispose();
+        _plansChangedSub = null;
+        _scratchChangedSub?.Dispose();
+        _scratchChangedSub = null;
+    }
+
+    /// <summary>The lists used to remount (and so reload) on every tab switch.</summary>
+    private Task SelectPlansTabAsync(MetaPlansTab tab)
+    {
+        if (tab == _plansTab)
+            return Task.CompletedTask;
+
+        _plansTab = tab;
+        return RefreshVisibleListAsync();
+    }
+
+    private async Task RefreshPlansAsync()
+    {
+        _planError = null;
+        if (WorkDirectoryId == Guid.Empty)
+        {
+            _planItems = [];
+            return;
+        }
+
+        var list = await Plans.ListAsync(WorkDirectoryId, includeArchived: true);
+        if (list.IsError)
+        {
+            _planError = list.Error;
+            return;
+        }
+
+        _planItems = list.Value.Select(MetaListDtos.ToDto).ToList();
+    }
+
+    private async Task RefreshScratchAsync()
+    {
+        _scratchError = null;
+        if (WorkDirectoryId == Guid.Empty)
+        {
+            _scratchItems = [];
+            return;
+        }
+
+        var list = await Scratch.ListAsync(WorkDirectoryId);
+        if (list.IsError)
+        {
+            _scratchError = list.Error;
+            return;
+        }
+
+        _scratchItems = list.Value.Select(MetaListDtos.ToDto).ToList();
+    }
+
+    private void OnPlansChanged(DysonPlansChangedEvent evt) => _ = InvokeAsync(async () =>
+    {
+        if (evt.WorkDirectoryId != WorkDirectoryId || _plansTab != MetaPlansTab.Plans)
+            return;
+
+        await RefreshPlansAsync();
+        StateHasChanged();
+    });
+
+    private void OnScratchChanged(DysonMetaScratchFilesChangedEvent evt) => _ = InvokeAsync(async () =>
+    {
+        if (evt.WorkDirectoryId != WorkDirectoryId || _plansTab != MetaPlansTab.Scratch)
+            return;
+
+        await RefreshScratchAsync();
+        StateHasChanged();
+    });
+
+    private async Task OpenPlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var opened = await Host.OpenMetaPlanAsync(plan.Id, WorkDirectoryId);
+        if (opened.IsError)
+            _planError = opened.Error;
+    }
+
+    private async Task BuildPlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var built = await Host.PromptMetaPlanBuildAsync(plan.Id, plan.Title);
+        if (built.IsError)
+            _planError = built.Error;
+    }
+
+    /// <summary>Restore, then publish; the PlansChanged subscriber refreshes the list.</summary>
+    private async Task RestorePlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var restored = await Plans.RestoreAsync(plan.Id, WorkDirectoryId);
+        if (restored.IsError)
+        {
+            _planError = restored.Error;
+            return;
+        }
+
+        Bus.Publish(
+            DysonBusScopes.WorkDirectory(WorkDirectoryId),
+            new DysonPlansChangedEvent(WorkDirectoryId, plan.Id));
+    }
+
+    private async Task OpenScratchAsync(ScratchFileSummaryDto file)
+    {
+        _scratchError = null;
+        var opened = await Host.OpenMetaScratchFileAsync(file.Id, WorkDirectoryId);
+        if (opened.IsError)
+            _scratchError = opened.Error;
+    }
+
+    /// <summary>Move, then publish; the scratch-changed subscriber refreshes the list.</summary>
+    private async Task MoveScratchAsync((ScratchFileSummaryDto File, int ToPosition) move)
+    {
+        _scratchError = null;
+        var moved = await Scratch.MoveAsync(move.File.Id, WorkDirectoryId, move.ToPosition);
+        if (moved.IsError)
+        {
+            _scratchError = moved.Error;
+            return;
+        }
+
+        PublishScratchChanged(move.File.Id);
+    }
+
+    /// <summary>Hard delete (no archive); the list confirms first.</summary>
+    private async Task DeleteScratchAsync(ScratchFileSummaryDto file)
+    {
+        _scratchError = null;
+        var deleted = await Scratch.DeleteAsync(file.Id, WorkDirectoryId);
+        if (deleted.IsError)
+        {
+            _scratchError = deleted.Error;
+            return;
+        }
+
+        PublishScratchChanged(file.Id);
+    }
+
+    private void PublishScratchChanged(long id) =>
+        Bus.Publish(
+            DysonBusScopes.WorkDirectory(WorkDirectoryId),
+            new DysonMetaScratchFilesChangedEvent(WorkDirectoryId, id));
 
     private void BindAgentsListSubscriptions()
     {
@@ -1228,6 +1444,8 @@
         UnbindFocusHooks();
         _hostSub?.Dispose();
         _hostSub = null;
+        DisposeListSubscriptions();
+        _listsBoundId = null;
         DisposeAgentsListSubscriptions();
         _agentsListBoundId = null;
         DisposeQuestionsSubscription();

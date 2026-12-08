@@ -189,6 +189,12 @@ public static class DysonUiWebHost
         builder.Services.AddSingleton<DysonSessionRuntimeRegistry>();
         builder.Services.AddSingleton<DysonMessageBus>();
         global::Harness.UI.Remote.DysonRemoteAccessHost.Register(builder.Services, hostingMode);
+        // Master machines (local now; remote peers register themselves later). Local needs the facade registered above.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            builder.Services.AddSingleton<DysonLocalMasterMachine>();
+            builder.Services.AddSingleton<DysonMasterMachineRegistry>();
+        }
         builder.Services.AddSingleton<DysonGitRepoChangePublisher>();
         // Cloud registers no provider: gh would carry the operator's credentials across subjects.
         if (hostingMode == DysonHostingMode.Local)

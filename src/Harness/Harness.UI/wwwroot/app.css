@@ -5481,50 +5481,6 @@ code, .mono {
   white-space: nowrap;
 }
 
-.workdir-switcher {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.workdir-switcher__trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-  font-size: var(--fs-sm);
-  min-height: 34px;
-  padding: 5px 12px 5px 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-sunken);
-  color: var(--text);
-  border-radius: var(--radius-md);
-  transition: background var(--motion) var(--ease), border-color var(--motion) var(--ease), box-shadow var(--motion) var(--ease);
-}
-
-.workdir-switcher__trigger:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
-.workdir-switcher__trigger:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.workdir-switcher__trigger-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workdir-switcher__trigger-caret {
-  color: var(--text-dim);
-  flex-shrink: 0;
-}
-
 .workdir-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -5534,18 +5490,6 @@ code, .mono {
   justify-content: center;
   padding: 24px;
   background: var(--overlay);
-}
-
-.workdir-modal {
-  display: flex;
-  flex-direction: column;
-  width: min(520px, 100%);
-  max-height: min(70vh, 560px);
-  background: var(--surface-glass);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-3);
-  overflow: hidden;
 }
 
 .workdir-modal__header {
@@ -5570,125 +5514,10 @@ code, .mono {
   line-height: 1;
 }
 
-.workdir-modal__search {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-.workdir-modal__search input {
-  width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-2);
-  color: var(--text);
-}
-
-.workdir-modal__search input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
-.workdir-modal__list {
-  flex: 1;
-  overflow: auto;
-  padding: 6px;
-}
-
 .workdir-modal__empty {
   padding: 16px 10px;
   color: var(--text-muted);
   text-align: center;
-}
-
-.workdir-modal__row {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  border-radius: var(--radius-sm);
-}
-
-.workdir-modal__row.is-selected,
-.workdir-modal__row.is-loading {
-  background: var(--accent-soft);
-}
-
-.workdir-modal__row:hover {
-  background: var(--bg-hover);
-}
-
-.workdir-modal__row.is-selected:hover,
-.workdir-modal__row.is-loading:hover {
-  background: var(--accent-soft);
-}
-
-.workdir-modal[aria-busy="true"] .workdir-modal__list,
-.workdir-modal[aria-busy="true"] .workdir-modal__search,
-.workdir-modal[aria-busy="true"] .workdir-modal__footer,
-.workdir-modal[aria-busy="true"] .workdir-modal__close {
-  pointer-events: none;
-}
-
-.workdir-modal__option {
-  flex: 1;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  text-align: left;
-  padding: 8px 10px;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  border-radius: var(--radius-sm);
-}
-
-.workdir-modal__option:disabled {
-  cursor: default;
-}
-
-.workdir-modal__option-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-
-.workdir-modal__option .turn-block__spinner {
-  flex-shrink: 0;
-}
-
-.workdir-modal__option-name {
-  font-weight: 600;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.workdir-modal__option-path {
-  color: var(--text-dim);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.workdir-modal__remove {
-  flex-shrink: 0;
-  align-self: center;
-  margin-right: 4px;
-}
-
-.workdir-modal__settings {
-  flex-shrink: 0;
-  align-self: center;
 }
 
 .workdir-settings-modal {
@@ -5930,14 +5759,6 @@ code, .mono {
 .workdir-settings-editor__json {
   resize: vertical;
   min-height: 180px;
-}
-
-.workdir-modal__footer {
-  display: flex;
-  justify-content: flex-start;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--border);
 }
 
 /* Tools */
@@ -8027,7 +7848,6 @@ code, .mono {
   .plugin-modal,
   .composer-help-modal,
   .prompt-user-dialog,
-  .workdir-modal,
   .file-viewer-modal,
   .toolchain-flow-modal,
   .agent-mode-modal,

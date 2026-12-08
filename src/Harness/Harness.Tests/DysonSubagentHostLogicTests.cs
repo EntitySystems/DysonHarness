@@ -1,5 +1,5 @@
 using DysonHarness;
-using Harness.UI.Components.Pages;
+using Harness.UI.Components.Meta.Local;
 using Harness.UI.UiHost;
 
 namespace Harness.Tests;
@@ -576,11 +576,11 @@ public class DysonSubagentHostLogicTests
         var parent = new StubSession();
         var child = new StubSession();
         parent.RegisterForTest(child);
-        Assert.Empty(MetaAgent.OrderedDirectChildIds(parent));
+        Assert.Empty(MetaAgentLocalPage.OrderedDirectChildIds(parent));
 
         var childId = Guid.NewGuid();
         child.SetPersistenceIdForTest(childId);
-        var ids = MetaAgent.OrderedDirectChildIds(parent);
+        var ids = MetaAgentLocalPage.OrderedDirectChildIds(parent);
         Assert.Equal(childId, Assert.Single(ids));
     }
 

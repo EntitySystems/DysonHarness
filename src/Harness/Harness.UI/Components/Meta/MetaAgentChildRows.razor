@@ -1,5 +1,5 @@
 @namespace Harness.UI.Components.Meta
-@using Harness.UI.Components.Pages
+@using Harness.UI.Components.Meta.Local
 @using Harness.UI.UiHost
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
@@ -7,7 +7,7 @@
 
 @{
     var parent = ResolveParent();
-    IReadOnlyList<Guid> rows = parent is null ? [] : MetaAgent.OrderedDirectChildIds(parent);
+    IReadOnlyList<Guid> rows = parent is null ? [] : MetaAgentLocalPage.OrderedDirectChildIds(parent);
     var parentModelLabel = ParentPersistenceId == Guid.Empty
         ? null
         : Host.GetSubagentCardState(ParentPersistenceId)?.ModelLabel;

@@ -1,4 +1,4 @@
-using Harness.UI.Components.Meta;
+using DysonHarness;
 
 namespace Harness.Tests;
 

@@ -43,6 +43,32 @@ public static class DysonRemoteTxtRecord
         return Result<IReadOnlyDictionary<string, string>, string>.AsValue(txt);
     }
 
+    /// <summary>
+    /// Reads a browsed TXT record (keys are case-insensitive, as in DNS-SD). <c>id</c>, <c>api</c>, <c>tls=1</c> and a 64-hex <c>fp</c>
+    /// are required; <c>name</c> and <c>ver</c> default to "". Does not judge the api number: the connect step gates it.
+    /// </summary>
+    public static Result<DysonPeerInfo, string> TryParse(IReadOnlyDictionary<string, string>? txt)
+    {
+        if (txt is null)
+            return Result<DysonPeerInfo, string>.AsError("TXT record is missing.");
+
+        string? Get(string key) =>
+            txt.FirstOrDefault(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+
+        var id = Get("id")?.Trim();
+        if (string.IsNullOrEmpty(id))
+            return Result<DysonPeerInfo, string>.AsError("TXT 'id' is missing.");
+        if (!int.TryParse(Get("api"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var api) || api < 1)
+            return Result<DysonPeerInfo, string>.AsError("TXT 'api' is missing or invalid.");
+        if (Get("tls") != "1")
+            return Result<DysonPeerInfo, string>.AsError("TXT 'tls' must be 1.");
+        var fp = Get("fp");
+        if (fp is null || fp.Length != 64 || !fp.All(Uri.IsHexDigit))
+            return Result<DysonPeerInfo, string>.AsError("TXT 'fp' must be 64 hex chars.");
+
+        return Result<DysonPeerInfo, string>.AsValue(new DysonPeerInfo(id, Get("name") ?? "", Get("ver") ?? "", api, fp.ToLowerInvariant()));
+    }
+
     /// <summary>Longest prefix of <paramref name="text"/> that fits <paramref name="maxBytes"/> UTF-8 bytes without splitting a char.</summary>
     public static string TruncateUtf8(string text, int maxBytes)
     {
