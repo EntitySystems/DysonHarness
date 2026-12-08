@@ -118,6 +118,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
+import com.entitysystems.dyson.remote.protocol.PendingQuestionDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
 import com.entitysystems.dyson.remote.ui.common.CenteredLoading
 import com.entitysystems.dyson.remote.ui.common.EmptyState
@@ -261,6 +262,8 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
         val plansLabel = stringResource(R.string.meta_panel_tab_plans)
         val agentCount = (state.agents as? Loadable.Ready)?.value?.size
         val planCount = (state.plans as? Loadable.Ready)?.value?.let { splitPlans(it).first.size }
+        val questionsLabel = stringResource(R.string.meta_panel_tab_questions)
+        val questionCount = (state.questions as? Loadable.Ready)?.value?.size
         PrimaryTabRow(selectedTabIndex = state.selectedTab.ordinal, modifier = Modifier.testTag("S10.b"), containerColor = Color.Transparent) {
             Tab(
                 selected = state.selectedTab == MetaTab.Agents,
@@ -273,6 +276,12 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
                 onClick = { actions.onSelectTab(MetaTab.Plans) },
                 text = { Text(tabLabel(plansLabel, planCount), maxLines = 1) },
                 modifier = Modifier.testTag("S10.b.plans"),
+            )
+            Tab(
+                selected = state.selectedTab == MetaTab.Questions,
+                onClick = { actions.onSelectTab(MetaTab.Questions) },
+                text = { Text(tabLabel(questionsLabel, questionCount), maxLines = 1) },
+                modifier = Modifier.testTag("S10.b.questions"),
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -289,6 +298,12 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
                     emptyBody = R.string.meta_plans_empty_body,
                     onRetry = actions.onRetry,
                 ) { plans -> PlansList(plans, actions) }
+                MetaTab.Questions -> TabBody(
+                    data = state.questions,
+                    emptyTitle = R.string.meta_questions_empty_title,
+                    emptyBody = R.string.meta_questions_empty_body,
+                    onRetry = actions.onRetry,
+                ) { questions -> QuestionsList(questions, state, actions) }
             }
         }
     }
@@ -543,6 +558,47 @@ private fun PlansList(plans: List<PlanDto>, actions: MetaPanelActions) {
                 }
             }
             if (showArchived) items(archived, key = { it.id }) { PlanRow(it, actions.onOpenPlan) }
+        }
+    }
+}
+
+// ---- S10.g questions ----
+
+@Composable
+private fun QuestionsList(questions: List<PendingQuestionDto>, state: MetaPanelUiState, actions: MetaPanelActions) {
+    LazyColumn(Modifier.fillMaxSize().testTag("S10.g")) {
+        items(questions, key = { it.question.id }) { row ->
+            val id = row.question.id
+            QuestionRow(row, id == state.expandedQuestion, id in state.questionSubmitting, id in state.questionErrors, actions)
+        }
+    }
+}
+
+/** Title, preview and age; a tap swaps the row for the S7 [QuestionCard] (the same answer UI as in the chat) plus Show in chat. */
+@Composable
+private fun QuestionRow(row: PendingQuestionDto, expanded: Boolean, submitting: Boolean, hasError: Boolean, actions: MetaPanelActions) {
+    val id = row.question.id
+    val expandedState = stringResource(if (expanded) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+    Column(Modifier.fillMaxWidth().testTag("S10.g.row")) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                .semantics { stateDescription = expandedState }
+                .clickable(role = Role.Button) { actions.onToggleQuestion(id) }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            Text(row.question.question, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (row.message.isNotBlank() && row.message != row.question.question) {
+                Text(row.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            relativeTimeText(row.postedUtc)?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+        if (expanded) {
+            QuestionCard(row.question, submitting, hasError, primary = true, onSubmit = { selected, custom -> actions.onAnswerQuestion(id, selected, custom) })
+            TextButton(onClick = { actions.onShowQuestionInChat(row.turnId) }, modifier = Modifier.padding(horizontal = 8.dp).testTag("S10.g.chat")) {
+                Text(stringResource(R.string.meta_question_show_in_chat))
+            }
         }
     }
 }

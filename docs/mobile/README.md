@@ -121,6 +121,14 @@ Plan 462; contract C34–C37 in [docs/remote/README.md](../remote/README.md); LA
 - **Media.** Work-directory images, audio and video reuse the plan 464 path (`A2uiAppMediaHooks` → `WorkImageCache`, `MediaPlayerView`) with the server-issued `@media` token; remote URLs are never loaded. No 3D viewer: `Model3D` is an info card.
 - No new bus topic and no new dependency. iOS: not started (plan 397 on hold); PARITY F48–F52 and the matrix bind the future app.
 
+## Meta panel Questions tab (F53, Android)
+
+Contract C38 (`ListPendingQuestions`) in [docs/remote/README.md](../remote/README.md#meta-panel-additive); LAYOUT S10.g. A third tab after Plans lists the Meta root's open question cards.
+
+- `MetaPanelViewModel` lists them with `ListPendingQuestions` on every (re)connect (next to agents and plans) and keeps them live from the session's `TurnUpserted` pushes (`Topics.session(id)`, passed as `sessionEvents`). A list result older than a push is dropped, like the other tabs. A turn with `questionEmbedded` triggers a re-list because its wire form has no `question`.
+- A row expands into the existing `QuestionCard` (S7); the answer goes through `AnswerQuestion` (`MetaPanelHub.answerQuestion`) and the row is removed on success or "already answered". "Show in chat" sets `scrollToTurn`; `ConversationScreen` scrolls once and calls `onScrolledToTurn`.
+- No new bus topic and no new dependency. An old server without C38 shows an empty tab. iOS: not started (plan 397 on hold); PARITY F53 binds the future app.
+
 ## Background connection and notifications (Android)
 
 Plan 443. Classes live in `background/`; settings are S12 (F34–F37).

@@ -5,7 +5,12 @@ import com.entitysystems.dyson.remote.events.MetaAgentsEvent
 import com.entitysystems.dyson.remote.events.Topics
 import com.entitysystems.dyson.remote.events.PlansEvent
 import com.entitysystems.dyson.remote.hub.ConnState
+import com.entitysystems.dyson.remote.hub.HubEvent
 import com.entitysystems.dyson.remote.hub.HubResult
+import com.entitysystems.dyson.remote.protocol.PendingQuestionDto
+import com.entitysystems.dyson.remote.protocol.QuestionAnswerDto
+import com.entitysystems.dyson.remote.protocol.QuestionDto
+import com.entitysystems.dyson.remote.protocol.TurnDto
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
 import com.entitysystems.dyson.remote.protocol.MetaAgentsDto
 import com.entitysystems.dyson.remote.protocol.PlanDetailDto
@@ -32,7 +37,23 @@ import org.junit.Test
 private fun node(id: String) = AgentNodeDto(id = id, subagentId = 1, agentMode = "Drone", status = "Active")
 private fun plan(id: Long) = PlanDto(id = id, title = "p$id", status = "Draft", updatedUtc = "2026-12-06T08:15:00Z")
 
+private fun pq(id: String, turn: String = "t$id") =
+    PendingQuestionDto(turn, "msg $id", "2026-12-06T08:15:00Z", QuestionDto(id, "Question $id?", listOf("A", "B")))
+private fun qTurn(id: String, answered: Boolean = false, withdrawn: Boolean = false, embedded: Boolean = false) = TurnDto(
+    id = "t$id", kind = "DisplayInfo", assistantText = "msg $id", startedUtc = "2026-12-06T08:15:00Z",
+    question = if (withdrawn || embedded) null else QuestionDto(id, "Question $id?", listOf("A"), answer = if (answered) QuestionAnswerDto(listOf("A"), null, "2026-12-06T08:16:00Z") else null),
+    questionEmbedded = embedded,
+)
+
 private class FakeMetaHub : MetaPanelHub {
+    var questions: HubResult<List<PendingQuestionDto>> = HubResult.Ok(listOf(pq("q1"), pq("q2")))
+    var answerResult: HubResult<Unit> = HubResult.Ok(Unit)
+    override suspend fun listPendingQuestions(sessionId: String): HubResult<List<PendingQuestionDto>> { calls += "questions($sessionId)"; return questions }
+    override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit> {
+        calls += "answer($questionId,${selected.joinToString("|")},$customText)"
+        return answerResult
+    }
+
     val calls = mutableListOf<String>()
     var agents: HubResult<MetaAgentsDto> = HubResult.Ok(MetaAgentsDto(listOf(node("a1"))))
     var plans: HubResult<List<PlanDto>> = HubResult.Ok(listOf(plan(1), plan(2)))
@@ -55,15 +76,18 @@ class MetaPanelViewModelTest {
     private val planEvents = MutableSharedFlow<PlansEvent>(extraBufferCapacity = 16)
     private val conn = MutableStateFlow<ConnState>(ConnState.Connected)
     private val epoch = MutableStateFlow(1)
+    private val sessionEvents = MutableSharedFlow<HubEvent>(extraBufferCapacity = 16)
 
     @Before fun setMain() = Dispatchers.setMain(StandardTestDispatcher())
     @After fun resetMain() = Dispatchers.resetMain()
 
     private fun TestScope.vm(publishStarted: (MetaAgentsEvent.Started) -> Unit = {}): MetaPanelViewModel {
-        val v = MetaPanelViewModel("s1", "wd1", hub, agentEvents, planEvents, conn, epoch, this, publishStarted)
+        val v = MetaPanelViewModel("s1", "wd1", hub, agentEvents, planEvents, conn, epoch, this, publishStarted, sessionEvents = sessionEvents)
         runCurrent()
         return v
     }
+
+    private fun MetaPanelViewModel.questionIds() = ((state.value.questions as Loadable.Ready).value).map { it.question.id }
 
     private fun MetaPanelViewModel.agentIds() = ((state.value.agents as Loadable.Ready).value).map { it.id }
     private fun MetaPanelViewModel.planIds() = ((state.value.plans as Loadable.Ready).value).map { it.id }
@@ -72,7 +96,7 @@ class MetaPanelViewModelTest {
     fun connectSubscribesThenListsBoth() = runTest {
         val v = vm()
         assertEquals("subscribe", hub.calls.first())
-        assertEquals(setOf("agents(s1)", "plans(wd1)"), hub.calls.drop(1).toSet())
+        assertEquals(setOf("agents(s1)", "plans(wd1)", "questions(s1)"), hub.calls.drop(1).toSet())
         assertEquals(listOf("a1"), v.agentIds())
         assertEquals(listOf(1L, 2L), v.planIds())
     }
@@ -126,7 +150,7 @@ class MetaPanelViewModelTest {
         assertEquals(before, hub.calls.size)
         epoch.value = 2
         runCurrent()
-        assertEquals(before + 3, hub.calls.size)
+        assertEquals(before + 4, hub.calls.size)
         assertEquals("subscribe", hub.calls[before])
     }
 
@@ -221,6 +245,97 @@ class MetaPanelViewModelTest {
         agentEvents.tryEmit(MetaAgentsEvent.Snapshot("s1", MetaAgentsDto(listOf(node("a1"), node("x1"), node("x2"), node("x3")))))
         runCurrent()
         assertEquals(listOf("x3"), started.map { it.node.id })
+    }
+
+    // ---- questions (S10.g, C38) ----
+
+    @Test
+    fun questionsAreListedAndCounted() = runTest {
+        val v = vm()
+        assertEquals(listOf("q1", "q2"), v.questionIds())
+    }
+
+    @Test
+    fun aPushedOpenQuestionIsAddedOrReplacedAndAnAnsweredOrWithdrawnOneRemoved() = runTest {
+        val v = vm()
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q3")))
+        runCurrent()
+        assertEquals(listOf("q1", "q2", "q3"), v.questionIds())
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q3")))
+        runCurrent()
+        assertEquals(listOf("q1", "q2", "q3"), v.questionIds())
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q1", answered = true)))
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q2", withdrawn = true)))
+        runCurrent()
+        assertEquals(listOf("q3"), v.questionIds())
+    }
+
+    @Test
+    fun foreignSessionAndUnrelatedTurnsAreIgnored() = runTest {
+        val v = vm()
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("other", qTurn("q9")))
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("plain", withdrawn = true).copy(id = "tx")))
+        runCurrent()
+        assertEquals(listOf("q1", "q2"), v.questionIds())
+    }
+
+    @Test
+    fun anEmbeddedQuestionTurnRelistsInsteadOfDroppingTheRow() = runTest {
+        val v = vm()
+        hub.questions = HubResult.Ok(listOf(pq("q1"), pq("q2"), pq("q4")))
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q4", embedded = true)))
+        runCurrent()
+        assertEquals(listOf("q1", "q2", "q4"), v.questionIds())
+    }
+
+    @Test
+    fun answeringRemovesTheRowAtOnceAndAnAlreadyAnsweredErrorToo() = runTest {
+        val v = vm()
+        v.onToggleQuestion("q1")
+        assertEquals("q1", v.state.value.expandedQuestion)
+        v.onAnswerQuestion("q1", listOf("A"), " ")
+        assertTrue("q1" in v.state.value.questionSubmitting)
+        runCurrent()
+        assertTrue("answer(q1,A,null)" in hub.calls)
+        assertEquals(listOf("q2"), v.questionIds())
+        assertNull(v.state.value.expandedQuestion)
+        assertTrue(v.state.value.questionSubmitting.isEmpty())
+        hub.answerResult = HubResult.Failed("HubException: PostUserQuestion: already answered.")
+        v.onAnswerQuestion("q2", listOf("B"), null)
+        runCurrent()
+        assertTrue(v.questionIds().isEmpty())
+    }
+
+    @Test
+    fun aFailedAnswerKeepsTheRowAndFlagsAnError() = runTest {
+        val v = vm()
+        hub.answerResult = HubResult.Failed("boom")
+        v.onAnswerQuestion("q1", listOf("A"), null)
+        runCurrent()
+        assertEquals(listOf("q1", "q2"), v.questionIds())
+        assertEquals(setOf("q1"), v.state.value.questionErrors)
+        assertTrue(v.state.value.questionSubmitting.isEmpty())
+    }
+
+    @Test
+    fun anOldServerWithoutC38LeavesTheTabEmptyNotFailed() = runTest {
+        hub.questions = HubResult.Failed("Method does not exist.")
+        val v = vm()
+        assertEquals(Loadable.Ready(emptyList<PendingQuestionDto>()), v.state.value.questions)
+        hub.questions = HubResult.Failed("boom")
+        v.onRetry(); runCurrent()
+        assertEquals(Loadable.Ready(emptyList<PendingQuestionDto>()), v.state.value.questions)
+    }
+
+    @Test
+    fun showInChatClosesThePanelAndAsksForTheScroll() = runTest {
+        val v = vm()
+        v.onTogglePanel()
+        v.onShowQuestionInChat("tq1")
+        assertEquals("tq1", v.state.value.scrollToTurn)
+        assertTrue(!v.state.value.panelOpen)
+        v.onScrolledToTurn()
+        assertNull(v.state.value.scrollToTurn)
     }
 
     @Test

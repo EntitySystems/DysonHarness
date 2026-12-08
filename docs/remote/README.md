@@ -104,6 +104,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
+- New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)).
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -144,7 +145,7 @@ Server to client:
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
-- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Pending questions show as a `question` without an `answer`. A Meta root's open cards are listed by `ListPendingQuestions` ([C38](#meta-panel-additive)).
 
 ### Meta panel (additive)
 
@@ -179,6 +180,17 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
   - `buildAgentId?`: the GUID of the agent building the plan, while one is.
 
+**Questions (C38)**
+- `ListPendingQuestions(sessionId)` returns `[PendingQuestionDto]` for a **Meta root**; any other session fails with a `HubException` `not_meta_session`, an unknown one with `unknown_session`. It is additive (`api` stays 1); an old server answers "method does not exist".
+- `PendingQuestionDto` is `{ turnId, message, postedUtc, question }`:
+  - `turnId`: the chat turn that holds the card (the scroll target of "Show in chat").
+  - `message`: the turn's text, trimmed and capped at 400 chars. May be empty.
+  - `postedUtc`: the turn's start time (UTC).
+  - `question`: the same `QuestionDto` as `TurnDto.question` (never has an `answer` here).
+- It lists the unanswered, not withdrawn question cards (secure-data requests excluded; cards drawn inside an A2UI surface are included), **oldest first**.
+- No new event. Live changes are the usual `TurnUpserted` on the subscribed session: a turn with an open `question` adds or replaces the row (by `question.id`), one with an `answer` or without a `question` removes it. A turn with `questionEmbedded` has no `question` on the wire, so re-list instead.
+- Fixture: `hub-pending-questions.json`.
+
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
 - `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22) is sent when a plan is created, edited, changes status, starts a build, is archived or restored, or is deleted.
@@ -191,7 +203,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 
 **Reconnect resync** (extends checklist item 8):
 1. `Subscribe(sessionId)` first.
-2. Then `ListMetaAgents(sessionId)` and `ListPlans(workDirectoryId)`.
+2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)` and `ListPendingQuestions(sessionId)`.
 3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
    Invocation results are not ordered with server pushes, so a list result can arrive after a newer push. A client must therefore drop a list result when a push snapshot for the same list arrived while the list call was in flight.
 

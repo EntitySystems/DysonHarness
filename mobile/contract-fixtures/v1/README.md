@@ -31,6 +31,7 @@ Shared JSON samples that both apps' unit tests decode (Android: JUnit, iOS: XCTe
 | `hub-session-status.json` | `SessionStatus` payload object `{ status, isBusy, queuedCount }` | Server to client |
 | `hub-event-turn-upserted.json` | `TurnUpserted` event arguments array `[sessionId, TurnDto]` | Server to client |
 | `hub-event-session-status.json` | `SessionStatus` event arguments array `[sessionId, { status, isBusy, queuedCount }]` | Server to client |
+| `hub-pending-questions.json` | hub `ListPendingQuestions(sessionId)` result: two `{ turnId, message, postedUtc, question }` items, oldest first (a single-select with a custom answer, and a multi-select without), one with an unknown `futureField` | Meta panel Questions tab (C38, F53) |
 | `hub-meta-agents.json` | hub `ListMetaAgents()` result `{ agents }`: two-level tree, top level newest first (`subagentId` 3, then 1), a running node with `modelLabel`, `activity` and todo counts, a persisted node with no live fields, a node with no `title`, nodes with empty `children` | Meta panel (C21) |
 | `hub-plans.json` | hub `ListPlans()` result: one plan per status (`Draft`, `Building` with `buildAgentId`, `Completed`, `Stale`) plus one archived (`archivedUtc`), newest `updatedUtc` first, `id` as a JSON number | Meta panel (C22) |
 | `hub-plan.json` | hub `GetPlan()` result: a `PlanDto` plus `markdown` | Meta panel (C22) |

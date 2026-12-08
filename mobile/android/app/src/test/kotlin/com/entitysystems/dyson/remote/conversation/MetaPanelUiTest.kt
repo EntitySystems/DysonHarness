@@ -22,7 +22,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.protocol.AgentNodeDto
+import com.entitysystems.dyson.remote.protocol.PendingQuestionDto
 import com.entitysystems.dyson.remote.protocol.PlanDto
+import com.entitysystems.dyson.remote.protocol.QuestionDto
 import com.entitysystems.dyson.remote.ui.common.BannerState
 import com.entitysystems.dyson.remote.ui.theme.DysonTheme
 import org.junit.Assert.assertEquals
@@ -49,6 +51,9 @@ private fun agent(
 private fun plan(id: Long, status: String = "Draft", archived: Boolean = false) =
     PlanDto(id, "Plan $id", status, "2026-12-06T08:15:00Z", if (archived) "2026-11-28T12:00:00Z" else null)
 
+private fun pendingQ(id: String) =
+    PendingQuestionDto("turn-$id", "Body of $id", "2026-12-06T08:15:00Z", QuestionDto(id, "Which one for $id?", listOf("Alpha", "Beta")))
+
 private class Recorder {
     val calls = mutableListOf<String>()
     val actions = MetaPanelActions(
@@ -61,6 +66,9 @@ private class Recorder {
         onOpenPlan = { calls += "open:${it.id}" },
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
+        onToggleQuestion = { calls += "qtoggle:$it" },
+        onAnswerQuestion = { id, sel, custom -> calls += "answer:$id:${sel.joinToString("|")}:$custom" },
+        onShowQuestionInChat = { calls += "qchat:$it" },
         onOpenAgent = { calls += "agent:${it.id}" },
         onCommentStart = { _, text, _, _ -> calls += "cstart:$text" },
         onCommentHeader = { calls += "cheader" },
@@ -311,6 +319,35 @@ class MetaPanelUiTest {
         panel(MetaPanelUiState(agents = Loadable.Failed))
         compose.onNodeWithText("Retry").performClick()
         assertEquals(listOf("retry"), rec.calls)
+    }
+
+    @Test
+    fun questionsTabShowsTheCountAndRowsAndToggles() {
+        val qs = Loadable.Ready(listOf(pendingQ("a"), pendingQ("b")))
+        panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = qs))
+        compose.onNodeWithText("Questions (2)").assertIsDisplayed()
+        compose.onAllNodesWithTag("S10.g.row").assertCountEquals(2)
+        compose.onAllNodesWithTag("S7").assertCountEquals(0)
+        compose.onNodeWithText("Which one for a?").performClick()
+        assertEquals(listOf("qtoggle:a"), rec.calls)
+    }
+
+    @Test
+    fun anExpandedQuestionReusesTheQuestionCardAndSubmitsAndOffersShowInChat() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(listOf(pendingQ("a"))), expandedQuestion = "a"))
+        compose.onAllNodesWithTag("S7").assertCountEquals(1)
+        compose.onNodeWithText("Alpha").performClick()
+        compose.onNodeWithTag("S7.e").performClick()
+        assertEquals(listOf("answer:a:Alpha:null"), rec.calls)
+        compose.onNodeWithTag("S10.g.chat").performScrollTo().performClick()
+        assertEquals("qchat:turn-a", rec.calls.last())
+    }
+
+    @Test
+    fun questionsEmptyStateAndTabCountWhileLoading() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(emptyList())))
+        compose.onNodeWithText("No open questions").assertIsDisplayed()
+        compose.onNodeWithText("Questions (0)").assertIsDisplayed()
     }
 
     @Test

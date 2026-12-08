@@ -365,6 +365,15 @@ fun ConversationScreen(
     val onComment: ((String, Boolean, String) -> Unit)? =
         if (meta != null && meta.state.commentsEnabled && !readOnly) { turnId, fromAgent, text -> meta.actions.onCommentStart(CommentTarget.Session, text, turnId, fromAgent) } else null
     val busy = state.isBusy
+    // S10.g Show in chat: scroll to the question's turn once (the panel already closed itself); a turn outside the loaded page is skipped.
+    val scrollTarget = meta?.state?.scrollToTurn
+    LaunchedEffect(scrollTarget) {
+        if (scrollTarget == null) return@LaunchedEffect
+        val chips = if (onAgentChip != null) state.agentChips else emptyList()
+        val index = feedEntries(state, chips, showToolLog = false).indexOfFirst { it.key == "t-$scrollTarget" }
+        if (index >= 0) listState.scrollToItem(index + if (state.hasMore) 1 else 0)
+        meta?.actions?.onScrolledToTurn?.invoke()
+    }
     // The first load lands at the newest turn; later growth follows only while the user is at the bottom.
     val openCardId by remember(state.turns, state.submitting) {
         derivedStateOf {

@@ -195,6 +195,9 @@ public sealed record QuestionDto(
 
 public sealed record QuestionAnswerDto(IReadOnlyList<string> Selected, string? CustomText, DateTime AnsweredUtc);
 
+/// <summary>C38: one open question card of a Meta root. <see cref="TurnId"/> is the card's turn (scroll target); <see cref="Message"/> is its bubble text (capped).</summary>
+public sealed record PendingQuestionDto(Guid TurnId, string Message, DateTime PostedUtc, QuestionDto Question);
+
 /// <summary>
 /// One agent of a Meta root's tree. <see cref="Status"/> is the <see cref="DysonSessionStatus"/> name;
 /// <see cref="ModelLabel"/>, <see cref="Activity"/> and the todo counts exist only for live nodes.
