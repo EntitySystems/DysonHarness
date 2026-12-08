@@ -114,12 +114,24 @@ public sealed class DysonLanHubTransport : IDysonPeerTransport
             await channel.DisposeAsync().ConfigureAwait(false);
             return Result<IDysonPeerChannel, string>.AsError(
                 check.Mismatch ? IdentityChangedError
-                : ex.Message.Contains("401", StringComparison.Ordinal) ? UnauthorizedError
+                : IsUnauthorized(ex) ? UnauthorizedError
                 : UnreachableError);
         }
 
         channel.MarkConnected();
         return Result<IDysonPeerChannel, string>.AsValue(channel);
+    }
+
+    /// <summary>A 401 from the peer: the typed status when the failure carries one, else the message (the WebSocket upgrade only reports it as text).</summary>
+    internal static bool IsUnauthorized(Exception? ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized })
+                return true;
+        }
+
+        return ex?.Message.Contains("401", StringComparison.Ordinal) == true;
     }
 
     private static SocketsHttpHandler NewHandler(PinCheck pin) => new()
@@ -162,7 +174,7 @@ public sealed class DysonLanHubTransport : IDysonPeerTransport
 
         public TimeSpan? NextRetryDelay(RetryContext retryContext)
         {
-            if (retryContext.RetryReason?.Message.Contains("401", StringComparison.Ordinal) == true)
+            if (IsUnauthorized(retryContext.RetryReason))
                 AuthRejected = true;
             if (AuthRejected || Stopped || Check?.Mismatch == true)
                 return null;

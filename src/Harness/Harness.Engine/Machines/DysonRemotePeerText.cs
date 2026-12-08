@@ -18,6 +18,7 @@ public static class DysonRemotePeerText
         DysonLanHubTransport.UnauthorizedError => "That PC rejected this one's token. Pair again.",
         DysonRemotePeerConnector.SelfPeerError => "That is this PC.",
         DysonRemotePeerConnector.NoTransportError => "No way to connect to that address.",
+        DysonRemotePeerConnector.FingerprintMismatchError => "That PC's certificate is not the one you confirmed. Nothing was sent. Check the address and try again.",
         DysonPeerPairingClient.DeniedError => "The other PC denied the pairing request.",
         DysonPeerPairingClient.ExpiredError => "The pairing request expired before it was approved.",
         DysonPeerPairingClient.CancelledError => "Pairing cancelled.",

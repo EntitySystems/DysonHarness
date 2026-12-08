@@ -499,6 +499,8 @@
     private bool _loading;
     private bool _disposed;
     private (Guid PeerId, Guid WorkDirectoryId) _loadedFor;
+    // Bumped by every (re)load start and by dispose; a load whose generation is no longer current drops what it opened.
+    private int _gen;
 
     private AgentNodeDto? _logAgent;
     private IAsyncDisposable? _logLease;
@@ -574,13 +576,18 @@
         if (!RendererInfo.IsInteractive || _loadedFor == (PeerId, WorkDirectoryId))
             return;
         _loadedFor = (PeerId, WorkDirectoryId);
+        var gen = ++_gen;
         // A remote page owns no local work directory: local focus hooks must not act on it.
         Host.Focus?.SetActive(null);
         await TeardownAsync();
+        if (gen != _gen)
+            return;
         // Q10: the next startup reopens this page when the PC connects in time (cleared by any local work directory pick).
         await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", DysonRemoteTurnMapper.FormatRestoreKey(PeerId, WorkDirectoryId));
+        if (gen != _gen)
+            return;
         BindPeerEvents();
-        await LoadAsync();
+        await LoadAsync(gen);
     }
 
     private void BindPeerEvents()
@@ -633,7 +640,7 @@
             _subs.Add(sub.Value);
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(int gen)
     {
         if (_registry is null)
         {
@@ -653,7 +660,7 @@
                 _state = DysonMachineConnectionState.Connecting;
                 StateHasChanged();
                 var connected = await Task.Run(() => connector.ConnectAsync(PeerId));
-                if (_disposed)
+                if (gen != _gen)
                     return;
                 if (connected.IsError)
                 {
@@ -672,15 +679,16 @@
                 return;
             }
 
-            await OpenAsync(machine.Value);
+            await OpenAsync(machine.Value, gen);
         }
         finally
         {
-            _loading = false;
+            if (gen == _gen)
+                _loading = false;
         }
     }
 
-    private async Task OpenAsync(IDysonMasterMachine machine)
+    private async Task OpenAsync(IDysonMasterMachine machine, int gen)
     {
         _machine = machine;
         _machineName = machine.DisplayName;
@@ -698,8 +706,10 @@
             return (dirs, opened, (Result<ConversationDto, string>?)page, (Result<IAsyncDisposable, string>?)lease);
         });
 
-        if (_disposed)
+        if (gen != _gen)
         {
+            if (loaded.Item4 is { IsSuccess: true } staleLease)
+                await staleLease.Value.DisposeAsync();
             if (loaded.opened.IsSuccess)
                 await loaded.opened.Value.DisposeAsync();
             return;
@@ -728,9 +738,15 @@
         _tree = new DysonLazyDirectoryTree(machine.Files, WorkDirectoryId);
         if (_filesTab)
             await ExpandAsync("");
+        if (gen != _gen)
+            return;
         await RefreshPanelAsync();
+        if (gen != _gen)
+            return;
         var channel = _channel;
         var model = await Task.Run(() => channel.GetModelAsync(CancellationToken.None));
+        if (gen != _gen)
+            return;
         // model_switch_unsupported (or any failure) hides the picker.
         _model = model.IsSuccess ? model.Value : null;
     }
@@ -744,7 +760,8 @@
             await channel.ListPlansAsync(CancellationToken.None),
             await channel.ListScratchAsync(CancellationToken.None),
             await channel.ListPendingQuestionsAsync(CancellationToken.None)));
-        if (_disposed)
+        // A reopen or dispose replaced the channel meanwhile: these lists belong to the old one.
+        if (_disposed || !ReferenceEquals(_channel, channel))
             return;
         if (pending.IsSuccess)
             _pending = pending.Value;
@@ -814,23 +831,31 @@
         // A full reconnect registers a new machine; the old channel is dead, so open again.
         if (_registry.Get(DysonMachineId.Remote(PeerId)) is { IsSuccess: true } m && !ReferenceEquals(m.Value, _machine))
         {
+            // Claim the generation before the first await: a second Connected event that lands meanwhile supersedes this
+            // reopen instead of interleaving with it.
+            var gen = ++_gen;
             await DisposeChannelAsync();
-            await OpenAsync(m.Value);
+            if (gen != _gen)
+                return;
+            await OpenAsync(m.Value, gen);
             StateHasChanged();
         }
     }
 
     private async Task ReconnectAsync()
     {
+        var gen = ++_gen;
         await DisposeChannelAsync();
-        await LoadAsync();
+        if (gen != _gen)
+            return;
+        await LoadAsync(gen);
     }
 
     private async Task ReloadAsync()
     {
         if (_machine is null)
         {
-            await LoadAsync();
+            await LoadAsync(++_gen);
             return;
         }
 
@@ -1439,6 +1464,7 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        _gen++;
         if (_captureBound)
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.detachImageCapture", _shell);
         _selfRef?.Dispose();

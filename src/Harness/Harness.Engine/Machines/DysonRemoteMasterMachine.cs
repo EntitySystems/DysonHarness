@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
 
 namespace DysonHarness;
 
@@ -21,6 +22,12 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
     private const int CatchUpPageLimit = 200;
     private const int MaxCursorTurns = 500;
 
+    // A re-Subscribe after a reconnect can lose a race with the connection dropping again; retry a few times before giving up.
+    private static readonly TimeSpan[] ResubscribeBackoff = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)];
+
+    // Uploads outlive the 30 s default HTTP timeout; they get a per-request cap instead.
+    private static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(15);
+
     private readonly Guid _peerId;
     private readonly DysonPeerEndpoint _endpoint;
     private readonly string _pin;
@@ -31,11 +38,14 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
     private readonly List<IDisposable> _handlers = [];
     private readonly object _gate = new();
     private readonly Dictionary<Guid, int> _subscriptions = [];
+    private readonly Dictionary<Guid, Task<VoidResult<string>>> _subscribing = [];
     private readonly Dictionary<Guid, Cursor> _cursors = [];
     private readonly List<RemoteChannel> _channels = [];
     private readonly SemaphoreSlim _catchUpLock = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private HttpMessageInvoker? _http;
+    private readonly ILogger? _logger;
+    private readonly Lazy<HttpMessageInvoker> _http;
+    private readonly Lazy<HttpMessageInvoker> _uploadHttp;
     private int _state = (int)DysonMachineConnectionState.Connected;
     private int _disposed;
     private bool _wasLost;
@@ -48,7 +58,8 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         string token,
         IDysonPeerTransport transport,
         IDysonPeerChannel channel,
-        DysonMessageBus? bus = null)
+        DysonMessageBus? bus = null,
+        ILogger? logger = null)
     {
         if (peerId == Guid.Empty)
             throw new ArgumentException("A remote machine needs a peer id.", nameof(peerId));
@@ -60,6 +71,15 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _channel = channel ?? throw new ArgumentNullException(nameof(channel));
         _bus = bus;
+        _logger = logger;
+        _http = new Lazy<HttpMessageInvoker>(() => _transport.CreateHttp(_endpoint, _pin));
+        _uploadHttp = new Lazy<HttpMessageInvoker>(() =>
+        {
+            var http = _transport.CreateHttp(_endpoint, _pin);
+            if (http is HttpClient client)
+                client.Timeout = Timeout.InfiniteTimeSpan;
+            return http;
+        });
         Files = new RemoteBrowser(this);
 
         _handlers.Add(_channel.On("TurnUpserted", [typeof(Guid), typeof(TurnDto)], args =>
@@ -144,7 +164,10 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         foreach (var handler in _handlers)
             handler.Dispose();
         await _channel.DisposeAsync().ConfigureAwait(false);
-        _http?.Dispose();
+        if (_http.IsValueCreated)
+            _http.Value.Dispose();
+        if (_uploadHttp.IsValueCreated)
+            _uploadHttp.Value.Dispose();
         SetState(State is DysonMachineConnectionState.RePairNeeded or DysonMachineConnectionState.IdentityChanged
             ? State
             : DysonMachineConnectionState.Offline);
@@ -189,24 +212,57 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
 
     internal async Task<VoidResult<string>> AcquireAsync(Guid sessionId, CancellationToken ct)
     {
-        bool first;
+        // The first holder subscribes; later holders share its in-flight task, so none reports success before the Subscribe landed.
+        TaskCompletionSource<VoidResult<string>>? mine = null;
+        Task<VoidResult<string>>? shared;
         lock (_gate)
         {
-            _subscriptions[sessionId] = _subscriptions.GetValueOrDefault(sessionId) + 1;
-            first = _subscriptions[sessionId] == 1;
+            var count = _subscriptions.GetValueOrDefault(sessionId) + 1;
+            _subscriptions[sessionId] = count;
+            if (!_subscribing.TryGetValue(sessionId, out shared) && count == 1)
+            {
+                mine = new TaskCompletionSource<VoidResult<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _subscribing[sessionId] = mine.Task;
+            }
         }
 
-        if (!first)
-            return VoidResult<string>.Success;
-
-        var subscribed = await _channel.InvokeAsync<object>("Subscribe", [sessionId], ct).ConfigureAwait(false);
-        if (subscribed.IsError)
+        if (mine is null)
         {
-            Release(sessionId, unsubscribe: false);
-            return VoidResult<string>.AsError(subscribed.Error);
+            if (shared is null)
+                return VoidResult<string>.Success;
+            VoidResult<string> theirs;
+            try
+            {
+                theirs = await shared.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                theirs = VoidResult<string>.AsError("cancelled");
+            }
+
+            if (theirs.IsError)
+                Release(sessionId, unsubscribe: false);
+            return theirs;
         }
 
-        return VoidResult<string>.Success;
+        VoidResult<string> result;
+        try
+        {
+            var subscribed = await _channel.InvokeAsync<object>("Subscribe", [sessionId], ct).ConfigureAwait(false);
+            result = subscribed.IsError ? VoidResult<string>.AsError(subscribed.Error) : VoidResult<string>.Success;
+        }
+        catch (OperationCanceledException)
+        {
+            result = VoidResult<string>.AsError("cancelled");
+        }
+
+        if (result.IsError)
+            Release(sessionId, unsubscribe: false);
+        // Complete before removing: a holder arriving in between still sees the (failed) task, never a false success.
+        mine.SetResult(result);
+        lock (_gate)
+            _subscribing.Remove(sessionId);
+        return result;
     }
 
     internal void Release(Guid sessionId, bool unsubscribe = true)
@@ -266,25 +322,38 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
 
             foreach (var sessionId in sessions)
             {
-                if ((await _channel.InvokeAsync<object>("Subscribe", [sessionId], ct).ConfigureAwait(false)).IsError)
+                if (!await ResubscribeAsync(sessionId, ct).ConfigureAwait(false))
                     continue;
 
                 Guid? since;
                 lock (_gate)
                     since = _cursors.GetValueOrDefault(sessionId)?.SinceId();
+
+                // No cursor yet (nothing was pushed before the drop): the newest page is the replay.
+                if (since is null)
+                {
+                    var tail = await _channel.InvokeAsync<ConversationDto>(
+                        "GetConversation", [sessionId, null, null, CatchUpPageLimit], ct).ConfigureAwait(false);
+                    if (tail.IsSuccess)
+                        PublishTurns(sessionId, tail.Value.Turns);
+                    continue;
+                }
+
+                var seen = new HashSet<Guid>();
                 while (since is { } from && !ct.IsCancellationRequested)
                 {
                     var page = await _channel.InvokeAsync<ConversationDto>(
                         "GetConversation", [sessionId, null, from, CatchUpPageLimit], ct).ConfigureAwait(false);
                     if (page.IsError || page.Value.Turns.Count == 0)
                         break;
-                    foreach (var turn in page.Value.Turns)
-                    {
-                        Track(sessionId, turn);
-                        Publish(new DysonRemoteTurnUpsertedEvent(_peerId, sessionId, turn));
-                    }
+                    PublishTurns(sessionId, page.Value.Turns);
 
-                    since = page.Value.HasMore ? page.Value.Turns[^1].Id : null;
+                    // A page that repeats what was already replayed, or ends where it started, would loop forever.
+                    var last = page.Value.Turns[^1].Id;
+                    var added = page.Value.Turns.Count(t => seen.Add(t.Id));
+                    if (added == 0 || last == from)
+                        break;
+                    since = page.Value.HasMore ? last : null;
                 }
             }
 
@@ -297,6 +366,32 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         finally
         {
             _catchUpLock.Release();
+        }
+    }
+
+    private async Task<bool> ResubscribeAsync(Guid sessionId, CancellationToken ct)
+    {
+        string error = "";
+        for (var attempt = 0; attempt <= ResubscribeBackoff.Length; attempt++)
+        {
+            var subscribed = await _channel.InvokeAsync<object>("Subscribe", [sessionId], ct).ConfigureAwait(false);
+            if (subscribed.IsSuccess)
+                return true;
+            error = subscribed.Error;
+            if (attempt < ResubscribeBackoff.Length)
+                await Task.Delay(ResubscribeBackoff[attempt], ct).ConfigureAwait(false);
+        }
+
+        _logger?.LogWarning("Peer {PeerId}: could not re-subscribe session {SessionId} after reconnect: {Error}", _peerId, sessionId, error);
+        return false;
+    }
+
+    private void PublishTurns(Guid sessionId, IReadOnlyList<TurnDto> turns)
+    {
+        foreach (var turn in turns)
+        {
+            Track(sessionId, turn);
+            Publish(new DysonRemoteTurnUpsertedEvent(_peerId, sessionId, turn));
         }
     }
 
@@ -427,10 +522,11 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", owner._token);
 
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(UploadTimeout);
             try
             {
-                var http = owner._http ??= owner._transport.CreateHttp(owner._endpoint, owner._pin);
-                using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+                using var response = await owner._uploadHttp.Value.SendAsync(request, timeout.Token).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.Created)
                 {
                     var staged = await response.Content.ReadFromJsonAsync<RemoteUploadDto>(UploadJson, ct).ConfigureAwait(false);
@@ -582,7 +678,7 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
             HttpResponseMessage response;
             try
             {
-                var http = owner._http ??= owner._transport.CreateHttp(owner._endpoint, owner._pin);
+                var http = owner._http.Value;
                 response = http is HttpClient client
                     ? await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false)
                     : await http.SendAsync(request, ct).ConfigureAwait(false);

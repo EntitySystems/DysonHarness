@@ -379,7 +379,23 @@ public static class DysonUiWebHost
             app.Lifetime.ApplicationStarted.Register(() =>
             {
                 if (app.Services.GetService<DysonRemotePeerConnector>() is { } connector)
-                    _ = Task.Run(() => connector.AutoReconnectAsync(app.Lifetime.ApplicationStopping));
+                {
+                    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DysonHarness.RemotePeers");
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await connector.AutoReconnectAsync(app.Lifetime.ApplicationStopping);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogError(ex, "Auto-reconnect of paired PCs failed.");
+                        }
+                    });
+                }
             });
         }
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace DysonHarness;
 
@@ -27,7 +28,7 @@ public sealed record DysonRemotePeerView(
 /// <see cref="DysonMasterMachineRegistry"/> and <see cref="DysonRemoteMachineStateEvent"/> in step. Tokens are sealed in
 /// <c>remote_peers</c> and only held in memory by the connected machine.
 /// Errors: <c>unknown_peer</c>, <c>repair_needed</c>, <c>identity_changed</c>, <c>unreachable</c>, <c>unsupported_api</c>,
-/// <c>self_peer</c>, <c>no_transport</c>, plus the pairing errors of <see cref="DysonPeerPairingClient"/>.
+/// <c>self_peer</c>, <c>no_transport</c>, <c>fingerprint_mismatch</c>, plus the pairing errors of <see cref="DysonPeerPairingClient"/>.
 /// </summary>
 public sealed class DysonRemotePeerConnector : IAsyncDisposable
 {
@@ -35,6 +36,7 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
     public const string RePairNeededError = "repair_needed";
     public const string SelfPeerError = "self_peer";
     public const string NoTransportError = "no_transport";
+    public const string FingerprintMismatchError = "fingerprint_mismatch";
     public const int SupportedApi = 1;
 
     private static readonly TimeSpan[] Backoff =
@@ -49,6 +51,7 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
     private readonly DysonRemotePeerTokenSealer _sealer;
     private readonly DysonMasterMachineRegistry _registry;
     private readonly DysonMessageBus? _bus;
+    private readonly ILogger? _logger;
     private readonly DysonRemotePeerConnectorOptions _options;
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _gates = new();
     private readonly ConcurrentDictionary<Guid, DysonMachineConnectionState> _states = new();
@@ -63,7 +66,8 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
         DysonRemotePeerTokenSealer sealer,
         DysonMasterMachineRegistry registry,
         DysonRemotePeerConnectorOptions options,
-        DysonMessageBus? bus = null)
+        DysonMessageBus? bus = null,
+        ILogger<DysonRemotePeerConnector>? logger = null)
     {
         _scopes = scopes ?? throw new ArgumentNullException(nameof(scopes));
         _discoveries = discoveries ?? throw new ArgumentNullException(nameof(discoveries));
@@ -73,6 +77,7 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _bus = bus;
+        _logger = logger;
     }
 
     // ---- discover / list --------------------------------------------------------------------
@@ -126,27 +131,60 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
     // ---- pair -------------------------------------------------------------------------------
 
     /// <summary>
-    /// First contact: probe (the presented certificate becomes the pin; the pairing code is the user's check), request pairing,
-    /// wait for the peer's approval, store the sealed token, then connect. <paramref name="onTicket"/> receives the code to show.
+    /// Manual entry, step one: contacts <paramref name="host"/>:<paramref name="port"/> without any pin and returns what it presented
+    /// (<see cref="DysonPeerInfo.Fingerprint"/> is the certificate's SHA-256, for the user to confirm). Nothing is stored or
+    /// paired. Feed the confirmed fingerprint to <see cref="PairAsync"/> as <c>expectedFingerprint</c>.
+    /// Errors: <c>no_transport</c>, <c>unreachable</c>, <c>invalid_info</c>, <c>unsupported_api</c>, <c>self_peer</c>.
     /// </summary>
-    public async Task<Result<Guid, string>> PairAsync(
-        DysonPeerEndpoint endpoint, Action<DysonPairingTicket>? onTicket, CancellationToken ct = default)
+    public async Task<Result<DysonPeerInfo, string>> ProbeAsync(string host, int port, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        var probed = await ProbeEndpointAsync(new DysonPeerEndpoint(DysonLanHubTransport.TransportName, host, port, ""), ct).ConfigureAwait(false);
+        return probed.IsError
+            ? Result<DysonPeerInfo, string>.AsError(probed.Error)
+            : Result<DysonPeerInfo, string>.AsValue(probed.Value.Info);
+    }
+
+    private async Task<Result<(DysonPeerInfo Info, Guid PeerId), string>> ProbeEndpointAsync(DysonPeerEndpoint endpoint, CancellationToken ct)
+    {
         var transport = TransportFor(endpoint);
         if (transport is null)
-            return Fail<Guid>(NoTransportError);
+            return Result<(DysonPeerInfo, Guid), string>.AsError(NoTransportError);
 
         var probe = await transport.ProbeAsync(endpoint, null, ct).ConfigureAwait(false);
         if (probe.IsError)
-            return Fail<Guid>(probe.Error);
+            return Result<(DysonPeerInfo, Guid), string>.AsError(probe.Error);
         var info = probe.Value;
         if (info.Api != SupportedApi)
-            return Fail<Guid>(DysonLanHubTransport.UnsupportedApiError);
+            return Result<(DysonPeerInfo, Guid), string>.AsError(DysonLanHubTransport.UnsupportedApiError);
         if (!Guid.TryParse(info.PeerId, out var peerId) || peerId == Guid.Empty)
-            return Fail<Guid>("invalid_info");
+            return Result<(DysonPeerInfo, Guid), string>.AsError("invalid_info");
         if (await IsSelfAsync(info.PeerId, ct).ConfigureAwait(false))
-            return Fail<Guid>(SelfPeerError);
+            return Result<(DysonPeerInfo, Guid), string>.AsError(SelfPeerError);
+        return Result<(DysonPeerInfo, Guid), string>.AsValue((info, peerId));
+    }
+
+    /// <summary>
+    /// First contact: probe (the presented certificate becomes the pin; the pairing code is the user's check), request pairing,
+    /// wait for the peer's approval, store the sealed token, then connect. <paramref name="onTicket"/> receives the code to show.
+    /// <paramref name="expectedFingerprint"/> is where the pin must come from: the mDNS TXT <c>fp</c> of the row the user picked, or
+    /// the fingerprint the user confirmed from <see cref="ProbeAsync"/>. When set, a different presented certificate fails with
+    /// <see cref="FingerprintMismatchError"/> before any pairing request is sent. Null keeps trust-on-first-use (tests only).
+    /// </summary>
+    public async Task<Result<Guid, string>> PairAsync(
+        DysonPeerEndpoint endpoint,
+        Action<DysonPairingTicket>? onTicket,
+        CancellationToken ct = default,
+        string? expectedFingerprint = null)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        var probed = await ProbeEndpointAsync(endpoint, ct).ConfigureAwait(false);
+        if (probed.IsError)
+            return Fail<Guid>(probed.Error);
+        var (info, peerId) = probed.Value;
+        if (!string.IsNullOrWhiteSpace(expectedFingerprint)
+            && !string.Equals(info.Fingerprint, expectedFingerprint.Trim(), StringComparison.OrdinalIgnoreCase))
+            return Fail<Guid>(FingerprintMismatchError);
 
         var name = await _options.LocalDisplayName(ct).ConfigureAwait(false);
         var grant = await _pairing.PairAsync(endpoint, info.Fingerprint, name, _options.AppVersion(), onTicket, ct).ConfigureAwait(false);
@@ -260,19 +298,34 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
 
         var machine = new DysonRemoteMasterMachine(
             peerId, string.IsNullOrWhiteSpace(info.Name) ? row.Name : info.Name, endpoint, row.Fingerprint, opened.Value,
-            transport, channel.Value, _bus);
+            transport, channel.Value, _bus, _logger);
         machine.StateChanged += state => OnMachineState(peerId, machine, state);
         _registry.Register(machine);
         _states.TryRemove(peerId, out _);
 
-        await WithRepoAsync(repo => repo.UpsertAsync(new DysonRemotePeer
+        // Update only a row that still exists: a Forget cannot be undone by a connect that was already in flight.
+        var updated = await WithRepoAsync(async repo =>
         {
-            PeerId = peerId,
-            Name = machine.DisplayName,
-            LastHost = endpoint.Host,
-            Port = endpoint.Port,
-            Fingerprint = row.Fingerprint,
-        })).ConfigureAwait(false);
+            var current = await repo.GetAsync(peerId, CancellationToken.None).ConfigureAwait(false);
+            if (current.IsError)
+                return VoidResult<string>.AsError(current.Error);
+            if (current.Value is null)
+                return VoidResult<string>.AsError(UnknownPeerError);
+            return await repo.UpsertAsync(new DysonRemotePeer
+            {
+                PeerId = peerId,
+                Name = machine.DisplayName,
+                LastHost = endpoint.Host,
+                Port = endpoint.Port,
+                Fingerprint = row.Fingerprint,
+            }).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        if (updated.IsError)
+        {
+            await DropMachineAsync(peerId).ConfigureAwait(false);
+            return updated;
+        }
+
         await WithRepoAsync(repo => repo.MarkConnectedAsync(peerId, DateTime.UtcNow, autoReconnect: true, CancellationToken.None)).ConfigureAwait(false);
         Publish(peerId, DysonMachineConnectionState.Connected);
         return VoidResult<string>.Success;
@@ -281,35 +334,54 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
     /// <summary>Closes the connection and keeps the pairing; the peer no longer reconnects at start.</summary>
     public async Task<VoidResult<string>> DisconnectAsync(Guid peerId, CancellationToken ct = default)
     {
-        var got = await WithRepoAsync(repo => repo.GetAsync(peerId, ct)).ConfigureAwait(false);
-        if (got.IsError)
-            return VoidResult<string>.AsError(got.Error);
-        if (got.Value is null)
-            return VoidResult<string>.AsError(UnknownPeerError);
-
+        // Cancel a pending auto-reconnect first so it cannot win the gate after us.
         StopLoop(peerId);
-        await DropMachineAsync(peerId).ConfigureAwait(false);
-        await WithRepoAsync(repo => repo.MarkConnectedAsync(peerId, DateTime.UtcNow, autoReconnect: false, CancellationToken.None)).ConfigureAwait(false);
-        SetState(peerId, DysonMachineConnectionState.Offline);
-        return VoidResult<string>.Success;
+        var gate = _gates.GetOrAdd(peerId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var got = await WithRepoAsync(repo => repo.GetAsync(peerId, ct)).ConfigureAwait(false);
+            if (got.IsError)
+                return VoidResult<string>.AsError(got.Error);
+            if (got.Value is null)
+                return VoidResult<string>.AsError(UnknownPeerError);
+
+            await DropMachineAsync(peerId).ConfigureAwait(false);
+            await WithRepoAsync(repo => repo.MarkConnectedAsync(peerId, DateTime.UtcNow, autoReconnect: false, CancellationToken.None)).ConfigureAwait(false);
+            SetState(peerId, DysonMachineConnectionState.Offline);
+            return VoidResult<string>.Success;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>Tells the peer to drop this device (best effort, when reachable), closes the connection and deletes the pairing.</summary>
     public async Task<VoidResult<string>> ForgetAsync(Guid peerId, CancellationToken ct = default)
     {
-        var got = await WithRepoAsync(repo => repo.GetAsync(peerId, ct)).ConfigureAwait(false);
-        if (got.IsError)
-            return VoidResult<string>.AsError(got.Error);
-        if (got.Value is not { } row)
-            return VoidResult<string>.AsError(UnknownPeerError);
-
         StopLoop(peerId);
-        await DropMachineAsync(peerId).ConfigureAwait(false);
-        await UnpairOnPeerAsync(row, ct).ConfigureAwait(false);
-        var deleted = await WithRepoAsync(repo => repo.DeleteAsync(peerId, CancellationToken.None)).ConfigureAwait(false);
-        _states.TryRemove(peerId, out _);
-        _gates.TryRemove(peerId, out _);
-        return deleted.IsError ? VoidResult<string>.AsError(deleted.Error) : VoidResult<string>.Success;
+        var gate = _gates.GetOrAdd(peerId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var got = await WithRepoAsync(repo => repo.GetAsync(peerId, ct)).ConfigureAwait(false);
+            if (got.IsError)
+                return VoidResult<string>.AsError(got.Error);
+            if (got.Value is not { } row)
+                return VoidResult<string>.AsError(UnknownPeerError);
+
+            await DropMachineAsync(peerId).ConfigureAwait(false);
+            await UnpairOnPeerAsync(row, ct).ConfigureAwait(false);
+            var deleted = await WithRepoAsync(repo => repo.DeleteAsync(peerId, CancellationToken.None)).ConfigureAwait(false);
+            _states.TryRemove(peerId, out _);
+            // The gate stays in _gates: removing it would let a queued Connect and a new one hold different semaphores.
+            return deleted.IsError ? VoidResult<string>.AsError(deleted.Error) : VoidResult<string>.Success;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>
@@ -383,8 +455,16 @@ public sealed class DysonRemotePeerConnector : IAsyncDisposable
 
     private void StopLoop(Guid peerId)
     {
-        if (_loops.TryRemove(peerId, out var cts))
+        if (!_loops.TryRemove(peerId, out var cts))
+            return;
+        try
+        {
             cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The loop already finished and disposed its source.
+        }
     }
 
     private VoidResult<string> Settle(Guid peerId, DysonMachineConnectionState state, string error)

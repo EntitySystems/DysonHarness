@@ -139,6 +139,39 @@ public partial class DysonRemoteHostTests
         }
     }
 
+    [Theory]
+    [InlineData("image/png", "image/png", false)]
+    [InlineData("audio/mpeg", "audio/mpeg", false)]
+    [InlineData("video/mp4", "video/mp4", false)]
+    [InlineData("image/svg+xml", "application/octet-stream", true)]
+    [InlineData("text/html", "application/octet-stream", true)]
+    [InlineData("application/javascript", "application/octet-stream", true)]
+    [InlineData(null, "application/octet-stream", true)]
+    public async Task Media_proxy_only_inlines_safe_types_and_always_sets_nosniff_and_a_sandbox_csp(
+        string? peerType, string expectedType, bool attachment)
+    {
+        var (registry, peer, cleanup) = await MediaRegistryAsync();
+        await using var _ = cleanup;
+        peer.Media["tok"] = () => new DysonMachineMediaResponse(200, peerType, 3, null, null, new MemoryStream([1, 2, 3]));
+        var (controller, http, _) = NewController(registry);
+
+        await controller.Get(peer.Id.PeerId, "tok", CancellationToken.None);
+
+        Assert.Equal(expectedType, http.Response.ContentType);
+        Assert.Equal(attachment, http.Response.Headers.ContentDisposition.ToString() == "attachment");
+        Assert.Equal("nosniff", http.Response.Headers["X-Content-Type-Options"].ToString());
+        Assert.Equal("sandbox; default-src 'none'", http.Response.Headers.ContentSecurityPolicy.ToString());
+    }
+
+    [Fact]
+    public async Task Media_proxy_is_404_when_no_machine_registry_exists_cloud_mode()
+    {
+        var http = new DefaultHttpContext();
+        var controller = new RemoteMediaProxyController(null) { ControllerContext = new ControllerContext { HttpContext = http } };
+
+        Assert.IsType<NotFoundResult>(await controller.Get(Guid.NewGuid(), "tok", CancellationToken.None));
+    }
+
     [Fact]
     public void Media_proxy_UrlFor_escapes_the_token_and_names_the_peer()
     {

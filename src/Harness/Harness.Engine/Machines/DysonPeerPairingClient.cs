@@ -35,6 +35,8 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
 
     private const int MaxTransientPollFailures = 3;
     private static readonly TimeSpan MaxPollDelay = TimeSpan.FromSeconds(30);
+    private const int MinPollDelayMs = 500;
+    private const int MaxExpiresMs = 600_000;
 
     private readonly IDysonPeerTransport _transport = transport ?? throw new ArgumentNullException(nameof(transport));
 
@@ -136,7 +138,8 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
                 return Fail<(DysonPairingTicket, int)>(UnreachableError);
 
             var pollAfter = Int(root, "pollAfterMs") ?? 2000;
-            var expires = Int(root, "expiresInMs") ?? 300_000;
+            // A hostile peer must not make us spin (tiny poll delay) or wait forever (huge expiry).
+            var expires = Math.Clamp(Int(root, "expiresInMs") ?? 300_000, 1, MaxExpiresMs);
             return Result<(DysonPairingTicket, int), string>.AsValue((new DysonPairingTicket(id, code, expires), ClampDelay(pollAfter)));
         }
         catch (Exception ex) when (IsTransient(ex, ct))
@@ -211,11 +214,11 @@ public sealed class DysonPeerPairingClient(IDysonPeerTransport transport)
     {
         RetryConditionHeaderValue? header = response.Headers.RetryAfter;
         if (header?.Delta is { } delta)
-            return delta > MaxPollDelay ? MaxPollDelay : delta;
+            return TimeSpan.FromMilliseconds(ClampDelay((int)Math.Min(delta.TotalMilliseconds, int.MaxValue)));
         return null;
     }
 
-    private static int ClampDelay(int ms) => (int)Math.Clamp(ms, 1, (long)MaxPollDelay.TotalMilliseconds);
+    internal static int ClampDelay(int ms) => (int)Math.Clamp(ms, MinPollDelayMs, (long)MaxPollDelay.TotalMilliseconds);
 
     private static string? Str(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String

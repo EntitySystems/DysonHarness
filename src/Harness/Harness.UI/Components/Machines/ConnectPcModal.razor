@@ -113,19 +113,37 @@
                                 <span class="connect-pc__meta mono" title="@a.Info?.Fingerprint">@a.Endpoint.Host:@a.Endpoint.Port · @DysonRemotePeerText.ShortFingerprint(a.Info?.Fingerprint)</span>
                             </div>
                             <button type="button" class="btn btn-sm btn-primary" disabled="@(paired || _pairing is not null)"
-                                    @onclick="() => PairAsync(a.Endpoint, a.Info?.Name ?? a.Endpoint.Host)">
+                                    @onclick="() => PairAsync(a.Endpoint, a.Info?.Name ?? a.Endpoint.Host, a.Info?.Fingerprint)">
                                 @(paired ? "Paired" : "Pair")
                             </button>
                         </div>
                     }
                 </section>
 
-                <form class="connect-pc__manual" @onsubmit="PairManualAsync">
-                    <label for="connect-pc-address">Address</label>
-                    <input id="connect-pc-address" class="mono" type="text" placeholder="host or host:port"
-                           @bind="_manual" @bind:event="oninput" disabled="@(_pairing is not null)" />
-                    <button type="submit" class="btn btn-primary" disabled="@(_pairing is not null || string.IsNullOrWhiteSpace(_manual))">Pair</button>
-                </form>
+                @if (_probed is { } probed)
+                {
+                    <section class="connect-pc__pairing" aria-live="polite" aria-label="Confirm PC identity">
+                        <p>Pair with <b>@(string.IsNullOrWhiteSpace(probed.Info.Name) ? $"{probed.Host}:{probed.Port}" : probed.Info.Name)</b> at <span class="mono">@probed.Host:@probed.Port</span>?</p>
+                        <span class="connect-pc__hint">Certificate fingerprint (SHA-256)</span>
+                        <span class="mono connect-pc__fingerprint" title="@probed.Info.Fingerprint">@DysonRemoteCertificate.FormatFingerprint(probed.Info.Fingerprint)</span>
+                        <p class="connect-pc__hint">Check this matches the fingerprint shown in Settings → Remote access on that PC.</p>
+                        <div class="btn-row">
+                            <button type="button" class="btn btn-primary" disabled="@(_pairing is not null)" @onclick="ConfirmProbedAsync">Confirm and pair</button>
+                            <button type="button" class="btn" @onclick="BackFromProbe">Back</button>
+                        </div>
+                    </section>
+                }
+                else
+                {
+                    <form class="connect-pc__manual" @onsubmit="ProbeManualAsync">
+                        <label for="connect-pc-address">Address</label>
+                        <input id="connect-pc-address" class="mono" type="text" placeholder="host or host:port"
+                               @bind="_manual" @bind:event="oninput" disabled="@(_pairing is not null || _probing)" />
+                        <button type="submit" class="btn btn-primary" disabled="@(_pairing is not null || _probing || string.IsNullOrWhiteSpace(_manual))">
+                            @(_probing ? "Checking…" : "Pair")
+                        </button>
+                    </form>
+                }
             }
         </div>
     </div>
@@ -136,6 +154,7 @@
     private DysonMasterMachineRegistry? _registry;
     private bool _open;
     private bool _scanning;
+    private bool _probing;
     private bool _disposed;
     private string? _error;
     private string _manual = "";
@@ -143,12 +162,17 @@
     private DysonPairingTicket? _ticket;
     private CancellationTokenSource? _pairCts;
     private CancellationTokenSource? _scanCts;
+    private CancellationTokenSource? _probeCts;
+    private ProbedPeer? _probed;
     private IReadOnlyList<DysonRemotePeerView> _peers = [];
     private IReadOnlyList<DysonPeerAnnouncement> _found = [];
     private readonly HashSet<Guid> _busyPeers = [];
     private readonly Dictionary<Guid, IDisposable> _stateSubs = [];
 
     [Parameter] public EventCallback OnChanged { get; set; }
+
+    /// <summary>What a manual address presented; the user confirms its fingerprint before pairing (TOFU).</summary>
+    private sealed record ProbedPeer(string Host, int Port, DysonPeerInfo Info);
 
     protected override void OnInitialized()
     {
@@ -171,6 +195,7 @@
     private void Close()
     {
         CancelPairing();
+        BackFromProbe();
         _scanCts?.Cancel();
         _open = false;
     }
@@ -234,6 +259,12 @@
         catch (OperationCanceledException)
         {
         }
+        catch (Exception ex)
+        {
+            // Native mDNS browse can fail on odd adapters; never let it take the circuit down.
+            if (!_disposed)
+                _error = $"Could not scan the network: {ex.Message}";
+        }
         finally
         {
             _scanning = false;
@@ -243,21 +274,69 @@
         }
     }
 
-    private Task PairManualAsync()
+    private async Task ProbeManualAsync()
     {
+        if (_connector is null || _probing || _pairing is not null)
+            return;
         var parsed = DysonRemotePeerText.ParseHostPort(_manual);
         if (parsed.IsError)
         {
             _error = parsed.Error;
-            return Task.CompletedTask;
+            return;
         }
 
-        // The peer id comes from the probe; manual entry does not know it.
+        var connector = _connector;
         var (host, port) = parsed.Value;
-        return PairAsync(new DysonPeerEndpoint(DysonLanHubTransport.TransportName, host, port, ""), $"{host}:{port}");
+        _error = null;
+        _probing = true;
+        _probeCts?.Dispose();
+        _probeCts = new CancellationTokenSource();
+        var cts = _probeCts;
+        var ct = cts.Token;
+        try
+        {
+            var probe = await Task.Run(() => connector.ProbeAsync(host, port, ct));
+            if (_disposed || cts.IsCancellationRequested)
+                return;
+            if (probe.IsError)
+                _error = DysonRemotePeerText.Describe(probe.Error);
+            else
+                _probed = new ProbedPeer(host, port, probe.Value);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            // e.g. a host name the URI parser rejects; show it rather than take the circuit down.
+            if (!_disposed)
+                _error = $"Could not check that address: {ex.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(_probeCts, cts))
+                _probing = false;
+        }
     }
 
-    private async Task PairAsync(DysonPeerEndpoint endpoint, string label)
+    private void BackFromProbe()
+    {
+        _probeCts?.Cancel();
+        _probing = false;
+        _probed = null;
+    }
+
+    private Task ConfirmProbedAsync()
+    {
+        if (_probed is not { } probed)
+            return Task.CompletedTask;
+        _probed = null;
+        // The peer id comes from the probe; manual entry does not know it. The pin is the fingerprint the user just confirmed.
+        var label = string.IsNullOrWhiteSpace(probed.Info.Name) ? $"{probed.Host}:{probed.Port}" : probed.Info.Name;
+        return PairAsync(new DysonPeerEndpoint(DysonLanHubTransport.TransportName, probed.Host, probed.Port, ""), label, probed.Info.Fingerprint);
+    }
+
+    private async Task PairAsync(DysonPeerEndpoint endpoint, string label, string? expectedFingerprint)
     {
         if (_connector is null || _pairing is not null)
             return;
@@ -270,7 +349,7 @@
         try
         {
             var paired = await Task.Run(() => connector.PairAsync(
-                endpoint, t => _ = InvokeAsync(() => { _ticket = t; StateHasChanged(); }), ct));
+                endpoint, t => _ = InvokeAsync(() => { _ticket = t; StateHasChanged(); }), ct, expectedFingerprint));
             if (paired.IsError && paired.Error != DysonPeerPairingClient.CancelledError)
                 _error = DysonRemotePeerText.Describe(paired.Error);
             else if (paired.IsSuccess)
@@ -333,6 +412,7 @@
         _stateSubs.Clear();
         _pairCts?.Cancel();
         _scanCts?.Cancel();
+        _probeCts?.Cancel();
         return ValueTask.CompletedTask;
     }
 }

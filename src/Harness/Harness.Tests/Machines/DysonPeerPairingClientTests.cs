@@ -123,6 +123,21 @@ public sealed class DysonPeerPairingClientTests
     }
 
     [Fact]
+    public async Task Hostile_poll_and_expiry_values_are_clamped()
+    {
+        var hostile = () => Json(HttpStatusCode.Created, """{"ticketId":"t1","pairingCode":"048213","pollAfterMs":0,"expiresInMs":2000000000}""");
+        var clock = Stopwatch.StartNew();
+
+        var (result, _, ticket) = await RunAsync(hostile, Fixture("auth-poll-accepted.json"));
+
+        Assert.True(result.IsSuccess, result.IsError ? result.Error : null);
+        Assert.Equal(600_000, ticket!.ExpiresInMs);
+        Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(450), $"polled after only {clock.Elapsed}");
+        Assert.Equal(500, DysonPeerPairingClient.ClampDelay(-5));
+        Assert.Equal(30_000, DysonPeerPairingClient.ClampDelay(int.MaxValue));
+    }
+
+    [Fact]
     public async Task A_429_create_is_too_many_pending_and_polls_nothing()
     {
         var (result, handler, ticket) = await RunAsync(() => new HttpResponseMessage(HttpStatusCode.TooManyRequests));

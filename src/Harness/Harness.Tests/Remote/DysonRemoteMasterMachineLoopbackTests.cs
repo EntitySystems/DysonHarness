@@ -404,6 +404,39 @@ public partial class DysonRemoteHostTests
     }
 
     [Fact]
+    public async Task Connector_probe_reports_the_fingerprint_and_pair_refuses_a_different_expected_one_before_any_request()
+    {
+        await using var host = await HostFixture.StartAsync();
+        var accessor = DysonTempDb.OpenMemoryAccessor(out var connection);
+        using var _ = connection;
+        var services = new ServiceCollection();
+        services.AddScoped<IDysonRemotePeerRepository>(_ => DysonTempDb.RemotePeers(accessor));
+        await using var provider = services.BuildServiceProvider();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var (_, protector) = DysonRemoteCertificateTests.TempStore();
+        using var bus = new DysonMessageBus();
+        var local = new DysonLocalMasterMachine(
+            new DysonRemoteSessionFacade(scopes, new DysonSessionRuntimeRegistry(new StubScopeFactory(DysonTempDb.Sessions(accessor), bus)), bus),
+            scopes,
+            bus);
+        var transport = new DysonLanHubTransport();
+        await using var connector = new DysonRemotePeerConnector(
+            scopes, [], [transport], new DysonPeerPairingClient(transport), new DysonRemotePeerTokenSealer(protector),
+            new DysonMasterMachineRegistry(local),
+            new DysonRemotePeerConnectorOptions(_ => Task.FromResult<string?>("not-the-host"), _ => Task.FromResult("Studio PC"), () => "9.9.9"),
+            bus);
+
+        var probe = await connector.ProbeAsync("127.0.0.1", host.Port);
+        Assert.True(probe.IsSuccess, probe.IsError ? probe.Error : null);
+        Assert.Equal(host.Fingerprint, probe.Value.Fingerprint, ignoreCase: true);
+
+        var wrong = await connector.PairAsync(EndpointOf(host), null, expectedFingerprint: new string('0', 64));
+
+        Assert.Equal(DysonRemotePeerConnector.FingerprintMismatchError, wrong.Error);
+        Assert.Empty((await host.Service.ListPendingRequestsAsync()).Value);
+    }
+
+    [Fact]
     public async Task Connector_refuses_to_pair_with_itself_and_flags_a_changed_certificate()
     {
         await using var host = await HostFixture.StartAsync();
