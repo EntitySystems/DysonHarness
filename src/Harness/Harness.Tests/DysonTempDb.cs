@@ -154,6 +154,8 @@ internal static class DysonTempDb
         IDysonSubjectContext? subject = null) =>
         new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
 
+    public static DysonRemotePeerRepository RemotePeers(DysonDbAccessor accessor) => new(accessor);
+
     private sealed class DelegateDbContextFactory(DbContextOptions<DysonDbContext> options)
         : IDbContextFactory<DysonDbContext>
     {

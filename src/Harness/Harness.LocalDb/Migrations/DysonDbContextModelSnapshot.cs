@@ -833,6 +833,47 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("remote_pairing_requests", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonRemotePeer", b =>
+                {
+                    b.Property<Guid>("PeerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("AutoReconnect")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastConnectedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastHost")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Port")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("TokenEnvelope")
+                        .HasColumnType("BLOB");
+
+                    b.HasKey("PeerId");
+
+                    b.ToTable("remote_peers", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSessionEntity", b =>
                 {
                     b.Property<Guid>("Id")

@@ -12,14 +12,14 @@ val versionProps = Properties().apply {
 }
 
 android {
-    namespace = "com.entitysystems.dyson.remote"
+    namespace = "co.entitysystems.dysonremote"
     // Compose 1.13 (BOM 2026.11.01) requires compiling against API 37.1 or later (minor SDK version).
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
 
     defaultConfig {
-        applicationId = "com.entitysystems.dyson.remote"
+        applicationId = "co.entitysystems.dysonremote"
         minSdk = 29
         // Do not raise targetSdk before slice A10: 37 turns on Local Network Protection, which blocks
         // NSD and every LAN TCP connection unless ACCESS_LOCAL_NETWORK is declared and granted.

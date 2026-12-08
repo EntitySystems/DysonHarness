@@ -9,7 +9,8 @@ namespace Harness.UI.Remote;
 /// <see cref="DysonRemoteHubConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
 /// message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
 /// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
-/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c> and <c>PlansChanged(workDirectoryId, PlanDto[])</c>.
+/// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c>, <c>PlansChanged(workDirectoryId, PlanDto[])</c> and
+/// <c>ScratchChanged(workDirectoryId, ScratchFileSummaryDto[])</c>.
 /// </summary>
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
@@ -57,8 +58,16 @@ public sealed class DysonRemoteHub(
     public async Task<MetaAgentsDto> ListMetaAgents(Guid sessionId) =>
         Unwrap(await facade.ListMetaAgentsAsync(sessionId, Context.ConnectionAborted));
 
+    /// <summary>C38. Open question cards of a Meta root, oldest first. Errors: <c>not_meta_session</c>, <c>unknown_session</c>.</summary>
+    public async Task<IReadOnlyList<PendingQuestionDto>> ListPendingQuestions(Guid sessionId) =>
+        Unwrap(await facade.ListPendingQuestionsAsync(sessionId, Context.ConnectionAborted));
+
     public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
         Unwrap(await facade.ListPlansAsync(workDirectoryId, Context.ConnectionAborted));
+
+    /// <summary>C40. Meta scratch files without bodies, newest first. Errors: <c>unknown_work_directory</c>.</summary>
+    public async Task<IReadOnlyList<ScratchFileSummaryDto>> ListScratchFiles(Guid workDirectoryId) =>
+        Unwrap(await facade.ListScratchFilesAsync(workDirectoryId, Context.ConnectionAborted));
 
     public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
         Unwrap(await facade.GetPlanAsync(workDirectoryId, planId, Context.ConnectionAborted));
@@ -122,6 +131,14 @@ public sealed class DysonRemoteHub(
         System.Text.Json.Nodes.JsonObject localModel) =>
         Unwrap(await facade.SubmitA2uiActionAsync(
             sessionId, turnId, surfaceId, sourceComponentId, localModel, Context.ConnectionAborted));
+
+    /// <summary>C41. Todo rows of a Meta root or one of its descendants. Errors: <c>unknown_session</c>, <c>not_meta_descendant</c>.</summary>
+    public async Task<IReadOnlyList<TodoDto>> GetSessionTodos(Guid sessionId) =>
+        Unwrap(await facade.GetSessionTodosAsync(sessionId, Context.ConnectionAborted));
+
+    /// <summary>C42. Stops a descendant of a Meta root, recursively. Errors: <c>unknown_session</c>, <c>not_meta_descendant</c>.</summary>
+    public async Task StopAgent(Guid sessionId) =>
+        Unwrap(await facade.StopAgentAsync(sessionId, Context.ConnectionAborted));
 
     /// <summary>C36. Snapshot of a PipelineRun component of a surface (ids come from the stored surface). Errors: <c>not_meta_session</c>, <c>unknown_turn</c>, <c>unknown_surface</c>, <c>unknown_component</c>.</summary>
     public async Task<PipelineCardDto> GetPipelineCard(Guid sessionId, Guid turnId, string componentId) =>
@@ -260,7 +277,8 @@ public sealed class DysonRemoteHubConnections : IDisposable
             sessionId,
             (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
             (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            (workDirectoryId, files) => _ = Send(entry, "ScratchChanged", workDirectoryId, files)).ConfigureAwait(false);
         // A panel failure only means no panel feed: the conversation subscription still stands.
         var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;

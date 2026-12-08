@@ -1,0 +1,27 @@
+[
+  {
+    "turnId": "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e",
+    "message": "Which environment should I deploy to?",
+    "postedUtc": "2026-12-07T09:30:00Z",
+    "question": {
+      "id": "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+      "question": "Which environment?",
+      "choices": ["staging", "production"],
+      "multiSelect": false,
+      "allowCustomAnswer": true
+    }
+  },
+  {
+    "turnId": "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+    "message": "Pick every service to restart.",
+    "postedUtc": "2026-12-07T09:31:00Z",
+    "futureField": true,
+    "question": {
+      "id": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a",
+      "question": "Which services?",
+      "choices": ["api", "worker", "web"],
+      "multiSelect": true,
+      "allowCustomAnswer": false
+    }
+  }
+]

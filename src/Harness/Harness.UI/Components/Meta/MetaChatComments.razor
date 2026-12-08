@@ -67,6 +67,9 @@
     /// <summary>False while the host's active session is not this Meta root: Send would target the wrong session.</summary>
     [Parameter] public bool CanSend { get; set; } = true;
 
+    /// <summary>Sends the batch prompt itself (remote Meta page); skips the host-session check. Null: <c>Host.PromptOrInjectAsync</c>.</summary>
+    [Parameter] public Func<string, Task<VoidResult<string>>>? SendPrompt { get; set; }
+
     /// <summary>Opens the editor for a comment on the quoted bubble text.</summary>
     public void Begin(MetaChatCommentRequest request)
     {
@@ -186,7 +189,7 @@
         if (_sending || _items.Count == 0 || SessionId == Guid.Empty)
             return;
 
-        if (!CanSend || Host.Session?.PersistenceId != SessionId)
+        if (!CanSend || (SendPrompt is null && Host.Session?.PersistenceId != SessionId))
         {
             _error = "Open this Meta chat to send its comments.";
             return;
@@ -201,7 +204,7 @@
                 _items.Select(i => (i.TurnId, i.FromAgent, i.Excerpt, i.Text)));
             // Injects into an in-flight Meta turn, else prompts (enqueues while busy). An idle prompt runs the whole
             // turn before it completes, so a still-running task means the message was accepted (same as the file viewer).
-            var issued = Host.PromptOrInjectAsync(prompt, DysonAgentModes.MetaAgent);
+            var issued = SendPrompt?.Invoke(prompt) ?? Host.PromptOrInjectAsync(prompt, DysonAgentModes.MetaAgent);
             if (issued.IsCompleted)
             {
                 var result = await issued;

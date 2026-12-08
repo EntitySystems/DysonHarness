@@ -47,7 +47,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 | Method + path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /api/remote/info` | none | | `200 { id, name, ver, api: 1, fingerprint }` |
-| `POST /api/remote/auth/requests` | none | `{ deviceName, platform, appVersion }`. `deviceName` 1-64 chars with no control chars. `platform` is `"android"` or `"ios"`. `appVersion` at most 32 chars. | `201 { ticketId, pairingCode, pollAfterMs: 2000, expiresInMs: 300000 }`. `400` on invalid input. `429` (with `Retry-After`) when rate-limited or when 3 requests are already pending. When remote access is disabled the listener is not running, so the connection is refused (no `503`). |
+| `POST /api/remote/auth/requests` | none | `{ deviceName, platform, appVersion }`. `deviceName` 1-64 chars with no control chars. `platform` is `"android"`, `"ios"` or `"desktop"` (C39: another desktop pairing with this PC). `appVersion` at most 32 chars. | `201 { ticketId, pairingCode, pollAfterMs: 2000, expiresInMs: 300000 }`. `400` on invalid input. `429` (with `Retry-After`) when rate-limited or when 3 requests are already pending. When remote access is disabled the listener is not running, so the connection is refused (no `503`). |
 | `GET /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `200 { status, retryAfterMs?, token?, deviceId? }`. `404` for an unknown, cancelled or already-delivered ticket. `429` if polled faster than once per second. |
 | `DELETE /api/remote/auth/requests/{ticketId}` | none (the ticket is the secret) | | `204`. The phone cancels its own request while it is `pending`; the desktop modal closes via the bus event. Later polls return `404`. Returns `404` if the ticket is unknown or already terminal. |
 | `GET /api/remote/me` | bearer | | `200 { deviceId, name, platform, createdUtc }`. `401` if revoked or invalid. |
@@ -81,7 +81,7 @@ Rate limits (ASP.NET Core `AddRateLimiter`, per remote IP):
 - **Auth:** an `Authorization: Bearer <token>` header on **every** request, including `POST /hubs/remote/negotiate` and the WebSocket upgrade `GET`. Both mobile clients send the header. The `access_token` query parameter is accepted only as a fallback for clients that cannot set upgrade headers.
 - **Transport:** WebSockets only, JSON hub protocol. The server accepts **both** modes:
   - With negotiate: the Android SignalR Java client always negotiates.
-  - With `skipNegotiation` (a direct WebSocket to `wss://host:port/hubs/remote`, then the `{"protocol":"json","version":1}\u001e` handshake): the iOS hand-written client.
+  - With `skipNegotiation` (a direct WebSocket to `wss://host:port/hubs/remote`, then the `{"protocol":"json","version":1}\u001e` handshake): the iOS hand-written client. A desktop client (C39) does the same: `skipNegotiation` WebSockets plus a bearer header, like iOS.
   - Server config: `HttpConnectionDispatcherOptions.Transports = WebSockets` only.
 - **Auth failures** on negotiate and on the WebSocket upgrade return a readable `401` with `application/problem+json` before any upgrade. The `title` is `invalid_token` (missing, malformed or unknown) or `revoked`. Clients treat `revoked` as "wipe token, show re-pair". An already-open connection gets `Revoked()` and is then aborted.
 - Keep-alive is 15 s and the client timeout is 30 s, the server defaults.
@@ -104,6 +104,8 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
+- New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)).
+- New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)), `GetSessionTodos(sessionId)` (C41) and `StopAgent(sessionId)` (C42, see [Agent todos and stop](#c41-c42-agent-todos-and-stop)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
   - `clientMessageId` is an optional client-generated UUID string, at most 64 chars. The server echoes it as `TurnDto.clientMessageId` on the turn created for this prompt (the user item: that turn's `instruction`). It appears in every `TurnUpserted` and `GetConversation` result for that turn, so the client can replace its optimistic bubble.
@@ -133,6 +135,7 @@ Server to client:
 - `SessionStatus(sessionId, { status, isBusy, queuedCount })`.
 - `MetaAgentsChanged(sessionId, { agents })` (C21): the full agent tree of a Meta root. Sent only to a client subscribed to that Meta root. See [Meta panel](#meta-panel-additive).
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22): the full plan list of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
+- `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40): the full scratch file list (no bodies) of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
@@ -144,7 +147,7 @@ Server to client:
 - `comments?` (C26) is `string[]`, root Meta session only, omitted when empty: the user comments injected while that turn ran, oldest first, plain text. Each is shown as a user bubble after the turn's `instruction` bubble (see [Mobile improvements](#mobile-improvements-additive-plan-446)).
 - `question` is `{ id, question, choices[], multiSelect, allowCustomAnswer, answer?: { selected[], customText?, answeredUtc } }`.
 - `kind` is the `DysonAgentTurnKind` name as a string. Clients render unknown kinds as plain text.
-- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Both apps drop them; pending questions show only as a `question` without an `answer`.
+- v1 has **no** pending-questions count (on `ListSessions`, `SessionStatus` or elsewhere). Pending questions show as a `question` without an `answer`. A Meta root's open cards are listed by `ListPendingQuestions` ([C38](#meta-panel-additive)).
 
 ### Meta panel (additive)
 
@@ -179,19 +182,42 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
   - `buildAgentId?`: the GUID of the agent building the plan, while one is.
 
+**Scratch files (C40)**
+- `ListScratchFiles(workDirectoryId)` returns `[ScratchFileSummaryDto]`, newest `updatedUtc` first, then `id` descending. It fails with a `HubException` `unknown_work_directory` for an unknown work directory. Bodies are fetched with `GetScratchFile` (C29). Additive (`api` stays 1); an old server answers "method does not exist".
+- `ScratchFileSummaryDto` is `{ id, title, updatedUtc, chars }`: `id` a JSON number (a 64-bit integer), `chars` the body length.
+- Only the desktop client uses it (mobile has no scratch list); fixtures `hub-scratch-files.json` and `hub-event-scratch-changed.json`.
+
+<a id="c41-c42-agent-todos-and-stop"></a>
+**Agent todos and stop (C41, C42)**
+- `GetSessionTodos(sessionId)` (C41) returns `[TodoDto]` for a **Meta root or any descendant of one**, in creation order. `TodoDto` is `{ taskCode, displayName, status, comments[], updatedUtc }`: `status` is `Pending`, `Ongoing` or `Complete`, `updatedUtc` is UTC. Errors (`HubException`): `unknown_session`, `not_meta_descendant` (a session that is not in any Meta agent's tree, for example a plain Work session). No new event: re-call it when `MetaAgentsChanged` reports a changed todo count.
+- `StopAgent(sessionId)` (C42) stops a **descendant** of a Meta root and everything below it, the same as the desktop roster's "Cancel execution": queued prompts are dropped, running prompts cancelled, the agent is marked `Stopped` and persisted. Returns nothing; an agent that is already finished (or no longer live) is a success. Errors: `unknown_session`, `not_meta_descendant` (also for the Meta root itself: use `CancelPrompt` for that). The tree change arrives as `MetaAgentsChanged`.
+- Both are additive (`api` stays 1); an old server answers "method does not exist". Only the desktop client uses them. Fixtures `hub-session-todos.json` and `hub-stop-agent-args.json`.
+
+**Questions (C38)**
+- `ListPendingQuestions(sessionId)` returns `[PendingQuestionDto]` for a **Meta root**; any other session fails with a `HubException` `not_meta_session`, an unknown one with `unknown_session`. It is additive (`api` stays 1); an old server answers "method does not exist".
+- `PendingQuestionDto` is `{ turnId, message, postedUtc, question }`:
+  - `turnId`: the chat turn that holds the card (the scroll target of "Show in chat").
+  - `message`: the turn's text, trimmed and capped at 400 chars. May be empty.
+  - `postedUtc`: the turn's start time (UTC).
+  - `question`: the same `QuestionDto` as `TurnDto.question` (never has an `answer` here).
+- It lists the unanswered, not withdrawn question cards (secure-data requests excluded; cards drawn inside an A2UI surface are included), **oldest first**.
+- No new event. Live changes are the usual `TurnUpserted` on the subscribed session: a turn with an open `question` adds or replaces the row (by `question.id`), one with an `answer` or without a `question` removes it. A turn with `questionEmbedded` has no `question` on the wire, so re-list instead.
+- Fixture: `hub-pending-questions.json`.
+
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
 - `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22) is sent when a plan is created, edited, changes status, starts a build, is archived or restored, or is deleted.
-- Both are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
+- `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40) is sent when a scratch file is created, edited, renamed, reordered or deleted.
+- All are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
 
 **Subscription (no new method)**
-- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` for the root's work directory.
+- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` and `ScratchChanged` for the root's work directory.
 - It uses the same lease and counts once toward the 10-subscription cap. `Unsubscribe(sessionId)` stops both.
 - A non-Meta session gets nothing new.
 
 **Reconnect resync** (extends checklist item 8):
 1. `Subscribe(sessionId)` first.
-2. Then `ListMetaAgents(sessionId)` and `ListPlans(workDirectoryId)`.
+2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)`, `ListPendingQuestions(sessionId)` and (desktop client) `ListScratchFiles(workDirectoryId)`.
 3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
    Invocation results are not ordered with server pushes, so a list result can arrive after a newer push. A client must therefore drop a list result when a push snapshot for the same list arrived while the list call was in flight.
 
@@ -346,6 +372,44 @@ All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` an
 - Creating sessions other than the Meta root (C25 `OpenMetaSession`) and creating work directories.
 - Push notifications. Server-side push (FCM or similar) is not planned; the Android app posts attention notifications itself, only while its process holds a connection and only for sessions it subscribed to (docs/mobile/README.md, "Background connection and notifications"). A host-wide "session needs attention" hub event would need a contract change first.
 
+## Desktop client
+
+Another DysonHarness desktop can act as a **client** of this hub, the same contract the Android and iOS apps use (plan 468). It discovers or enters a PC, pins its certificate, pairs, then works with that PC's work directories and Meta Agent. It never starts a second agent: the host runs everything and the client is a view. Client code: [api-surface.md, Master machines](../engine/api-surface.md#master-machines); pages and limits: [ui README, Remote PCs](../ui/README.md#remote-pcs-master-machines); the paired-PC table: [models.md](../storage/models.md#remote-peers-remote_peers).
+
+Additive contract items only (`api` stays 1; Android and iOS ignore them, each has a `todo` row in `mobile/PARITY.md`):
+
+- **C39:** `POST /api/remote/auth/requests` accepts `platform: "desktop"` (body fixture `auth-request-body-desktop.json`). The host's pairing modal and device list show a PC icon for it. A paired desktop is as trusted as a phone: it can run prompts, and so tools and shells, on the host.
+- **C40:** `ListScratchFiles(workDirectoryId)` and the `ScratchChanged` push, see [Meta panel](#meta-panel-additive).
+- **C41 / C42:** `GetSessionTodos` and `StopAgent`, see [Agent todos and stop](#c41-c42-agent-todos-and-stop) (kept there; not repeated here).
+
+Transport: the client uses `skipNegotiation` WebSockets with the bearer in the `Authorization` header, like iOS (`DysonLanHubTransport`, via the .NET SignalR client). It pins SHA-256 of the leaf certificate before sending anything, treats a different certificate as "server identity changed" (never replaced silently), and refuses a peer whose `api` is not 1. The token is stored sealed in the client's database. The client does not use: remote secure-data submission (answered on the host only), creating normal sessions, creating or deleting work directories, voice, the browser window, or HTML visualizations.
+
+Discovery: the client browses `_dysonharness._tcp` through the OS responder (Windows `dnsapi.dll`, macOS `libsystem_dnssd`), excludes its own install id and reads the same TXT keys as the phones. The Windows browse is the tested path; the macOS browse is implemented but unverified on a Mac. Linux has no mDNS browse (a no-op, as for the advertiser), so a Linux client enters `host:port` manually.
+
+### Manual test (two instances on one PC)
+
+1. Build once: `$env:DYSON_APP_MODE='Test'; dotnet build src/Harness/Harness.UI` (the app mode is fixed at build time).
+2. Host: `$env:DYSON_DATA_ROOT='<dirB>'; $env:ASPNETCORE_ENVIRONMENT='Development'; dotnet run --project src/Harness/Harness.UI --no-build --no-launch-profile --urls http://localhost:5191`. Client: the same with `<dirA>` and port 5190. `DYSON_DATA_ROOT` keeps the two databases apart ([models.md](../storage/models.md)); on two real PCs skip it.
+3. Host: Settings → Remote access, set a name and a free port (not one an installed copy already uses), enable it, add a work directory. Settings → Demo gives plans, agents and question cards without a model.
+4. Client: work-directory switcher → Connect to PC → pick the mDNS row or enter `127.0.0.1:<port>` → Pair. Manual entry first shows the host's certificate fingerprint: compare it with Settings → Remote access on the host, then Confirm and pair (an mDNS row is checked against its TXT `fp` automatically). Check the 6-digit code matches and Allow on the host.
+5. Open the host's work directory from the client.
+
+### Troubleshooting pairing
+
+- **"That PC runs an older Dyson that can't pair with desktops yet."** The host predates C39 (stable 2026.12.211 and older). It answers `400` `application/problem+json` with `title: "invalid_request"` and `detail: "platform must be \"android\" or \"ios\"."`; the client maps a `platform…` detail to `desktop_unsupported`. Update Dyson on the host. Any other `400` stays `invalid_request` ("…It may run an older Dyson…").
+- **"That's this Dyson."** The target is this running instance: same install id or the same certificate fingerprint as this instance's Settings → Remote access (`DysonRemotePeerConnector.IsSelf`). The mDNS row's button reads "This Dyson" and is disabled. Another Dyson on the same PC (installed copy vs a debug build, each with its own data root) has its own id and certificate and can be paired.
+
+### Future transports (intent)
+
+Not designed or built; this records the direction so the seams stay clean. A new way to find or reach a PC is a new `IDysonPeerDiscovery` and/or `IDysonPeerTransport` registered next to the LAN ones. The master machines, the UI and this hub contract stay unchanged, because they only speak the DTOs over an `IDysonPeerChannel`. Candidate providers:
+
+- **Internet proxies / reverse tunnels** to reach a PC outside the LAN.
+- **A VPN overlay** (Tailscale-like): mostly manual entry plus the same LAN transport.
+- **Bluetooth:** discovery and a low-bandwidth channel.
+- **A Dyson relay server:** rendezvous plus an end-to-end channel, where the pin and token stay end-to-end so the relay never sees the bearer.
+
+Whatever the provider, three things hold: the pin is checked before any send, the token is sealed at rest, and the hub contract is unchanged.
+
 ## Architecture
 
 Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../../rules/rules_engine_ui.md)):
@@ -353,7 +417,8 @@ Code layout (all inside the existing desktop app, rules: [rules_engine_ui](../..
 | Where | What |
 | ----- | ---- |
 | `Harness.Engine/Remote/` | Pure domain logic: `DysonRemoteAccessService`, `DysonRemoteToken`, `DysonRemoteCertificate`, `DysonRemoteTxtRecord`, `DysonRemoteSessionFacade`, `DysonRemoteDtos`. Namespace `DysonHarness`. The facade also feeds the Meta panel (`SubscribeMetaPanelAsync`). API list: [api-surface.md](../engine/api-surface.md#remote-access) |
-| `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`. See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
+| `Harness.Engine/Machines/` | The desktop-as-client side: master machines, peer connector, pairing client, LAN transport, mDNS discovery, turn mapper ([api-surface.md](../engine/api-surface.md#master-machines)) |
+| `Harness.Abstractions/Storage/`, `Harness.LocalDb` | `remote_pairing_requests` + `remote_devices` entities, `IDysonRemoteDeviceRepository`, migration `AddRemoteDevices`; client side `remote_peers`, `IDysonRemotePeerRepository`, migration `AddRemotePeers` ([models](../storage/models.md#remote-peers-remote_peers)). See [models.md](../storage/models.md#remote-access-remote_pairing_requests-remote_devices) |
 | `Harness.UI/Remote/` | Hosting and hooks only: `DysonRemoteAccessHost`, `DysonControllerNamespaceFilter`, `DysonDeviceAuthHandler`, `DysonRemoteHub` (a Meta root's `Subscribe` also hooks the Meta panel feed), `Controllers/` (remote controllers), `Controllers/UiHost/` (loopback file preview), `Mdns/` (native advertiser), `Components/` (settings page + pairing modal) |
 
 Runtime shape:

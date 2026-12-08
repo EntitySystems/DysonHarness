@@ -47,6 +47,8 @@
     [Parameter] public string Scope { get; set; } = "";
     [Parameter] public Dictionary<string, object>? Aria { get; set; }
 
+    [CascadingParameter(Name = A2uiRemoteContext.CascadeName)] public A2uiRemoteContext? Remote { get; set; }
+
     private string Key => $"{View.TurnId:N}/{View.Surface.SurfaceId}/{Id}{Scope}";
 
     private string? PreviewUrl => _previewId is null ? null : DysonFilePreviewStore.UrlFor(_previewId);
@@ -70,6 +72,13 @@
         _path = path;
         _card = null;
         _error = null;
+        if (Remote is not null)
+        {
+            // ponytail: the three.js viewer loads local preview ids only; remote 3D stays a note until it takes a URL.
+            _error = "3D model: open it on the host PC.";
+            return;
+        }
+
         var loaded = await DysonA2uiModel3D.LoadCardAsync(path, null, Host.FocusedSessionWorkRootPath);
         if (_disposed || !string.Equals(path, _path, StringComparison.Ordinal))
             return;

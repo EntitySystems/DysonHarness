@@ -105,6 +105,9 @@ public sealed record SubmitA2uiActionResultDto(bool Ok);
 /// </summary>
 public sealed record TurnActionDto(string Label, string Func, string RunsOn);
 
+/// <summary><c>ListScratchFiles</c> item (C40) and <c>ScratchChanged</c> payload element: one Meta scratch file without its body. <see cref="Chars"/> is the body length.</summary>
+public sealed record ScratchFileSummaryDto(long Id, string Title, DateTime UpdatedUtc, int Chars);
+
 /// <summary><c>GetScratchFile</c> result (C29): one Meta scratch file with its markdown body.</summary>
 public sealed record ScratchFileDto(long Id, string Title, string Markdown, DateTime UpdatedUtc);
 
@@ -195,6 +198,9 @@ public sealed record QuestionDto(
 
 public sealed record QuestionAnswerDto(IReadOnlyList<string> Selected, string? CustomText, DateTime AnsweredUtc);
 
+/// <summary>C38: one open question card of a Meta root. <see cref="TurnId"/> is the card's turn (scroll target); <see cref="Message"/> is its bubble text (capped).</summary>
+public sealed record PendingQuestionDto(Guid TurnId, string Message, DateTime PostedUtc, QuestionDto Question);
+
 /// <summary>
 /// One agent of a Meta root's tree. <see cref="Status"/> is the <see cref="DysonSessionStatus"/> name;
 /// <see cref="ModelLabel"/>, <see cref="Activity"/> and the todo counts exist only for live nodes.
@@ -233,6 +239,14 @@ public sealed record PlanDetailDto(
     DateTime? ArchivedUtc,
     Guid? BuildAgentId,
     string Markdown);
+
+/// <summary>C41: one session todo. <see cref="Status"/> is the <see cref="DysonSessionTodoStatus"/> name.</summary>
+public sealed record TodoDto(
+    string TaskCode,
+    string DisplayName,
+    string Status,
+    IReadOnlyList<string> Comments,
+    DateTime UpdatedUtc);
 
 /// <summary>Answer of <c>POST /api/remote/uploads</c>: the id to pass to <c>SendPromptWithUploads</c>.</summary>
 public sealed record RemoteUploadDto(Guid UploadId, string FileName, long Size);

@@ -1,0 +1,16 @@
+[
+  {
+    "taskCode": "T1",
+    "displayName": "Write the contract",
+    "status": "Complete",
+    "comments": ["done in docs/remote/README.md"],
+    "updatedUtc": "2026-12-07T09:15:00.1234567Z"
+  },
+  {
+    "taskCode": "T2",
+    "displayName": "Implement the hub methods",
+    "status": "Ongoing",
+    "comments": [],
+    "updatedUtc": "2026-12-07T09:20:00Z"
+  }
+]

@@ -1,0 +1,1466 @@
+@page "/meta/{WorkDirectoryId:guid}"
+@using DysonHarness
+@using Harness.UI.Components.Files
+@using Harness.UI.Components.Meta
+@using Harness.UI.Demo
+@using Harness.UI.UiHost
+@implements IAsyncDisposable
+@inject DysonUiHost Host
+@inject DysonMessageBus Bus
+@inject IDysonWorkDirectoryRepository WorkDirs
+@inject IDysonModelRepository ModelStore
+@inject IJSRuntime Js
+@inject Harness.UI.Services.ConfirmDialogService ConfirmDialog
+@inject IDysonPendingUserQuestionRepository PendingQuestions
+@inject DysonDemoScenarioRunner DemoRunner
+@inject DysonVersionControlRegistry Vcs
+@inject IDysonPlanRepository Plans
+@inject IDysonMetaScratchFileRepository Scratch
+
+<PageTitle>Meta agent — @(_workDirectoryName ?? "DysonHarness")</PageTitle>
+
+<CascadingValue Name="DysonVcs" Value="_vcs">
+<AppShell>
+    <Sidebar>
+        <Sidebar>
+            <WorkDirectory>
+                <WorkDirectorySwitcher @ref="_workdirSwitcher"
+                                       ActiveWorkDirectoryId="_activeWorkDirectoryId"
+                                       ActiveWorkDirectoryIdChanged="OnWorkDirectoryChanged" />
+            </WorkDirectory>
+            <SessionList>
+                <SessionList Sessions="_sessions"
+                             ActiveSessionId="Host.ActiveSessionId"
+                             Error="@_error"
+                             OnNew="StartNewAsync"
+                             OnResume="ResumeAsync"
+                             OnDelete="DeleteAsync"
+                             OnDeleteInactive="DeleteInactiveAsync"
+                             OnRefresh="RefreshSessionsAsync" />
+            </SessionList>
+        </Sidebar>
+    </Sidebar>
+    <Main>
+        <div class="meta-stage">
+            <header class="meta-stage__header">
+                <div class="meta-stage__heading">
+                    <span class="meta-stage__mark" aria-hidden="true"></span>
+                    <h1 class="meta-stage__title">Meta agent</h1>
+                    <span class="meta-stage__subtitle mono" title="@(_workDirectoryName ?? WorkDirectoryId.ToString())">@(_workDirectoryName ?? WorkDirectoryId.ToString())</span>
+                </div>
+                <div class="meta-stage__actions">
+                    <button type="button"
+                            class="btn"
+                            disabled="@(!IsMetaFocused)"
+                            @onclick="ToggleTasks">
+                        <span class="meta-stage__icon meta-stage__icon--tasks" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Tasks</span>
+                    </button>
+                    <button type="button"
+                            class="btn"
+                            disabled="@(!IsMetaFocused)"
+                            title="@(_pendingQuestionCount > 0 ? $"{_pendingQuestionCount} pending questions" : null)"
+                            aria-label="@(_pendingQuestionCount > 0 ? $"Questions, {_pendingQuestionCount} pending" : "Questions")"
+                            @onclick="ToggleQuestions">
+                        <span class="meta-stage__icon meta-stage__icon--questions" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Questions</span>
+                        @if (_pendingQuestionCount > 0)
+                        {
+                            <span class="meta-stage__count">@_pendingQuestionCount</span>
+                        }
+                    </button>
+                    <button type="button" class="btn" disabled="@(!IsMetaFocused)" @onclick="OpenVisualizations">
+                        <span class="meta-stage__icon meta-stage__icon--viz" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Visualizations</span>
+                    </button>
+                    @if (_pipelines is { IsDetected: true } p && _vcs is not null)
+                    {
+                        <button type="button" class="btn meta-stage__pipelines" data-error="@(p.Error is null ? null : "true")" data-running="@(p.RunningCount > 0 ? "true" : null)"
+                                title="@PipelinesTitle(p)" aria-label="@PipelinesTitle(p)" @onclick="TogglePipelines">
+                            <span class="meta-stage__icon" style="--meta-icon: url('icons/providers/@(p.ProviderId).svg')" aria-hidden="true"></span>
+                            <span class="meta-stage__label">Pipelines</span>
+                            @if (p.ActiveCount > 0)
+                            {
+                                <span class="meta-stage__count">@p.ActiveCount</span>
+                            }
+                        </button>
+                    }
+                    <button type="button"
+                            class="btn meta-stage__changes"
+                            disabled="@(!IsMetaFocused)"
+                            title="Change Stream"
+                            data-flash="@_changesFlash"
+                            @onclick="ToggleChanges">
+                        <span class="meta-stage__icon meta-stage__icon--changes" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Changes</span>
+                    </button>
+                    <button type="button"
+                            class="btn"
+                            disabled="@(!CanOpenFullSession)"
+                            title="Open this Meta Agent session in the full chat UI"
+                            @onclick="OpenFullSessionAsync">
+                        <span class="meta-stage__icon meta-stage__icon--open" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Open full session</span>
+                    </button>
+                    <span class="meta-stage__divider" aria-hidden="true"></span>
+                    <a class="btn" href="/" @onclick="LeaveMetaAsync" @onclick:preventDefault="true"><span class="meta-stage__icon meta-stage__icon--back" aria-hidden="true"></span><span class="meta-stage__label">Back to agent</span></a>
+                </div>
+            </header>
+
+            @if (_unknownWorkDirectory)
+            {
+                <div class="error-banner">Unknown work directory.</div>
+            }
+            else
+            {
+                <div class="meta-stage__body">
+                    <aside class="meta-plans" aria-label="Plans and scratch files">
+                        <div class="rail-tabs">
+                            <div class="rail-tabs__tabs" role="tablist" aria-label="Plans and scratch files">
+                                <button type="button" role="tab"
+                                        class="rail-tabs__tab@(_plansTab == MetaPlansTab.Plans ? " rail-tabs__tab--active" : null)"
+                                        aria-selected="@(_plansTab == MetaPlansTab.Plans)"
+                                        @onclick="() => SelectPlansTabAsync(MetaPlansTab.Plans)">
+                                    Plans
+                                </button>
+                                <button type="button" role="tab"
+                                        class="rail-tabs__tab@(_plansTab == MetaPlansTab.Scratch ? " rail-tabs__tab--active" : null)"
+                                        aria-selected="@(_plansTab == MetaPlansTab.Scratch)"
+                                        @onclick="() => SelectPlansTabAsync(MetaPlansTab.Scratch)">
+                                    Scratch
+                                </button>
+                            </div>
+                            <div class="rail-tabs__body" role="tabpanel">
+                                @if (_plansTab == MetaPlansTab.Plans)
+                                {
+                                    <MetaPlanList Items="_planItems"
+                                                  Error="@_planError"
+                                                  CanBuildPlans="IsMetaFocused"
+                                                  OnOpen="OpenPlanAsync"
+                                                  OnBuild="BuildPlanAsync"
+                                                  OnRestore="RestorePlanAsync" />
+                                }
+                                else
+                                {
+                                    <MetaScratchList Items="_scratchItems"
+                                                     Error="@_scratchError"
+                                                     OnOpen="OpenScratchAsync"
+                                                     OnMove="MoveScratchAsync"
+                                                     OnDelete="DeleteScratchAsync" />
+                                }
+                            </div>
+                        </div>
+                    </aside>
+
+                    <div class="meta-main">
+                        <DysonTransition TItem="string" Item="BannerError" ExitMs="140" Context="errorToast">
+                            <ErrorToast @key="errorToast.Item"
+                                        Message="@errorToast.Item"
+                                        MotionClass="@errorToast.StateClass"
+                                        PageError="@_error"
+                                        OnPageErrorCleared="ClearPageError" />
+                        </DysonTransition>
+
+                        <div class="meta-chat">
+                            <MetaChatFeed @ref="_chatFeed"
+                                          Turns="ChatTurns"
+                                          Queued="ChatQueued"
+                                          SessionBusy="IsMetaFocused && Host.IsBusy"
+                                          OnRemoveQueued="RemoveQueuedAsync"
+                                          OnConversationAction="OnConversationActionAsync"
+                                          OnA2uiAction="OnA2uiActionAsync"
+                                          OnConversationFunc="OnConversationFuncAsync"
+                                          OnOpenVisualization="OpenFocusedVisualization"
+                                          DockVisible="_commentDockVisible"
+                                          OnCommentRequested="@(IsMetaFocused ? EventCallback.Factory.Create<MetaChatCommentRequest>(this, BeginChatComment) : default)" />
+                            @* Pending-comments dock: bottom-left of the feed wrapper, above the composer. *@
+                            <MetaChatComments @ref="_chatComments"
+                                              SessionId="@(_metaSessionId ?? Guid.Empty)"
+                                              CanSend="IsMetaFocused"
+                                              OnVisibleChanged="OnCommentDockVisibleChanged" />
+                        </div>
+
+                        @if (!_hasRealProvider)
+                        {
+                            <div class="meta-provider-gate">
+                                <p>Connect a model provider to use the Meta Agent.</p>
+                                <button type="button" class="btn btn-primary" @onclick="GoToModelsAsync">Connect a model provider</button>
+                            </div>
+                        }
+
+                        <div class="composer meta-composer">
+                            <div @ref="_shell"
+                                 class="composer-shell @(_dragOver ? "is-drop-target" : null)">
+                                @if (Host.PendingImages.Count > 0 || Host.PendingFilePaths.Count > 0)
+                                {
+                                    <div class="composer-context" aria-label="Pending attachments">
+                                        @foreach (var filePath in Host.PendingFilePaths)
+                                        {
+                                            if (IsPathAttachedToPendingImage(filePath))
+                                                continue;
+                                            var path = filePath;
+                                            var fileLabel = System.IO.Path.GetFileName(path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                                            if (string.IsNullOrWhiteSpace(fileLabel))
+                                                fileLabel = path;
+                                            <span class="composer-context__chip" title="@fileLabel">
+                                                <span class="composer-context__label">@fileLabel</span>
+                                                <button type="button"
+                                                        class="composer-context__remove"
+                                                        title="Remove pending file"
+                                                        aria-label="@($"Remove pending file {fileLabel}")"
+                                                        @onclick="() => Host.RemovePendingFilePath(path)">
+                                                    ×
+                                                </button>
+                                            </span>
+                                        }
+                                        @foreach (var image in Host.PendingImages)
+                                        {
+                                            var pending = image;
+                                            <span class="composer-context__thumb" title="@pending.FileName">
+                                                <img src="@pending.DataUrl" alt="@pending.FileName" />
+                                                <button type="button"
+                                                        class="composer-context__remove"
+                                                        title="Remove image"
+                                                        aria-label="@($"Remove image {pending.FileName}")"
+                                                        @onclick="() => Host.RemovePendingImage(pending.Id)">
+                                                    ×
+                                                </button>
+                                            </span>
+                                        }
+                                    </div>
+                                }
+                                <textarea @ref="_prompt"
+                                          class="meta-composer__prompt"
+                                          rows="3"
+                                          placeholder="Message the meta agent…"
+                                          disabled="@ComposerDisabled"
+                                          @bind="_draft"
+                                          @bind:event="oninput"
+                                          @onkeydown="OnComposerKeyDown"></textarea>
+                                <InputFile @key="_fileInputKey"
+                                           OnChange="OnFilesSelectedAsync"
+                                           multiple
+                                           class="composer-attach__input"
+                                           disabled="@ComposerDisabled" />
+                            </div>
+                            <div class="btn-row meta-composer__actions">
+                                <div class="meta-composer__pickers">
+                                    <button type="button"
+                                            class="composer-attach"
+                                            title="Attach files or images"
+                                            aria-label="Attach files or images"
+                                            disabled="@ComposerDisabled"
+                                            @onclick="OpenFilePickerAsync">
+                                        <span class="composer-attach__icon" aria-hidden="true"></span>
+                                    </button>
+                                    <PushToTalkButton AgentMode="@DysonAgentModes.MetaAgent"
+                                                      Disabled="@(ComposerDisabled || _voiceOn)"
+                                                      Textarea="_prompt"
+                                                      @bind-Text="_draft"
+                                                      OnError="Host.ReportError" />
+                                    <VoiceModeButton OnChanged="OnVoiceModeChanged" OnDraft="OnVoiceDraft" />
+                                    <ModelSlugPicker @ref="_modelPicker"
+                                                     SelectedSlugId="_selectedSlugId"
+                                                     SelectedSlugIdChanged="OnSelectedSlugIdChangedAsync" />
+                                    <ComposerEffortPicker Options="EffortOptions"
+                                                          Value="@_reasoningEffort"
+                                                          Disabled="@ComposerDisabled"
+                                                          OnPick="OnReasoningEffortChangedAsync" />
+                                </div>
+                                <ComposerStopMenu />
+                                <button type="button"
+                                        class="btn btn-primary meta-composer__send"
+                                        disabled="@(ComposerDisabled || !CanSend)"
+                                        @onclick="SendAsync">
+                                    <span class="meta-composer__send-icon" aria-hidden="true"></span>
+                                    <span class="meta-composer__send-label">Send</span>
+                                </button>
+                            </div>
+                        </div>
+                        <span class="list-item__meta meta-composer__hint">Ctrl+Enter to send · paste/drop files or images · hold Ctrl+M to talk · voice mode: pick Callsign, Immediate, or Push to talk</span>
+                    </div>
+
+                    <section class="meta-agents" aria-label="Agents and files">
+                        <div class="tool-panel rail-tabs">
+                            <div class="rail-tabs__tabs" role="tablist" aria-label="Agents and files">
+                                <button type="button" role="tab"
+                                        class="rail-tabs__tab@(_metaRailTab == MetaRailTab.Agents ? " rail-tabs__tab--active" : null)"
+                                        aria-selected="@(_metaRailTab == MetaRailTab.Agents)"
+                                        @onclick="() => SelectMetaRail(MetaRailTab.Agents)">
+                                    Agents
+                                </button>
+                                <button type="button" role="tab"
+                                        class="rail-tabs__tab@(_metaRailTab == MetaRailTab.Files ? " rail-tabs__tab--active" : null)"
+                                        aria-selected="@(_metaRailTab == MetaRailTab.Files)"
+                                        @onclick="() => SelectMetaRail(MetaRailTab.Files)">
+                                    Files
+                                </button>
+                            </div>
+                            <div class="rail-tabs__body@(MetaRailBodyClass)" role="tabpanel">
+                                @if (_metaRailTab == MetaRailTab.Agents)
+                                {
+                                    <div class="meta-agents__list">
+                                        @{
+                                            var childIds = ChildIds;
+                                        }
+                                        @if (childIds.Count == 0)
+                                        {
+                                            <div class="meta-agents__empty">
+                                                <span class="meta-agents__empty-icon" aria-hidden="true"></span>
+                                                <p class="meta-agents__empty-title">No agents yet</p>
+                                                <p class="meta-agents__empty-hint">Drones and explores appear here when the meta agent dispatches them.</p>
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            @foreach (var id in childIds)
+                                            {
+                                                <div class="meta-agents__item" @key="id">
+                                                    <SubagentCard PersistenceId="id"
+                                                                  AfterNavigate="InspectChildAsync" />
+                                                    <MetaAgentChildRows ParentPersistenceId="id"
+                                                                        ExpandedIds="_expandedChildRows"
+                                                                        AfterNavigate="InspectChildAsync" />
+                                                </div>
+                                            }
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <FileTreePanel ActiveWorkDirectoryId="WorkDirectoryId" />
+                                }
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            }
+        </div>
+    </Main>
+</AppShell>
+</CascadingValue>
+
+<FileViewerOverlay />
+
+<SessionTodosModal IsOpen="_tasksOpen"
+                   Todos="MetaTodos"
+                   CompleteCount="MetaTodoCompleteCount"
+                   OnClose="CloseTasks" />
+
+<PendingUserQuestionsModal IsOpen="_questionsOpen"
+                            SessionId="_metaSessionId"
+                            OnClose="CloseQuestions" />
+
+<SessionVisualizationsModal IsOpen="_vizOpen"
+                             Session="@(IsMetaFocused ? Host.Session : null)"
+                             FocusId="_vizFocusId"
+                             OnClose="CloseVisualizations" />
+
+<PipelinesModal IsOpen="_pipelinesOpen"
+                Service="_vcs"
+                OnClose="ClosePipelines" />
+
+<ChangeStreamModal IsOpen="_changesOpen"
+                   RootSessionId="@(_metaSessionId ?? Guid.Empty)"
+                   WorkRoot="_workDirectoryPath"
+                   OnClose="CloseChanges" />
+
+@code {
+    [Parameter] public Guid WorkDirectoryId { get; set; }
+
+    private IReadOnlyList<DysonSessionSummary> _sessions = [];
+    private Guid? _activeWorkDirectoryId;
+    private MetaRailTab _metaRailTab = MetaRailTab.Agents;
+    private MetaPlansTab _plansTab = MetaPlansTab.Plans;
+    private string? _error;
+    private string? _workDirectoryName;
+    private bool _unknownWorkDirectory;
+    private bool _hasRealProvider = true;
+    private Guid _loadedWorkDirectoryId;
+    private Guid? _metaSessionId;
+    private bool _sessionReady;
+    private string _draft = "";
+    private string? _draftBeforeVoice;
+    private Guid? _selectedSlugId;
+    private string? _reasoningEffort;
+    private ModelSlugPicker? _modelPicker;
+    private IReadOnlyList<string> _effortModes = [];
+    private Guid? _effortModesSlugId;
+    private IReadOnlyList<PlanDto> _planItems = [];
+    private string? _planError;
+    private IReadOnlyList<ScratchFileSummaryDto> _scratchItems = [];
+    private string? _scratchError;
+    private Guid? _listsBoundId;
+    private bool _planListFocused;
+    private IDisposable? _plansChangedSub;
+    private IDisposable? _scratchChangedSub;
+    private MetaChatFeed? _chatFeed;
+    private MetaChatComments? _chatComments;
+    private bool _commentDockVisible;
+
+    private void BeginChatComment(MetaChatCommentRequest request) => _chatComments?.Begin(request);
+
+    private void OnCommentDockVisibleChanged(bool visible) => _commentDockVisible = visible;
+    private IDisposable? _hostSub;
+    private Guid? _agentsListBoundId;
+    private IDisposable? _agentsSpawnedSub;
+    private IDisposable? _agentsStatusSub;
+
+    /// <summary>Drones whose nested rows are expanded. Page lifetime only.</summary>
+    private readonly HashSet<Guid> _expandedChildRows = [];
+    private DotNetObjectReference<DysonUiHost>? _chatLinksRef;
+    private bool _tasksOpen;
+    private bool _questionsOpen;
+    private int _pendingQuestionCount;
+    private Guid? _questionsBoundId;
+    private IDisposable? _questionsSub;
+    private bool _vizOpen;
+    private Guid? _vizFocusId;
+    private DysonVersionControlService? _vcs;
+    private DysonPipelineSnapshot? _pipelines;
+    private IDisposable? _pipelinesLease;
+    private IDisposable? _pipelinesSub;
+    private bool _pipelinesOpen;
+    private bool _changesOpen;
+    private string? _changesFlash;
+    private Guid? _changesBoundId;
+    private IDisposable? _changesSub;
+    private string? _workDirectoryPath;
+    private ElementReference _shell;
+    private ElementReference _prompt;
+    private WorkDirectorySwitcher? _workdirSwitcher;
+    private Func<Task>? _openPanelHook;
+    private Func<Guid, Task>? _switchHook;
+    private Func<long, Task<VoidResult<string>>>? _openPlanHook;
+    private bool _voiceOn;
+    private bool _imageCaptureBound;
+    private bool _dragOver;
+    private int _fileInputKey;
+    private DotNetObjectReference<MetaAgentLocalPage>? _imageCaptureRef;
+
+    /// <summary>Toast gate. Null (not empty) is what clears <c>DysonTransition</c>.</summary>
+    private string? BannerError =>
+        !string.IsNullOrEmpty(_error) ? _error
+        : string.IsNullOrEmpty(Host.LastError) ? null
+        : Host.LastError;
+
+    private void ClearPageError() => _error = null;
+
+    private bool IsMetaFocused =>
+        _sessionReady
+        && _metaSessionId is Guid id
+        && Host.Session is { } session
+        && session.PersistenceId == id
+        && string.Equals(session.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase);
+
+    private bool CanOpenFullSession => _metaSessionId is Guid id && id != Guid.Empty;
+
+    private bool ComposerDisabled => _unknownWorkDirectory || !IsMetaFocused || !_hasRealProvider;
+
+    private bool CanSend =>
+        !string.IsNullOrWhiteSpace(_draft)
+        || Host.PendingImages.Count > 0
+        || Host.PendingFilePaths.Count > 0;
+
+    private IEnumerable<string> EffortOptions =>
+        ComposerEffortOptions.Build(_effortModes, _reasoningEffort);
+
+    private IReadOnlyList<DysonAgentTurn> ChatTurns =>
+        IsMetaFocused && Host.Session is { } session ? session.Turns : [];
+
+    private IReadOnlyList<QueuedPrompt> ChatQueued =>
+        IsMetaFocused ? Host.QueuedPrompts : [];
+
+    private IReadOnlyList<DysonSessionTodo> MetaTodos =>
+        IsMetaFocused && Host.Session?.Todos is { Count: > 0 } todos
+            ? todos.OrderByDescending(t => t.Sequence).ToArray()
+            : [];
+
+    private int MetaTodoCompleteCount =>
+        MetaTodos.Count(t => t.Status == DysonSessionTodoStatus.Complete);
+
+    private IReadOnlyList<Guid> ChildIds =>
+        IsMetaFocused ? OrderedDirectChildIds(Host.Session) : [];
+
+    internal static IReadOnlyList<Guid> OrderedDirectChildIds(DysonAgentSession? session)
+    {
+        if (session is null)
+            return [];
+
+        return session.SubSessions
+            .Where(child => child is not null && child.PersistenceId != Guid.Empty)
+            .OrderByDescending(child => child.Id)
+            .Select(child => child.PersistenceId)
+            .ToList();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var sub = Bus.Subscribe<DysonHostStateChangedEvent>(Host.BusScopeKey, OnHostChanged);
+        if (sub.IsSuccess)
+            _hostSub = sub.Value;
+
+        var attached = await Host.EnsureRuntimeAttachedAsync();
+        if (attached.IsError)
+            _error = attached.Error;
+
+        await Host.EnsureDefaultModelAsync();
+        await RefreshRealProviderAsync();
+    }
+
+    private async Task GoToModelsAsync() =>
+        await DysonCircuitJs.NavigateAsync(Js, "/settings/models");
+
+    private async Task RefreshRealProviderAsync()
+    {
+        // Scripted demo has no real provider; the gate would kill the scenario.
+        // The runner is a no-op (and IsRunning is always false) when preview is compiled out.
+        if (DemoRunner.IsRunning)
+        {
+            _hasRealProvider = true;
+            return;
+        }
+
+        var listed = await ModelStore.ListProvidersAsync();
+        _hasRealProvider = listed.IsSuccess && listed.Value.Any(DysonProviderKinds.IsRealProvider);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _chatLinksRef ??= DotNetObjectReference.Create(Host);
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChatLinks.install", _chatLinksRef);
+            BindFocusHooks();
+        }
+
+        if (_imageCaptureBound || _unknownWorkDirectory)
+            return;
+
+        _imageCaptureRef ??= DotNetObjectReference.Create(this);
+        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _imageCaptureRef) is null)
+            _imageCaptureBound = true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _activeWorkDirectoryId = WorkDirectoryId;
+        // Before the prerender gate: the lists used to load themselves in prerender too.
+        await BindListsAsync();
+        // Prerender is a separate instance on every full load (F5, reconnect reload, second window).
+        // It must not re-assert this route's work directory over a switch made since, nor start
+        // session work with no browser; the interactive instance does both.
+        if (!RendererInfo.IsInteractive)
+            return;
+        if (_loadedWorkDirectoryId == WorkDirectoryId)
+            return;
+
+        Host.Focus?.SetActive(WorkDirectoryId);
+        _loadedWorkDirectoryId = WorkDirectoryId;
+        _tasksOpen = false;
+        _questionsOpen = false;
+        _vizOpen = false;
+        _pipelinesOpen = false;
+        _changesOpen = false;
+
+        var get = await WorkDirs.GetAsync(WorkDirectoryId);
+        _unknownWorkDirectory = get.IsError;
+        _workDirectoryName = get.IsSuccess ? get.Value.Name : null;
+        _workDirectoryPath = get.IsSuccess ? get.Value.AbsolutePath : null;
+        if (_unknownWorkDirectory)
+        {
+            Host.Focus?.SetActive(null);
+            _sessions = [];
+            _sessionReady = false;
+            _metaSessionId = null;
+            BindAgentsListSubscriptions();
+            BindQuestionsSubscription();
+            BindChangesSubscription();
+            BindPipelines(null);
+            return;
+        }
+
+        BindPipelines(get.Value);
+
+        // Keep the stored workdir in step with the screen so a later visit to "/" does not hydrate an old one.
+        await PersistWorkDirectoryAsync(WorkDirectoryId);
+        Host.SetComposerWorkDirectoryId(WorkDirectoryId);
+        await RefreshSessionsAsync();
+        await EnsureMetaSessionAsync();
+        await SyncModelFromHostAsync();
+        await RefreshPlansOnFocusChangeAsync();
+    }
+
+    /// <summary>
+    /// Mirror the focused meta session's provider into the pickers. The host owns the value:
+    /// a rejected or deferred switch must not leave the picker showing a model that is not in use.
+    /// </summary>
+    private async Task SyncModelFromHostAsync()
+    {
+        if (!IsMetaFocused)
+            return;
+
+        _selectedSlugId = Host.Session?.SelectedProvider switch
+        {
+            OpenAiCompatibleAgentProvider oai => oai.SlugId,
+            DemoDysonAgentProvider demo => demo.SlugId,
+            _ => _selectedSlugId,
+        };
+        _reasoningEffort = Host.SessionReasoningEffort;
+
+        if (_selectedSlugId is not Guid slugId)
+        {
+            _effortModes = [];
+            _effortModesSlugId = null;
+            return;
+        }
+
+        // Effort modes only change with the slug; this runs on every host event.
+        if (_effortModesSlugId == slugId)
+            return;
+
+        var slug = await ModelStore.GetSlugAsync(slugId);
+        _effortModes = slug.IsSuccess ? slug.Value.ReasoningModes : [];
+        var firstSlug = _effortModesSlugId is null;
+        _effortModesSlugId = slugId;
+
+        // The picker builds its option list once, on init — before this page has resolved the
+        // session. A slug that is disabled is only listed when it is the current selection, so
+        // without this refresh a session pinned to a disabled model renders as "Select model…".
+        if (firstSlug && _modelPicker is not null)
+            await _modelPicker.RefreshAsync();
+    }
+
+    private async Task OnSelectedSlugIdChangedAsync(Guid? id)
+    {
+        // ModelSlugPicker auto-writes a default on load; the host is shared, so only the
+        // page that owns the focused meta session may repoint it.
+        if (!IsMetaFocused)
+            return;
+
+        var result = await Host.ProviderConversionTargetAsync(id) is { } target
+            ? await ModelSlugConversion.ConfirmAndConvertAsync(Host, ConfirmDialog, id!.Value, target)
+            : await Host.SetSessionModelSlugAsync(id);
+        _error = result.IsError ? result.Error : null;
+        await SyncModelFromHostAsync();
+    }
+
+    private async Task OnReasoningEffortChangedAsync(string? effort)
+    {
+        if (!IsMetaFocused)
+            return;
+
+        // Rejected while a prompt is in flight — say so instead of silently snapping back.
+        var result = await Host.SetSessionReasoningEffortAsync(effort);
+        _error = result.IsError ? result.Error : null;
+        await SyncModelFromHostAsync();
+    }
+
+    private async Task EnsureMetaSessionAsync()
+    {
+        _sessionReady = false;
+
+        if (Host.Session is { } live
+            && string.Equals(live.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase)
+            && Host.ActiveWorkDirectoryId == WorkDirectoryId
+            && live.PersistenceId != Guid.Empty)
+        {
+            _metaSessionId = live.PersistenceId;
+            BindAgentsListSubscriptions();
+            BindQuestionsSubscription();
+            BindChangesSubscription();
+            _sessionReady = true;
+            await RefreshQuestionCountAsync();
+            return;
+        }
+
+        // One find-or-create in the host: concurrent circuits share a single Meta root.
+        var opened = await Host.OpenMetaAgentRootAsync(WorkDirectoryId);
+        if (opened.IsError)
+        {
+            _error = opened.Error;
+            return;
+        }
+
+        _metaSessionId = Host.ActiveSessionId;
+        BindAgentsListSubscriptions();
+        BindQuestionsSubscription();
+        BindChangesSubscription();
+
+        if (_metaSessionId is not Guid metaId
+            || Host.Session is not { } session
+            || session.PersistenceId != metaId
+            || !string.Equals(session.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
+        {
+            _error = "Could not open the Meta Agent session.";
+            return;
+        }
+
+        _sessionReady = true;
+        await RefreshQuestionCountAsync();
+        await RefreshSessionsAsync();
+    }
+
+    private async Task RefreshSessionsAsync()
+    {
+        _error = null;
+        var list = await Host.ListSessionsAsync(WorkDirectoryId);
+        if (list.IsError)
+        {
+            _error = list.Error;
+            return;
+        }
+
+        _sessions = OverlayLiveTitle(list.Value);
+    }
+
+    private IReadOnlyList<DysonSessionSummary> OverlayLiveTitle(
+        IReadOnlyList<DysonSessionSummary> list)
+    {
+        if (Host.Session?.PersistenceId is not Guid pid)
+            return list;
+
+        var liveTitle = Host.Session.DisplayTitle;
+        var lastTurn = Host.Session.Turns.Count > 0 ? Host.Session.Turns[^1] : null;
+        var liveActivity = lastTurn?.CompletedUtc ?? lastTurn?.StartedUtc;
+
+        return list
+            .Select(s => s.Id == pid
+                ? new DysonSessionSummary
+                {
+                    Id = s.Id,
+                    RuntimeId = s.RuntimeId,
+                    ParentSessionId = s.ParentSessionId,
+                    AgentMode = s.AgentMode,
+                    Status = s.Status,
+                    Title = liveTitle ?? s.Title,
+                    ModelSlugId = s.ModelSlugId,
+                    WorkDirectoryId = s.WorkDirectoryId,
+                    CreatedUtc = s.CreatedUtc,
+                    LastActivityUtc = liveActivity ?? s.LastActivityUtc,
+                    WorktreeEnabled = s.WorktreeEnabled,
+                    HasWorktree = s.HasWorktree,
+                }
+                : s)
+            .ToList();
+    }
+
+    private const DysonHostChangeKind PlanRefreshMask =
+        DysonHostChangeKind.Transcript | DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Busy;
+
+    private void OnHostChanged(DysonHostStateChangedEvent evt) => _ = InvokeAsync(async () =>
+    {
+        _sessions = OverlayLiveTitle(_sessions);
+        if ((evt.Kind & PlanRefreshMask) != 0 && _plansTab == MetaPlansTab.Plans)
+        {
+            _planListFocused = IsMetaFocused;
+            await RefreshPlansAsync();
+        }
+        else
+        {
+            await RefreshPlansOnFocusChangeAsync();
+        }
+        await SyncModelFromHostAsync();
+        await RefreshRealProviderAsync();
+        StateHasChanged();
+    });
+
+    /// <summary>
+    /// Plans | Scratch feed. The lists are presentational; this owns the load, the bus refresh
+    /// (<see cref="DysonPlansChangedEvent"/> / <see cref="DysonMetaScratchFilesChangedEvent"/> on the work directory)
+    /// and the actions, exactly as the lists did themselves before.
+    /// </summary>
+    private async Task BindListsAsync()
+    {
+        if (WorkDirectoryId == _listsBoundId)
+            return;
+
+        DisposeListSubscriptions();
+        _listsBoundId = WorkDirectoryId;
+        if (WorkDirectoryId != Guid.Empty)
+        {
+            var scope = DysonBusScopes.WorkDirectory(WorkDirectoryId);
+            var plansSub = Bus.Subscribe<DysonPlansChangedEvent>(scope, OnPlansChanged);
+            if (plansSub.IsSuccess)
+                _plansChangedSub = plansSub.Value;
+
+            var scratchSub = Bus.Subscribe<DysonMetaScratchFilesChangedEvent>(scope, OnScratchChanged);
+            if (scratchSub.IsSuccess)
+                _scratchChangedSub = scratchSub.Value;
+        }
+
+        await RefreshVisibleListAsync();
+    }
+
+    // Only the visible list loads, as before: the hidden one was unmounted.
+    private Task RefreshVisibleListAsync() =>
+        _plansTab == MetaPlansTab.Plans ? RefreshPlansAsync() : RefreshScratchAsync();
+
+    /// <summary>The plan list used to reload whenever its <c>CanBuildPlans</c> parameter flipped.</summary>
+    private async Task RefreshPlansOnFocusChangeAsync()
+    {
+        var focused = IsMetaFocused;
+        if (focused == _planListFocused)
+            return;
+
+        _planListFocused = focused;
+        if (_plansTab == MetaPlansTab.Plans)
+            await RefreshPlansAsync();
+    }
+
+    private void DisposeListSubscriptions()
+    {
+        _plansChangedSub?.Dispose();
+        _plansChangedSub = null;
+        _scratchChangedSub?.Dispose();
+        _scratchChangedSub = null;
+    }
+
+    /// <summary>The lists used to remount (and so reload) on every tab switch.</summary>
+    private Task SelectPlansTabAsync(MetaPlansTab tab)
+    {
+        if (tab == _plansTab)
+            return Task.CompletedTask;
+
+        _plansTab = tab;
+        return RefreshVisibleListAsync();
+    }
+
+    private async Task RefreshPlansAsync()
+    {
+        _planError = null;
+        if (WorkDirectoryId == Guid.Empty)
+        {
+            _planItems = [];
+            return;
+        }
+
+        var list = await Plans.ListAsync(WorkDirectoryId, includeArchived: true);
+        if (list.IsError)
+        {
+            _planError = list.Error;
+            return;
+        }
+
+        _planItems = list.Value.Select(MetaListDtos.ToDto).ToList();
+    }
+
+    private async Task RefreshScratchAsync()
+    {
+        _scratchError = null;
+        if (WorkDirectoryId == Guid.Empty)
+        {
+            _scratchItems = [];
+            return;
+        }
+
+        var list = await Scratch.ListAsync(WorkDirectoryId);
+        if (list.IsError)
+        {
+            _scratchError = list.Error;
+            return;
+        }
+
+        _scratchItems = list.Value.Select(MetaListDtos.ToDto).ToList();
+    }
+
+    private void OnPlansChanged(DysonPlansChangedEvent evt) => _ = InvokeAsync(async () =>
+    {
+        if (evt.WorkDirectoryId != WorkDirectoryId || _plansTab != MetaPlansTab.Plans)
+            return;
+
+        await RefreshPlansAsync();
+        StateHasChanged();
+    });
+
+    private void OnScratchChanged(DysonMetaScratchFilesChangedEvent evt) => _ = InvokeAsync(async () =>
+    {
+        if (evt.WorkDirectoryId != WorkDirectoryId || _plansTab != MetaPlansTab.Scratch)
+            return;
+
+        await RefreshScratchAsync();
+        StateHasChanged();
+    });
+
+    private async Task OpenPlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var opened = await Host.OpenMetaPlanAsync(plan.Id, WorkDirectoryId);
+        if (opened.IsError)
+            _planError = opened.Error;
+    }
+
+    private async Task BuildPlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var built = await Host.PromptMetaPlanBuildAsync(plan.Id, plan.Title);
+        if (built.IsError)
+            _planError = built.Error;
+    }
+
+    /// <summary>Restore, then publish; the PlansChanged subscriber refreshes the list.</summary>
+    private async Task RestorePlanAsync(PlanDto plan)
+    {
+        _planError = null;
+        var restored = await Plans.RestoreAsync(plan.Id, WorkDirectoryId);
+        if (restored.IsError)
+        {
+            _planError = restored.Error;
+            return;
+        }
+
+        Bus.Publish(
+            DysonBusScopes.WorkDirectory(WorkDirectoryId),
+            new DysonPlansChangedEvent(WorkDirectoryId, plan.Id));
+    }
+
+    private async Task OpenScratchAsync(ScratchFileSummaryDto file)
+    {
+        _scratchError = null;
+        var opened = await Host.OpenMetaScratchFileAsync(file.Id, WorkDirectoryId);
+        if (opened.IsError)
+            _scratchError = opened.Error;
+    }
+
+    /// <summary>Move, then publish; the scratch-changed subscriber refreshes the list.</summary>
+    private async Task MoveScratchAsync((ScratchFileSummaryDto File, int ToPosition) move)
+    {
+        _scratchError = null;
+        var moved = await Scratch.MoveAsync(move.File.Id, WorkDirectoryId, move.ToPosition);
+        if (moved.IsError)
+        {
+            _scratchError = moved.Error;
+            return;
+        }
+
+        PublishScratchChanged(move.File.Id);
+    }
+
+    /// <summary>Hard delete (no archive); the list confirms first.</summary>
+    private async Task DeleteScratchAsync(ScratchFileSummaryDto file)
+    {
+        _scratchError = null;
+        var deleted = await Scratch.DeleteAsync(file.Id, WorkDirectoryId);
+        if (deleted.IsError)
+        {
+            _scratchError = deleted.Error;
+            return;
+        }
+
+        PublishScratchChanged(file.Id);
+    }
+
+    private void PublishScratchChanged(long id) =>
+        Bus.Publish(
+            DysonBusScopes.WorkDirectory(WorkDirectoryId),
+            new DysonMetaScratchFilesChangedEvent(WorkDirectoryId, id));
+
+    private void BindAgentsListSubscriptions()
+    {
+        if (_metaSessionId == _agentsListBoundId)
+            return;
+
+        DisposeAgentsListSubscriptions();
+        _agentsListBoundId = _metaSessionId;
+        if (_metaSessionId is not Guid id || id == Guid.Empty)
+            return;
+
+        var scope = DysonBusScopes.Session(id);
+        var spawnedSub = Bus.Subscribe<DysonSubagentSpawnedEvent>(scope, OnAgentsSpawned);
+        if (spawnedSub.IsSuccess)
+            _agentsSpawnedSub = spawnedSub.Value;
+
+        var statusSub = Bus.Subscribe<DysonSubagentStatusChangedEvent>(scope, OnAgentsStatus);
+        if (statusSub.IsSuccess)
+            _agentsStatusSub = statusSub.Value;
+    }
+
+    private void OnAgentsSpawned(DysonSubagentSpawnedEvent evt) => _ = InvokeAsync(() =>
+    {
+        if (_metaSessionId is not Guid parent
+            || !DysonSubagentHostLogic.AffectsAgentsList(parent, evt))
+            return;
+        StateHasChanged();
+    });
+
+    private void OnAgentsStatus(DysonSubagentStatusChangedEvent evt) => _ = InvokeAsync(() =>
+    {
+        if (_metaSessionId is not Guid parent
+            || !DysonSubagentHostLogic.AffectsAgentsList(parent, evt))
+            return;
+        StateHasChanged();
+    });
+
+    private void DisposeAgentsListSubscriptions()
+    {
+        _agentsSpawnedSub?.Dispose();
+        _agentsSpawnedSub = null;
+        _agentsStatusSub?.Dispose();
+        _agentsStatusSub = null;
+    }
+
+    private void BindQuestionsSubscription()
+    {
+        if (_metaSessionId == _questionsBoundId)
+            return;
+
+        DisposeQuestionsSubscription();
+        _questionsBoundId = _metaSessionId;
+        _pendingQuestionCount = 0;
+        if (_metaSessionId is not Guid id || id == Guid.Empty)
+            return;
+
+        var sub = Bus.Subscribe<DysonPendingUserQuestionsChangedEvent>(
+            DysonBusScopes.Session(id),
+            OnPendingQuestionsChanged);
+        if (sub.IsSuccess)
+            _questionsSub = sub.Value;
+    }
+
+    private void OnPendingQuestionsChanged(DysonPendingUserQuestionsChangedEvent evt) =>
+        _ = InvokeAsync(async () =>
+        {
+            if (_metaSessionId is not Guid id || evt.SessionId != id)
+                return;
+
+            await RefreshQuestionCountAsync();
+            StateHasChanged();
+        });
+
+    private async Task RefreshQuestionCountAsync()
+    {
+        if (_metaSessionId is not Guid id || id == Guid.Empty)
+        {
+            _pendingQuestionCount = 0;
+            return;
+        }
+
+        var count = await PendingQuestions.CountAsync(id);
+        if (count.IsSuccess)
+            _pendingQuestionCount = count.Value;
+    }
+
+    private void DisposeQuestionsSubscription()
+    {
+        _questionsSub?.Dispose();
+        _questionsSub = null;
+    }
+
+    private void BindChangesSubscription()
+    {
+        if (_metaSessionId == _changesBoundId)
+            return;
+
+        DisposeChangesSubscription();
+        _changesBoundId = _metaSessionId;
+        if (_metaSessionId is not Guid id || id == Guid.Empty)
+            return;
+
+        var sub = Bus.Subscribe<DysonFileChangedEvent>(
+            DysonBusScopes.Session(id),
+            OnFileChanged);
+        if (sub.IsSuccess)
+            _changesSub = sub.Value;
+    }
+
+    private void OnFileChanged(DysonFileChangedEvent evt) =>
+        _ = InvokeAsync(() =>
+        {
+            if (_metaSessionId is not Guid id || evt.RootSessionId != id)
+                return;
+
+            _changesFlash = _changesFlash == "a" ? "b" : "a";
+            StateHasChanged();
+        });
+
+    private void DisposeChangesSubscription()
+    {
+        _changesSub?.Dispose();
+        _changesSub = null;
+    }
+
+    private async Task SendAsync()
+    {
+        var text = _draft.Trim();
+        var hasAttachments = Host.PendingImages.Count > 0 || Host.PendingFilePaths.Count > 0;
+        if ((string.IsNullOrWhiteSpace(text) && !hasAttachments) || ComposerDisabled || Host.Session is null)
+            return;
+
+        _error = null;
+        _draft = "";
+        // Attachments must stay on the same turn as the words, so enqueue via PromptAsync
+        // even while a prompt is in flight. Text-only still injects a comment when busy.
+        var result = hasAttachments
+            ? await Host.PromptAsync(text, DysonAgentModes.MetaAgent)
+            : await Host.PromptOrInjectAsync(text, DysonAgentModes.MetaAgent);
+        if (result.IsError)
+        {
+            _error = result.Error;
+            _draft = text;
+        }
+    }
+
+    private Task OpenFilePickerAsync() =>
+        DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.openFileInput", _shell).AsTask();
+
+    private bool IsPathAttachedToPendingImage(string filePath)
+    {
+        foreach (var image in Host.PendingImages)
+        {
+            if (image.AttachedRelativePath is { } attached
+                && string.Equals(attached, filePath, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private async Task OnFilesSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (ComposerDisabled)
+        {
+            Host.ReportError("Cannot attach files while the composer is busy.");
+            _fileInputKey++;
+            return;
+        }
+
+        var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
+        foreach (var file in e.GetMultipleFiles(maxCount))
+        {
+            try
+            {
+                await using var stream = file.OpenReadStream(DysonComposerUploads.MaxRawBytes);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                var bytes = ms.ToArray();
+                if (DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name))
+                    await Host.QueuePendingImageFromBytesAsync(file.Name, bytes);
+                else
+                    await Host.QueuePendingFileFromBytesAsync(file.Name, bytes);
+            }
+            catch (Exception ex)
+            {
+                Host.ReportError($"Could not read file: {ex.Message}");
+            }
+        }
+
+        _fileInputKey++;
+    }
+
+    [JSInvokable]
+    public Task SetDragOver(bool value)
+    {
+        if (_dragOver == value)
+            return Task.CompletedTask;
+        _dragOver = value;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private Task OnComposerKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && e.CtrlKey)
+            return SendAsync();
+        return Task.CompletedTask;
+    }
+
+    private Task RemoveQueuedAsync(Guid queuedId)
+    {
+        Host.RemoveQueuedPrompt(queuedId);
+        return Task.CompletedTask;
+    }
+
+    private async Task OnConversationActionAsync(MetaChatActionClick click)
+    {
+        var result = await Host.InvokeMetaConversationActionAsync(click.TurnId, click.Index);
+        _chatFeed?.NoteConversationActionResult(click.TurnId, result);
+    }
+
+    private async Task OnConversationFuncAsync(MetaChatFuncClick click)
+    {
+        var result = await Host.InvokeMetaConversationFuncAsync(click.Func);
+        _chatFeed?.NoteConversationActionResult(click.TurnId, result);
+    }
+
+    private async Task OnA2uiActionAsync(MetaChatA2uiAction action)
+    {
+        var result = await Host.SubmitMetaA2uiActionAsync(
+            action.TurnId,
+            action.SurfaceId,
+            action.SourceComponentId,
+            action.LocalModel);
+        _chatFeed?.NoteA2uiError(action.SurfaceId, result.IsError ? result.Error : null);
+    }
+
+    private void ToggleTasks() => _tasksOpen = !_tasksOpen;
+
+    private void CloseTasks() => _tasksOpen = false;
+
+    private void ToggleQuestions() => _questionsOpen = !_questionsOpen;
+
+    private void CloseQuestions() => _questionsOpen = false;
+
+    private void OpenVisualizations()
+    {
+        _vizFocusId = null;
+        _vizOpen = true;
+    }
+
+    private void CloseVisualizations() => _vizOpen = false;
+
+    private void TogglePipelines() => _pipelinesOpen = !_pipelinesOpen;
+
+    private void ClosePipelines() => _pipelinesOpen = false;
+
+    private void ToggleChanges() => _changesOpen = !_changesOpen;
+
+    private void CloseChanges() => _changesOpen = false;
+
+    private static string PipelinesTitle(DysonPipelineSnapshot snap)
+    {
+        if (snap.Error is { } error)
+            return error.Message;
+        var name = snap.ProviderName ?? "Pipelines";
+        if (snap.ActiveCount == 0)
+            return $"{name} \u00b7 no active runs";
+        var parts = new List<string> { name };
+        if (snap.RunningCount > 0)
+            parts.Add($"{snap.RunningCount} running");
+        if (snap.QueuedCount > 0)
+            parts.Add($"{snap.QueuedCount} queued");
+        return string.Join(" \u00b7 ", parts);
+    }
+
+    private void BindPipelines(DysonWorkDirectoryEntity? entity)
+    {
+        DisposePipelines();
+        if (entity is null)
+            return;
+
+        var svc = Vcs.GetOrCreate(entity);
+        if (svc.IsError)
+            return;
+
+        _vcs = svc.Value;
+        _pipelinesLease = _vcs.Watch(panelOpen: false);
+        var sub = Bus.Subscribe<DysonPipelinesChangedEvent>(
+            DysonBusScopes.WorkDirectory(entity.Id),
+            OnPipelinesChanged);
+        if (sub.IsSuccess)
+            _pipelinesSub = sub.Value;
+        _pipelines = _vcs.Snapshot;
+    }
+
+    private void OnPipelinesChanged(DysonPipelinesChangedEvent evt) => _ = InvokeAsync(() =>
+    {
+        if (_vcs is not { } service || evt.WorkDirectoryId != service.WorkDirectoryId)
+            return;
+
+        _pipelines = service.Snapshot;
+        StateHasChanged();
+    });
+
+    private void DisposePipelines()
+    {
+        _pipelinesLease?.Dispose();
+        _pipelinesLease = null;
+        _pipelinesSub?.Dispose();
+        _pipelinesSub = null;
+        _vcs = null;
+        _pipelines = null;
+    }
+
+    private void OpenFocusedVisualization(Guid id)
+    {
+        _vizFocusId = id;
+        _vizOpen = true;
+    }
+
+    private async Task OpenFullSessionAsync()
+    {
+        if (_metaSessionId is not Guid id)
+            return;
+
+        if (Host.ActiveSessionId != id)
+        {
+            var resume = await Host.ResumeSessionAsync(id);
+            if (resume.IsError)
+            {
+                _error = resume.Error;
+                return;
+            }
+        }
+
+        await DysonCircuitJs.NavigateAsync(Js, "/");
+    }
+
+    private Task InspectChildAsync() =>
+        DysonCircuitJs.NavigateAsync(Js, "/").AsTask();
+
+    // Acting on a session is a session-shell concern — do it, then hand off to "/".
+    private async Task StartNewAsync()
+    {
+        var result = await Host.StartNewSessionAsync(DysonAgentModes.Work, null, WorkDirectoryId);
+        if (result.IsError)
+        {
+            _error = result.Error;
+            return;
+        }
+
+        await DysonCircuitJs.NavigateAsync(Js, "/");
+    }
+
+    private async Task ResumeAsync(Guid sessionId)
+    {
+        var result = await Host.ResumeSessionAsync(sessionId);
+        if (result.IsError)
+        {
+            _error = result.Error;
+            return;
+        }
+
+        await DysonCircuitJs.NavigateAsync(Js, "/");
+    }
+
+    private async Task DeleteAsync(Guid sessionId)
+    {
+        var result = await Host.DeleteSessionAsync(sessionId);
+        if (result.IsError)
+            _error = result.Error;
+        await RefreshSessionsAsync();
+    }
+
+    private async Task DeleteInactiveAsync()
+    {
+        var result = await Host.DeleteInactiveSessionsAsync(WorkDirectoryId);
+        if (result.IsError)
+            _error = result.Error;
+        await RefreshSessionsAsync();
+    }
+
+    private enum MetaPlansTab { Plans, Scratch }
+
+    private enum MetaRailTab { Agents, Files }
+
+    private void SelectMetaRail(MetaRailTab tab) => _metaRailTab = tab;
+
+    private string MetaRailBodyClass =>
+        _metaRailTab == MetaRailTab.Files ? " rail-tabs__body--files" : " rail-tabs__body--agents";
+
+    // The switcher re-reads ActiveWorkDirectoryId after the callback and reports
+    // "Could not switch work directory" when it did not change; the route Guid only
+    // updates once navigation lands, so hold the selection locally first.
+    private async Task OnWorkDirectoryChanged(Guid? id)
+    {
+        Host.Focus?.SetActive(id);
+        if (id is Guid wd && wd == WorkDirectoryId)
+            return;
+
+        await PersistWorkDirectoryAsync(id);
+
+        if (id is not Guid next)
+        {
+            _activeWorkDirectoryId = null;
+            return;
+        }
+
+        _activeWorkDirectoryId = next;
+        if (await DysonCircuitJs.NavigateAsync(Js, $"/meta/{next}") is null)
+            return;
+
+        // Navigation failed: the screen still shows this route. Put focus and storage back so the
+        // switcher and DysonWorkDirectoryFocus.SwitchAsync both report the failure.
+        Host.Focus?.SetActive(WorkDirectoryId);
+        _activeWorkDirectoryId = WorkDirectoryId;
+        await PersistWorkDirectoryAsync(WorkDirectoryId);
+    }
+
+    private Task PersistWorkDirectoryAsync(Guid? id) =>
+        DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.set", id?.ToString()).AsTask();
+
+    private void OnVoiceModeChanged(bool on) => _voiceOn = on;
+
+    private void OnVoiceDraft(string text)
+    {
+        if (!string.IsNullOrEmpty(text))
+        {
+            _draftBeforeVoice ??= _draft;
+            _draft = JoinVoiceDraft(_draftBeforeVoice, text);
+            return;
+        }
+
+        if (_draftBeforeVoice is not null)
+            _draft = _draftBeforeVoice;
+        _draftBeforeVoice = null;
+    }
+
+    private static string JoinVoiceDraft(string typed, string spoken)
+    {
+        if (typed.Length == 0)
+            return spoken;
+        if (char.IsWhiteSpace(typed[^1]))
+            return typed + spoken;
+        return typed + " " + spoken;
+    }
+
+    private async Task LeaveMetaAsync() =>
+        await DysonCircuitJs.NavigateAsync(Js, "/");
+
+    private void BindFocusHooks()
+    {
+        var focus = Host.Focus;
+        if (focus is null)
+            return;
+
+        _openPanelHook ??= () => InvokeAsync(() => _workdirSwitcher?.Open());
+        _switchHook ??= id => InvokeAsync(async () =>
+        {
+            if (_workdirSwitcher is not null)
+                await _workdirSwitcher.SelectAsync(id);
+        });
+        _openPlanHook ??= OpenPlanOnScreenAsync;
+        focus.OpenPanel = _openPanelHook;
+        focus.SwitchTo = _switchHook;
+        focus.OpenPlan = _openPlanHook;
+    }
+
+    private Task<VoidResult<string>> OpenPlanOnScreenAsync(long planId) =>
+        Host.OpenMetaPlanAsync(planId, WorkDirectoryId);
+
+    private void UnbindFocusHooks()
+    {
+        var focus = Host.Focus;
+        if (focus is null)
+            return;
+        if (ReferenceEquals(focus.OpenPanel, _openPanelHook))
+            focus.OpenPanel = null;
+        if (ReferenceEquals(focus.SwitchTo, _switchHook))
+            focus.SwitchTo = null;
+        if (ReferenceEquals(focus.OpenPlan, _openPlanHook))
+            focus.OpenPlan = null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        UnbindFocusHooks();
+        _hostSub?.Dispose();
+        _hostSub = null;
+        DisposeListSubscriptions();
+        _listsBoundId = null;
+        DisposeAgentsListSubscriptions();
+        _agentsListBoundId = null;
+        DisposeQuestionsSubscription();
+        _questionsBoundId = null;
+        DisposeChangesSubscription();
+        _changesBoundId = null;
+        DisposePipelines();
+        if (_imageCaptureBound)
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.detachImageCapture", _shell);
+
+        _imageCaptureRef?.Dispose();
+        _imageCaptureRef = null;
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChatLinks.uninstall");
+
+        _chatLinksRef?.Dispose();
+        _chatLinksRef = null;
+    }
+}

@@ -36,6 +36,8 @@ Prebuild scripts (`scripts/resolve-app-mode.sh` / `.ps1`) and MSBuild `GenerateA
 | macOS | `~/Library/Application Support` |
 | Linux | `$XDG_DATA_HOME` or `~/.local/share` |
 
+`DYSON_DATA_ROOT` (runtime env var, `DysonAppPaths.DataRootEnvVar`) replaces the platform base when set; the value is made absolute with `Path.GetFullPath`. Use it to run two instances on one machine with separate data, e.g. a host and a client for a Remote PCs smoke test ([remote/README.md](../remote/README.md#desktop-client)). Only `DysonAppPaths` honours it: a few callers that read `LocalApplicationData` directly (`DysonZipArchives`, `DysonWindowsStaHost`, the GitHub provider) still share the real folder.
+
 - `GetRoot(mode)` → `{base}/{DysonDev|DysonTest|DysonProd}`
 - `GetDatabasePath(mode)` → `{root}/dyson.db`
 - `GetLogFilePath(mode)` → `{root}/dyson.log` — host diagnostic file (not SQLite / not `session_logs`): UTF-8, Error+ only, written by the UI MEL `ILoggerProvider`; keeps the newest 5000 **physical** lines (`\n`)
@@ -184,6 +186,25 @@ Pending tickets are not durable across restart: on startup `Pending`/`Accepted` 
 | `CreatedUtc`, `LastSeenUtc?`, `RevokedUtc?` | `DateTime` UTC. `LastSeenUtc` is written at most once a minute. Revoked rows are kept for audit and hidden by default; the settings page offers Remove |
 
 Settings keys: `remote_access_enabled`, `remote_access_port`, `remote_access_display_name`, `remote_install_id` (see [App settings](#app-settings-app_settings)). The self-signed certificate is a file, not a row: `{app-data}/remote/remote-cert.pfx`.
+
+## Remote peers (`remote_peers`)
+
+PCs this desktop has paired with as a **client** (plan 468; the server side above is the other direction). POCO `DysonRemotePeer` and `IDysonRemotePeerRepository` in `Harness.Abstractions/Storage/IDysonRemotePeerRepository.cs`, impl `DysonRemotePeerRepository` in LocalDb (`DbSet<DysonRemotePeer> RemotePeers`, registered by `AddDysonLocalDb`). Client state of this installation: there is no `SubjectId` column. Migration `AddRemotePeers` (one `CreateTable`, no extra indexes). The Connect to PC UI and the auto-reconnect run through `DysonRemotePeerConnector` ([api-surface.md](../engine/api-surface.md#master-machines)).
+
+| Column | Notes |
+| ------ | ----- |
+| `PeerId` | Guid PK: the peer's install id (mDNS TXT `id`, `GET /api/remote/info`) |
+| `Name` | required; the peer's display name |
+| `LastHost`, `Port` | required host/IP that last answered, and its port |
+| `Fingerprint` | required; the pinned lowercase hex SHA-256 of the peer's leaf certificate DER |
+| `DeviceId?` | the `deviceId` the peer minted for this client at pairing |
+| `TokenEnvelope?` | BLOB: the sealed bearer token. Null when unpaired or wiped (re-pair needed) |
+| `CreatedUtc`, `LastConnectedUtc?` | `DateTime` UTC |
+| `AutoReconnect` | true when the peer was connected at last exit; it reconnects at start. A peer left Offline never auto-connects |
+
+**Token sealing.** `DysonRemotePeerTokenSealer` (Engine) wraps the plugin-variable protector `DysonPluginVariableProtector` (AES-GCM, 256-bit random key in a file under app data, written owner-only on Unix). `Seal(peerId, token)` produces the envelope `version(1) | nonce(12) | tag(16) | ciphertext`. The associated data is `DysonHarness.PluginVariable.v1`, the subject `local`, the peer id and the variable name `remote_peer_token`, so an envelope copied to another peer row fails to open. `Open` returns an error (never the envelope) when the row has no token or authentication fails. The token never appears in `app_settings`, logs, URLs or the Blazor circuit (the UI gets `DysonRemotePeerView`, which only says `HasToken`).
+
+Repository semantics: `UpsertAsync` inserts, or updates only the identity fields (`Name`, `LastHost`, `Port`, `Fingerprint`, and `DeviceId` when non-null) of an existing row, which keeps its token, `CreatedUtc`, `LastConnectedUtc` and `AutoReconnect`. `SetTokenAsync`, `ClearTokenAsync` (also clears `AutoReconnect`), `MarkConnectedAsync` and `DeleteAsync` are separate calls; the first three return `unknown_peer` for a missing row.
 
 ## Configured shells (`configured_shells`)
 

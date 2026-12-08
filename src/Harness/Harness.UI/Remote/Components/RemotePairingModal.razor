@@ -15,9 +15,10 @@
                 </div>
                 <div class="confirm-dialog__body">
                     <p class="confirm-dialog__message">
-                        <b>@ctx.Item.DeviceName</b> (@ctx.Item.Platform, from @ctx.Item.RemoteAddress) wants to control Dyson.
+                        @{ var pc = ctx.Item.Platform == "desktop"; }
+                        <b>@ctx.Item.DeviceName</b> (@(pc ? "🖥 PC" : ctx.Item.Platform), from @ctx.Item.RemoteAddress) wants to control Dyson.
                         Code <b class="remote-pairing__code">@FormatCode(ctx.Item.PairingCode)</b>.
-                        Check it matches your phone.
+                        @(pc ? "Check it matches the code shown on that PC. A paired PC can run prompts, tools and shells here." : "Check it matches your phone.")
                     </p>
                     @if (!string.IsNullOrEmpty(_error))
                     {

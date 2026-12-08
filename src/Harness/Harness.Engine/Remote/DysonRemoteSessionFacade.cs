@@ -24,6 +24,7 @@ public sealed partial class DysonRemoteSessionFacade
     public const string UnknownToolCallError = "unknown_tool_call";
     public const string OpenOnDesktopError = "Open this session on the desktop first.";
     public const string NotMetaSessionError = "not_meta_session";
+    public const string NotMetaDescendantError = "not_meta_descendant";
     public const string UnknownPlanError = "unknown_plan";
     public const string ModelSwitchUnsupportedError = "model_switch_unsupported";
     public const string UnknownModelError = "unknown_model";
@@ -231,6 +232,39 @@ public sealed partial class DysonRemoteSessionFacade
             await ProjectAgentsAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false));
     }
 
+    /// <summary>Longest <see cref="PendingQuestionDto.Message"/> sent; the phone shows a two-line preview.</summary>
+    public const int MaxPendingMessageChars = 400;
+
+    /// <summary>
+    /// C38: the Meta root's open question cards (unanswered, not withdrawn, embedded ones included), oldest first.
+    /// Error <see cref="NotMetaSessionError"/> for any other session. Live changes arrive as the usual <c>TurnUpserted</c>.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<IReadOnlyList<PendingQuestionDto>, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+        if (!IsMetaRoot(loaded.Value.Session))
+            return Result<IReadOnlyList<PendingQuestionDto>, string>.AsError(NotMetaSessionError);
+
+        IReadOnlyList<PendingQuestionDto> pending = loaded.Value.Session.Turns.ToArray()
+            .Where(t => t.Kind == DysonAgentTurnKind.DisplayInfo && t.SecureDataRequest is null && t.UserQuestion is { Answer: null })
+            .OrderBy(t => t.StartedUtc)
+            .Select(t =>
+            {
+                var message = (t.AssistantText ?? "").Trim();
+                return new PendingQuestionDto(
+                    t.Id,
+                    message.Length <= MaxPendingMessageChars ? message : message[..MaxPendingMessageChars],
+                    AsUtc(t.StartedUtc),
+                    ToQuestionDto(t.UserQuestion!));
+            })
+            .ToList();
+        return Result<IReadOnlyList<PendingQuestionDto>, string>.AsValue(pending);
+    }
+
     /// <summary>Plans of the work directory incl. archived, repository order (newest first). Unknown directory: empty.</summary>
     public async Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(
         Guid workDirectoryId,
@@ -250,6 +284,36 @@ public sealed partial class DysonRemoteSessionFacade
 
         IReadOnlyList<PlanDto> dtos = listed.Value.Select(ToPlanDto).ToList();
         return Result<IReadOnlyList<PlanDto>, string>.AsValue(dtos);
+    }
+
+    /// <summary>C40. Meta scratch files of the work directory without bodies, newest <c>UpdatedUtc</c> first. Error <c>unknown_work_directory</c>.</summary>
+    public async Task<Result<IReadOnlyList<ScratchFileSummaryDto>, string>> ListScratchFilesAsync(
+        Guid workDirectoryId,
+        CancellationToken cancellationToken = default)
+    {
+        if (workDirectoryId == Guid.Empty)
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(DysonRemoteWorkFiles.UnknownWorkDirectoryError);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var directories = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
+        var directory = await directories.GetAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (directory.IsError)
+        {
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(
+                IsNotFound(directory.Error) ? DysonRemoteWorkFiles.UnknownWorkDirectoryError : directory.Error);
+        }
+
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonMetaScratchFileRepository>();
+        var listed = await repo.ListAsync(workDirectoryId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsError(listed.Error);
+
+        IReadOnlyList<ScratchFileSummaryDto> dtos = listed.Value
+            .OrderByDescending(f => f.UpdatedUtc)
+            .ThenByDescending(f => f.Id)
+            .Select(f => new ScratchFileSummaryDto(f.Id, f.Title, AsUtc(f.UpdatedUtc), f.ContentLength))
+            .ToList();
+        return Result<IReadOnlyList<ScratchFileSummaryDto>, string>.AsValue(dtos);
     }
 
     /// <summary>One plan with its body. Error <see cref="UnknownPlanError"/> when missing or in another work directory.</summary>
@@ -600,6 +664,153 @@ public sealed partial class DysonRemoteSessionFacade
     }
 
     /// <summary>
+    /// C41: the todo rows of a Meta root or any descendant of one, in creation order. Errors:
+    /// <see cref="UnknownSessionError"/>, <see cref="NotMetaDescendantError"/> (a session outside every Meta tree).
+    /// </summary>
+    public async Task<Result<IReadOnlyList<TodoDto>, string>> GetSessionTodosAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var member = await LoadTreeMemberAsync(sessionId, allowRoot: true, cancellationToken).ConfigureAwait(false);
+        if (member.IsError)
+            return Result<IReadOnlyList<TodoDto>, string>.AsError(member.Error);
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+        var listed = await repo.ListTodosAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<IReadOnlyList<TodoDto>, string>.AsError(IsNotFound(listed.Error) ? UnknownSessionError : listed.Error);
+
+        IReadOnlyList<TodoDto> dtos = listed.Value
+            .OrderBy(t => t.Sequence)
+            .Select(t => new TodoDto(t.TaskCode, t.DisplayName, t.Status.ToString(), t.Comments, AsUtc(t.UpdatedUtc)))
+            .ToList();
+        return Result<IReadOnlyList<TodoDto>, string>.AsValue(dtos);
+    }
+
+    /// <summary>
+    /// C42: stops a descendant of a Meta root and everything below it, like the desktop roster's "Cancel execution"
+    /// (drop queued prompts, cancel prompts, <c>StopSubagentAsync</c>, persist Stopped). Already terminal or not live: success.
+    /// Errors: <see cref="UnknownSessionError"/>, <see cref="NotMetaDescendantError"/> (also for the Meta root itself).
+    /// </summary>
+    public async Task<VoidResult<string>> StopAgentAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var member = await LoadTreeMemberAsync(sessionId, allowRoot: false, cancellationToken).ConfigureAwait(false);
+        if (member.IsError)
+            return VoidResult<string>.AsError(member.Error);
+
+        var runtime = member.Value.Runtime;
+        // ponytail: only the live tree is stopped; a persisted-Active child nobody loaded (after a restart) is left to recovery.
+        if (FindWithParent(member.Value.Root, sessionId) is not { } hit || hit.Node.IsTerminal)
+            return VoidResult<string>.Success;
+
+        await StopDescendantsAsync(runtime, hit.Node).ConfigureAwait(false);
+        await StopOneAsync(runtime, hit.Parent, hit.Node).ConfigureAwait(false);
+        return VoidResult<string>.Success;
+    }
+
+    private static (DysonAgentSession Parent, DysonAgentSession Node)? FindWithParent(DysonAgentSession parent, Guid id)
+    {
+        foreach (var child in parent.SubSessions.ToArray())
+        {
+            if (child.PersistenceId == id)
+                return (parent, child);
+            if (FindWithParent(child, id) is { } deeper)
+                return deeper;
+        }
+
+        return null;
+    }
+
+    private async Task StopDescendantsAsync(DysonSessionRuntime runtime, DysonAgentSession parent)
+    {
+        // Snapshot, deepest first: StopSubagentAsync mutates the parent's maps.
+        foreach (var child in parent.SubSessions.ToArray())
+        {
+            await StopDescendantsAsync(runtime, child).ConfigureAwait(false);
+            await StopOneAsync(runtime, parent, child).ConfigureAwait(false);
+        }
+    }
+
+    private async Task StopOneAsync(DysonSessionRuntime runtime, DysonAgentSession parent, DysonAgentSession child)
+    {
+        if (child.PersistenceId != Guid.Empty)
+        {
+            _ = runtime.DiscardQueuedPrompts(child.PersistenceId);
+            _ = runtime.CancelPrompt(child.PersistenceId);
+        }
+
+        if (child.Id <= 0 || child.IsTerminal || child.PersistenceId == Guid.Empty)
+            return;
+
+        var stopped = await parent.StopSubagentAsync(child.Id, "Stopped by user.", recursive: false).ConfigureAwait(false);
+        if (stopped.IsError)
+            return;
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+        _ = await repo.UpdateSessionMetaAsync(
+            new DysonSessionMetaUpdate { SessionId = child.PersistenceId, Status = child.Status },
+            CancellationToken.None).ConfigureAwait(false);
+        _ = await repo.AppendLogAsync(
+            DysonSessionLogPayload.CreateEntry(
+                child.PersistenceId,
+                DysonSessionLogKind.SessionStatusChanged,
+                new DysonSessionLogSessionStatusChanged(child.Status, child.LastReportSummary ?? "Stopped by user.")),
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Loads <paramref name="sessionId"/> and proves it sits in a Meta tree: walks the remembered parent ids to the root and
+    /// requires a Meta root. The root itself passes only with <paramref name="allowRoot"/>.
+    /// </summary>
+    private async Task<Result<TreeMember, string>> LoadTreeMemberAsync(
+        Guid sessionId,
+        bool allowRoot,
+        CancellationToken cancellationToken)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<TreeMember, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+
+        var runtime = loaded.Value.Runtime;
+        // The persisted ParentSessionId chain is authoritative; the runtime's parent map is only filled for hydrated trees.
+        var rootId = sessionId;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
+        {
+            var repo = scope.ServiceProvider.GetRequiredService<IDysonSessionRepository>();
+            // ponytail: depth guard so a ParentSessionId cycle in bad data cannot loop forever.
+            for (var depth = 0; depth < 64; depth++)
+            {
+                var full = await repo.GetFullSessionAsync(rootId, cancellationToken).ConfigureAwait(false);
+                if (full.IsError || full.Value.Session.ParentSessionId is not { } parentId || parentId == Guid.Empty)
+                    break;
+
+                rootId = parentId;
+            }
+        }
+
+        var root = loaded.Value.Session;
+        if (rootId != sessionId)
+        {
+            var rootLoaded = await runtime.LoadSessionAsync(rootId, cancellationToken).ConfigureAwait(false);
+            if (rootLoaded.IsError)
+                return Result<TreeMember, string>.AsError(NotMetaDescendantError);
+
+            root = rootLoaded.Value;
+        }
+
+        if (!IsMetaRoot(root) || (rootId == sessionId && !allowRoot))
+            return Result<TreeMember, string>.AsError(NotMetaDescendantError);
+
+        return Result<TreeMember, string>.AsValue(new TreeMember(runtime, root));
+    }
+
+    private sealed record TreeMember(DysonSessionRuntime Runtime, DysonAgentSession Root);
+
+    /// <summary>
     /// Answers a Meta <c>PostUserQuestion</c> card: records the answer, queues the answer turn and deletes the
     /// pending row. A failed send clears the recorded answer. Parked-parent-event reminders are not appended
     /// (they live in the UI host).
@@ -814,7 +1025,8 @@ public sealed partial class DysonRemoteSessionFacade
 
     /// <summary>
     /// Meta root only (any other session gets a no-op lease): full <see cref="MetaAgentsDto"/> snapshots when the
-    /// tree changes and full plan lists when the root's work directory plans change, each coalesced to one push per
+    /// tree changes, full plan lists when the root's work directory plans change and (C40, when <c>onScratch</c> is set)
+    /// full scratch lists when its scratch files change, each coalesced to one push per
     /// <see cref="MetaPanelPushIntervalMs"/>. Callbacks run on thread-pool threads and must not block. Ref-counted per
     /// Meta root; disposing the last lease unsubscribes from the bus.
     /// </summary>
@@ -822,7 +1034,8 @@ public sealed partial class DysonRemoteSessionFacade
         Guid sessionId,
         Action<Guid, MetaAgentsDto> onAgents,
         Action<Guid, IReadOnlyList<PlanDto>> onPlans,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? onScratch = null)
     {
         ArgumentNullException.ThrowIfNull(onAgents);
         ArgumentNullException.ThrowIfNull(onPlans);
@@ -843,7 +1056,7 @@ public sealed partial class DysonRemoteSessionFacade
             workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
         }
 
-        var subscriber = new MetaSubscriber(onAgents, onPlans);
+        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch);
         MetaPanelFeed? created = null;
         lock (_feedGate)
         {
@@ -1335,7 +1548,8 @@ public sealed partial class DysonRemoteSessionFacade
 
     private sealed record MetaSubscriber(
         Action<Guid, MetaAgentsDto> OnAgents,
-        Action<Guid, IReadOnlyList<PlanDto>> OnPlans);
+        Action<Guid, IReadOnlyList<PlanDto>> OnPlans,
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? OnScratch = null);
 
     private sealed class NoopLease : IDisposable
     {
@@ -1448,8 +1662,11 @@ public sealed partial class DysonRemoteSessionFacade
         private readonly SemaphoreSlim _projecting = new(1, 1);
         // Same for plans lists.
         private readonly SemaphoreSlim _plansProjecting = new(1, 1);
+        // And for scratch lists (C40).
+        private readonly SemaphoreSlim _scratchProjecting = new(1, 1);
         private readonly Throttle _agentsThrottle;
         private readonly Throttle _plansThrottle;
+        private readonly Throttle _scratchThrottle;
         // Root + every node of the last projection: O(1) filter for the wildcard handlers. Starts as just the root; the
         // initial projection (run after Start) fills it in.
         private volatile HashSet<Guid> _treeIds;
@@ -1471,6 +1688,7 @@ public sealed partial class DysonRemoteSessionFacade
             _treeIds = [_rootId];
             _agentsThrottle = new Throttle(() => _ = Task.Run(PushAgentsAsync), MetaPanelPushIntervalMs);
             _plansThrottle = new Throttle(() => _ = Task.Run(PushPlansAsync), MetaPanelPushIntervalMs);
+            _scratchThrottle = new Throttle(() => _ = Task.Run(PushScratchAsync), MetaPanelPushIntervalMs);
         }
 
         /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>
@@ -1490,6 +1708,9 @@ public sealed partial class DysonRemoteSessionFacade
                 results.Add(bus.Subscribe<DysonPlansChangedEvent>(
                     DysonBusScopes.WorkDirectory(_workDirectoryId),
                     _ => _plansThrottle.Notify()));
+                results.Add(bus.Subscribe<DysonMetaScratchFilesChangedEvent>(
+                    DysonBusScopes.WorkDirectory(_workDirectoryId),
+                    _ => _scratchThrottle.Notify()));
             }
 
             foreach (var result in results)
@@ -1529,6 +1750,7 @@ public sealed partial class DysonRemoteSessionFacade
             _subscriptions.Clear();
             _agentsThrottle.Dispose();
             _plansThrottle.Dispose();
+            _scratchThrottle.Dispose();
         }
 
         // The root's own events (its streaming activity, todos) are not panel content; its children's are.
@@ -1643,6 +1865,44 @@ public sealed partial class DysonRemoteSessionFacade
             catch (Exception)
             {
                 // The next plan event retries.
+            }
+        }
+
+        private async Task PushScratchAsync()
+        {
+            try
+            {
+                // Serialized like plans: an older list must not overtake a newer one.
+                await _scratchProjecting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_closed)
+                        return;
+
+                    var files = await _owner.ListScratchFilesAsync(_workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                    if (files.IsError)
+                        return;
+
+                    foreach (var subscriber in Snapshot())
+                    {
+                        try
+                        {
+                            subscriber.OnScratch?.Invoke(_workDirectoryId, files.Value);
+                        }
+                        catch (Exception)
+                        {
+                            // See RefreshAsync.
+                        }
+                    }
+                }
+                finally
+                {
+                    _scratchProjecting.Release();
+                }
+            }
+            catch (Exception)
+            {
+                // The next scratch event retries.
             }
         }
 

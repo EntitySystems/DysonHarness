@@ -101,6 +101,11 @@
     /// <summary>The meta page's work-directory service; null outside it (then the card says there is no repository).</summary>
     [CascadingParameter(Name = "DysonVcs")] public DysonVersionControlService? Vcs { get; set; }
 
+    /// <summary>Remote Meta page: the card comes from the PC (C36) and is polled while active.</summary>
+    [CascadingParameter(Name = A2uiRemoteContext.CascadeName)] public A2uiRemoteContext? Remote { get; set; }
+
+    private DysonA2uiPipelineRunCard? _remoteCard;
+
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<long, DysonPipelineRun> _runs = new();
     private readonly Dictionary<long, DysonPipelineJob> _found = new();
@@ -141,7 +146,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && Vcs is { } service)
+        if (firstRender && Remote is null && Vcs is { } service)
         {
             var sub = Bus.Subscribe<DysonPipelinesChangedEvent>(
                 DysonBusScopes.WorkDirectory(service.WorkDirectoryId), OnPipelinesChanged);
@@ -176,7 +181,9 @@
             do
             {
                 _again = false;
-                if (Vcs is null)
+                if (Remote is { } remote)
+                    await LoadRemoteAsync(remote).ConfigureAwait(true);
+                else if (Vcs is null)
                     _detected = false;
                 else if (_runId > 0)
                     await LoadRunAsync(Vcs, _cts.Token).ConfigureAwait(true);
@@ -199,6 +206,16 @@
         {
             _loading = false;
         }
+    }
+
+    private async Task LoadRemoteAsync(A2uiRemoteContext remote)
+    {
+        var turnId = View.TurnId;
+        var id = Id ?? "";
+        var got = await Task.Run(() => remote.GetPipelineCardAsync(turnId, id)).ConfigureAwait(true);
+        _remoteCard = got.IsSuccess
+            ? DysonRemoteTurnMapper.ToPipelineCard(got.Value)
+            : new DysonA2uiPipelineRunCard(DysonRemotePeerText.Describe(got.Error), []);
     }
 
     private static bool Active(DysonPipelineState state) =>
@@ -305,6 +322,8 @@
 
     private DysonA2uiPipelineRunCard BuildCard()
     {
+        if (Remote is not null)
+            return _remoteCard ?? new DysonA2uiPipelineRunCard(null, []);
         var detected = _detected && _error?.Kind != DysonPipelineErrorKind.NotDetected;
         if (_runId > 0)
         {
@@ -356,8 +375,11 @@
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 var stop = false;
-                await InvokeAsync(() =>
+                await InvokeAsync(async () =>
                 {
+                    // Remote: the PC owns the snapshot, so poll it (5 s) while active.
+                    if (Remote is not null)
+                        await LoadAsync().ConfigureAwait(true);
                     stop = !BuildCard().IsActive;
                     _now = DateTimeOffset.Now;
                     StateHasChanged();

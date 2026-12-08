@@ -9,7 +9,14 @@
 @* LocalVideo card: title, first-frame thumbnail and duration pill from the browser's own <video preload="metadata">
    (no server-side media dependency). Card data is DysonA2uiLocalVideo (Engine); a click dispatches open_file: to the
    existing file viewer. A bad file renders as card text. *@
-@if (_card is { } card)
+@if (_card is null && _src is { } remoteSrc)
+{
+    <div class="a2ui-video" @attributes="Aria">
+        <video controls preload="metadata" playsinline src="@remoteSrc" aria-label="@Title(null)"></video>
+        <span class="a2ui-video__title">@Title(null)</span>
+    </div>
+}
+else if (_card is { } card)
 {
     <button type="button"
             class="a2ui-video"
@@ -48,6 +55,11 @@ else
     [Parameter] public string Scope { get; set; } = "";
     [Parameter] public Dictionary<string, object>? Aria { get; set; }
 
+    /// <summary>Component id: the key of the pushed media token on the remote page.</summary>
+    [Parameter] public string? Id { get; set; }
+
+    [CascadingParameter(Name = A2uiRemoteContext.CascadeName)] public A2uiRemoteContext? Remote { get; set; }
+
     protected override async Task OnParametersSetAsync()
     {
         var path = Component["path"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
@@ -58,6 +70,12 @@ else
         _card = null;
         _error = null;
         ReleasePreview();
+        if (Remote is { } remote)
+        {
+            (_src, _error) = remote.Media(View.TurnId, Id);
+            return;
+        }
+
         var loaded = await DysonA2uiLocalVideo.LoadCardAsync(path, null, Host.FocusedSessionWorkRootPath);
         if (_disposed || !string.Equals(path, _path, StringComparison.Ordinal))
             return;

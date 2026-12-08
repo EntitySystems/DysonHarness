@@ -31,6 +31,7 @@ Shared JSON samples that both apps' unit tests decode (Android: JUnit, iOS: XCTe
 | `hub-session-status.json` | `SessionStatus` payload object `{ status, isBusy, queuedCount }` | Server to client |
 | `hub-event-turn-upserted.json` | `TurnUpserted` event arguments array `[sessionId, TurnDto]` | Server to client |
 | `hub-event-session-status.json` | `SessionStatus` event arguments array `[sessionId, { status, isBusy, queuedCount }]` | Server to client |
+| `hub-pending-questions.json` | hub `ListPendingQuestions(sessionId)` result: two `{ turnId, message, postedUtc, question }` items, oldest first (a single-select with a custom answer, and a multi-select without), one with an unknown `futureField` | Meta panel Questions tab (C38, F53) |
 | `hub-meta-agents.json` | hub `ListMetaAgents()` result `{ agents }`: two-level tree, top level newest first (`subagentId` 3, then 1), a running node with `modelLabel`, `activity` and todo counts, a persisted node with no live fields, a node with no `title`, nodes with empty `children` | Meta panel (C21) |
 | `hub-plans.json` | hub `ListPlans()` result: one plan per status (`Draft`, `Building` with `buildAgentId`, `Completed`, `Stale`) plus one archived (`archivedUtc`), newest `updatedUtc` first, `id` as a JSON number | Meta panel (C22) |
 | `hub-plan.json` | hub `GetPlan()` result: a `PlanDto` plus `markdown` | Meta panel (C22) |
@@ -62,5 +63,10 @@ Shared JSON samples that both apps' unit tests decode (Android: JUnit, iOS: XCTe
 | `hub-conversation-a2ui.json` | `GetConversation` page with surfaces of every Dyson-only component, with `@media` / `@mediaError` decoration | A2UI turn payload, media (C34, C37) |
 | `hub-submit-a2ui-action-args.json` | Positional argument array of `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` | A2UI actions (C35) |
 | `hub-pipeline-card.json` | `GetPipelineCard` result `{ message?, groups: [{ run?, jobs[], hiddenJobs }], isActive }` | PipelineRun card (C36) |
+| `auth-request-body-desktop.json` | `POST /api/remote/auth/requests` body with `platform` `"desktop"` (a desktop client pairing with another PC) | Remote workdir mode (C39) |
+| `hub-scratch-files.json` | hub `ListScratchFiles(workDirectoryId)` result: `[{ id, title, updatedUtc, chars }]`, newest `updatedUtc` first, `id` a JSON number, no bodies | Remote workdir mode (C40) |
+| `hub-event-scratch-changed.json` | `ScratchChanged` event arguments array `[workDirectoryId, [ScratchFileSummaryDto]]` | Remote workdir mode (C40) |
+| `hub-session-todos.json` | hub `GetSessionTodos(sessionId)` result: `[{ taskCode, displayName, status, comments[], updatedUtc }]`, `status` the todo status name, creation order | Remote workdir mode (C41) |
+| `hub-stop-agent-args.json` | hub `StopAgent` positional arguments `[sessionId]` | Remote workdir mode (C42) |
 
 Notes: `problem-*` bodies are the exact shapes the server writes. The `401` and rate-limiter `429` bodies come from hand-written handlers (`type` is `about:blank`, no `traceId`); `400`, `404`, `500` and the controller `429` come from ASP.NET `Problem()` (they carry a `traceId`, and `type` is an RFC 9110 URL where ASP.NET has a default for the status, none for `429`). Clients rely on `title` and `status` only. `status` in session DTOs is the desktop `DysonSessionStatus` name (`Active`, `Completed`, `Stopped`, `Failed`, `Interrupted`, `Blocked`); `agentMode` is the desktop mode name (`Work`, `Plan`, `Meta Agent`, ...); `kind` is the `DysonAgentTurnKind` name.

@@ -19,6 +19,7 @@
 @inject ThemeService Theme
 @inject IJSRuntime Js
 @inject ILogger<Home> Logger
+@inject IServiceProvider Services
 @inject Harness.UI.Services.ConfirmDialogService ConfirmDialog
 
 <AppShell>
@@ -254,7 +255,48 @@
         await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChatLinks.install", _chatLinksRef);
     }
 
+    /// <summary>Q10: reopen the last remote Meta page when its PC connects within 5 s; otherwise the local work directory as usual.</summary>
+    private async Task<bool> TryRestoreRemoteAsync(string? remoteKey)
+    {
+        var stored = DysonRemoteTurnMapper.ParseRestoreKey(remoteKey);
+        if (stored is not { } remote || Services.GetService<DysonRemotePeerConnector>() is not { } connector)
+            return false;
+
+        using var cts = new CancellationTokenSource();
+        var connect = Task.Run(() => connector.ConnectAsync(remote.PeerId, cts.Token));
+        if (await Task.WhenAny(connect, Task.Delay(TimeSpan.FromSeconds(5))) != connect)
+        {
+            cts.Cancel();
+            return false;
+        }
+
+        var connected = await connect;
+        if (connected.IsError || connector.GetState(remote.PeerId) != DysonMachineConnectionState.Connected)
+            return false;
+
+        await DysonCircuitJs.NavigateAsync(Js, $"/remote/{remote.PeerId}/meta/{remote.WorkDirectoryId}");
+        return true;
+    }
+
     private async Task HydrateWorkDirectoryAsync()
+    {
+        var remoteKey = await DysonCircuitJs.InvokeAsync<string?>(Js, "dysonWorkdir.getRemote");
+        if (await TryRestoreRemoteAsync(remoteKey))
+            return;
+
+        try
+        {
+            await HydrateLocalWorkDirectoryAsync();
+        }
+        finally
+        {
+            // The boot fallback persists a local work directory, which clears the key; keep it so the next start tries again.
+            if (!string.IsNullOrWhiteSpace(remoteKey))
+                await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", remoteKey);
+        }
+    }
+
+    private async Task HydrateLocalWorkDirectoryAsync()
     {
         var stored = await DysonCircuitJs.InvokeAsync<string?>(Js, "dysonWorkdir.get");
         if (!string.IsNullOrWhiteSpace(stored) && Guid.TryParse(stored, out var id))

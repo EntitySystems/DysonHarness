@@ -423,6 +423,58 @@ public class DysonRemoteA2uiTests
             items[1]!.AsObject().Select(p => p.Key).Order(StringComparer.Ordinal));
     }
 
+    // ---- C38 --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task ListPendingQuestions_lists_open_cards_oldest_first_and_drops_answered_or_withdrawn()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var first = NewQuestion();
+        var answered = NewQuestion();
+        var withdrawn = NewQuestion();
+        var last = NewQuestion(multi: true);
+        var firstTurn = f.Root.AppendDisplayInfoTurn("  first body  ", userQuestion: first);
+        f.Root.AppendDisplayInfoTurn("answered body", userQuestion: answered);
+        f.Root.AppendDisplayInfoTurn("withdrawn body", userQuestion: withdrawn);
+        f.Root.AppendDisplayInfoTurn(new string('x', DysonRemoteSessionFacade.MaxPendingMessageChars + 50), userQuestion: last);
+        f.Root.AppendDisplayInfoTurn("no question");
+        Assert.True(f.Root.TryRecordUserQuestionAnswer(answered.Id, ["A"], null).IsSuccess);
+        Assert.True(f.Root.TryWithdrawUserQuestion(withdrawn.Id).IsSuccess);
+
+        var listed = await f.Facade.ListPendingQuestionsAsync(f.RootId);
+
+        Assert.True(listed.IsSuccess, listed.IsError ? listed.Error : null);
+        Assert.Equal([first.Id, last.Id], listed.Value.Select(p => p.Question.Id));
+        Assert.Equal(firstTurn.Id, listed.Value[0].TurnId);
+        Assert.Equal("first body", listed.Value[0].Message);
+        Assert.Equal(DysonRemoteSessionFacade.MaxPendingMessageChars, listed.Value[1].Message.Length);
+        Assert.True(listed.Value[1].Question.MultiSelect);
+        Assert.Equal(DateTimeKind.Utc, listed.Value[0].PostedUtc.Kind);
+
+        var again = await f.Facade.ListPendingQuestionsAsync(f.RootId);
+        Assert.Equal(2, again.Value.Count);
+    }
+
+    [Fact]
+    public async Task ListPendingQuestions_rejects_a_non_meta_or_unknown_session()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.Work);
+
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaSessionError, (await f.Facade.ListPendingQuestionsAsync(f.RootId)).Error);
+        Assert.True((await f.Facade.ListPendingQuestionsAsync(Guid.NewGuid())).IsError);
+    }
+
+    [Fact]
+    public void PendingQuestions_fixture_decodes_and_keeps_every_field_name()
+    {
+        var list = DysonRemoteToolCallsTests.Load<List<PendingQuestionDto>>("hub-pending-questions.json", out var node);
+
+        Assert.Equal(2, list.Count);
+        Assert.True(list[1].Question.MultiSelect);
+        for (var i = 0; i < list.Count; i++)
+            DysonRemoteToolCallsTests.AssertSameKeys(node.AsArray()[i]!, JsonSerializer.SerializeToNode(list[i], DysonRemoteToolCallsTests.HubJson)!);
+    }
+
     // ---- shared scaffolding -----------------------------------------------------------------
 
     private static IReadOnlyList<DysonA2uiMessage> Parse(params JsonObject[] envelopes)

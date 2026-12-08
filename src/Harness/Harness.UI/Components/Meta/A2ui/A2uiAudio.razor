@@ -17,7 +17,7 @@
             <span class="a2ui-audio__text">@_error</span>
         </div>
     }
-    else if (_card is not null && _src is not null)
+    else if (_src is not null)
     {
         <span class="a2ui-audio__title">@TitleText()</span>
         <div class="a2ui-audio__bar">
@@ -59,6 +59,8 @@
     [Parameter] public string Scope { get; set; } = "";
     [Parameter] public Dictionary<string, object>? Aria { get; set; }
 
+    [CascadingParameter(Name = A2uiRemoteContext.CascadeName)] public A2uiRemoteContext? Remote { get; set; }
+
     protected override async Task OnParametersSetAsync()
     {
         var path = A2uiProps.Str(Component["path"]);
@@ -75,6 +77,12 @@
         ReleasePreview();
         if (path is null)
             return;
+
+        if (Remote is { } remote)
+        {
+            (_src, _error) = remote.Media(View.TurnId, Id);
+            return;
+        }
 
         var loaded = await DysonA2uiAudio.LoadCardAsync(path, null, Host.FocusedSessionWorkRootPath);
         if (_disposed || !string.Equals(path, _path, StringComparison.Ordinal))

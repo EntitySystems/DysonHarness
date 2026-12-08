@@ -12,8 +12,17 @@ public static class DysonAppPaths
         _ => "DysonDev",
     };
 
-    public static string GetBaseDirectory()
+    /// <summary>Env var that replaces the platform app-data base (e.g. isolated smoke-test instances).</summary>
+    public const string DataRootEnvVar = "DYSON_DATA_ROOT";
+
+    public static string GetBaseDirectory() => GetBaseDirectory(Environment.GetEnvironmentVariable(DataRootEnvVar));
+
+    /// <summary>Base directory; a non-blank <paramref name="overrideRoot"/> wins (full path).</summary>
+    public static string GetBaseDirectory(string? overrideRoot)
     {
+        if (!string.IsNullOrWhiteSpace(overrideRoot))
+            return Path.GetFullPath(overrideRoot);
+
         if (OperatingSystem.IsWindows())
             return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
