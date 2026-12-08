@@ -119,6 +119,25 @@ class RangeDataSourceTest {
     }
 
     @Test
+    fun closeWakesAReaderWaitingOnAQueuedPrefetch() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val started = AtomicInteger()
+        val slow = RangeFetch { _, start, end ->
+            if (start > 0) { started.incrementAndGet(); release.await() } // both prefetch threads block here, window 3 stays queued
+            RangeResult.Bytes(ByteArray((end - start + 1).toInt()), 10_000)
+        }
+        val s = RangeDataSource(slow, "tok", { null }, windowBytes = 1000, readAhead = 3)
+        s.readAt(0, ByteArray(10), 0, 10)
+        while (started.get() < 2) Thread.sleep(5)
+        val reader = Thread { runCatching { s.readAt(3000, ByteArray(10), 0, 10) } }.apply { start() }
+        Thread.sleep(100)
+        s.close()
+        reader.join(2000)
+        release.countDown()
+        assertTrue("reader still blocked after close", !reader.isAlive)
+    }
+
+    @Test
     fun aReadCrossingAWindowBoundaryStitchesBothWindows() {
         val s = source(windowBytes = 1024)
         assertArrayEquals(expect(1000, 100), s.read(1000, 100))

@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -108,6 +109,8 @@ class RangeDataSource(
     @Volatile private var token = mediaToken
     @Volatile private var total = -1L
     @Volatile private var closed = false
+    /** After a failed prefetch (network error, expired token) read-ahead pauses briefly instead of re-requesting on every readAt. */
+    @Volatile private var prefetchPausedUntil = 0L
     private val windows = LruCache<Long, ByteArray>(windowCount)
     private val inFlight = ConcurrentHashMap<Long, Future<*>>()
     private val pool: ExecutorService? = if (readAhead > 0) Executors.newFixedThreadPool(PREFETCH_THREADS) { r -> Thread(r, "media-readahead").apply { isDaemon = true } } else null
@@ -139,6 +142,8 @@ class RangeDataSource(
 
     override fun close() {
         closed = true
+        // shutdownNow drops queued tasks without completing their futures: cancel them so a reader blocked in awaitInFlight wakes up.
+        inFlight.values.forEach { it.cancel(true) }
         pool?.shutdownNow()
         windows.evictAll()
     }
@@ -157,23 +162,31 @@ class RangeDataSource(
 
     private fun prefetchAhead(index: Long) {
         val pool = pool ?: return
+        if (System.currentTimeMillis() < prefetchPausedUntil) return
         for (next in index + 1..index + readAhead) {
             val known = total
             if (known >= 0 && next * windowBytes >= known) return
             if (windows.get(next) != null || closed) continue
-            inFlight.computeIfAbsent(next) {
-                pool.submit {
-                    try {
-                        val r = fetcher.fetch(token, next * windowBytes, next * windowBytes + windowBytes - 1)
-                        if (r is RangeResult.Bytes && !closed) {
-                            r.total?.let { total = it }
-                            if (r.data.isNotEmpty()) windows.put(next, r.data)
+            try {
+                inFlight.computeIfAbsent(next) {
+                    pool.submit {
+                        try {
+                            val r = fetcher.fetch(token, next * windowBytes, next * windowBytes + windowBytes - 1)
+                            if (r is RangeResult.Bytes && !closed) {
+                                r.total?.let { total = it }
+                                if (r.data.isNotEmpty()) windows.put(next, r.data)
+                            } else if (r is RangeResult.NotFound) {
+                                prefetchPausedUntil = System.currentTimeMillis() + PREFETCH_PAUSE_MS
+                            }
+                        } catch (_: IOException) {
+                            prefetchPausedUntil = System.currentTimeMillis() + PREFETCH_PAUSE_MS
+                        } finally {
+                            inFlight.remove(next)
                         }
-                    } catch (_: IOException) {
-                    } finally {
-                        inFlight.remove(next)
                     }
                 }
+            } catch (_: RejectedExecutionException) {
+                return // closed meanwhile; the next readAt throws "closed"
             }
         }
     }
@@ -210,6 +223,7 @@ class RangeDataSource(
         const val WINDOW_COUNT = 8
         const val READ_AHEAD = 4
         private const val PREFETCH_THREADS = 2
+        private const val PREFETCH_PAUSE_MS = 2000L
 
         /** The app's source for one file: pinned client, current address and bearer token from the [hostStore]. Null = host or token unknown. */
         suspend fun create(
