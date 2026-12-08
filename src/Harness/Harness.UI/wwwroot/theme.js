@@ -371,13 +371,16 @@ window.dysonChat = {
     el._dysonChatBound = true;
     el._dysonStick = true;
     el._dysonTop = el.scrollTop;
+    el._dysonH = el.scrollHeight;
     var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
     var self = this;
     el.addEventListener(
       "scroll",
       function () {
-        var up = el.scrollTop < el._dysonTop;
+        // User scrolls never change scrollHeight; a drop from a trim/clamp above the view does.
+        var up = el.scrollTop < el._dysonTop && el.scrollHeight >= el._dysonH;
         el._dysonTop = el.scrollTop;
+        el._dysonH = el.scrollHeight;
         // A smooth jump-to-bottom is in flight: the intermediate positions are far from the
         // bottom, so keep following until it lands (or the user takes over below).
         if (el._dysonSeek) {
@@ -392,7 +395,9 @@ window.dysonChat = {
     );
     if (follow === true && typeof ResizeObserver === "function") {
       var ro = new ResizeObserver(function () {
+        // Growth only moves an unstuck view further away; a viewport grow or a shrink can bring it in.
         if (el._dysonStick) el.scrollTop = el.scrollHeight;
+        else if (self.isNearBottom(el, threshold)) el._dysonStick = true;
         self.syncJump(el);
       });
       ro.observe(el);
