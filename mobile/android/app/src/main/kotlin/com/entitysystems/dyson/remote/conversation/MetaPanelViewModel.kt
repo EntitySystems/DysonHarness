@@ -33,6 +33,7 @@ import java.util.UUID
 
 /** Longest message preview a pushed question row keeps (the server caps the listed ones at 400). */
 private const val QUESTION_PREVIEW_CHARS = 400
+private const val RELIST_TRIES = 3
 
 /** The read-only hub calls the Meta panel (S10) needs. [RemoteHub] is final, so tests implement this; [asMetaPanelHub] adapts the real one. */
 interface MetaPanelHub {
@@ -237,7 +238,7 @@ class MetaPanelViewModel(
                     else -> s.plans.keepOrFail()
                 },
                 questions = when {
-                    // ponytail: a push that lands while the very first list call is in flight is not held (nothing to merge into yet); the next reconnect or Retry heals it.
+                    // Pushes are deltas: a list that raced one is stale, so the held list stays and the relist below replaces it.
                     questionPushes != questionPushesAtStart && s.questions is Loadable.Ready -> s.questions
                     q is HubResult.Ok -> Loadable.Ready(q.value)
                     // An old server has no C38: the tab simply stays empty.
@@ -246,6 +247,7 @@ class MetaPanelViewModel(
                 },
             )
         }
+        if (questionPushes != questionPushesAtStart && q is HubResult.Ok) relistQuestions()
     }
 
     private fun <T> Loadable<T>.keepOrFail(): Loadable<T> = if (this is Loadable.Ready) this else Loadable.Failed
@@ -288,10 +290,16 @@ class MetaPanelViewModel(
         }
     }
 
+    /** A fresh list replaces the held one; a push during the call makes it stale, so it is fetched again. */
     private suspend fun relistQuestions() {
-        val pushesAtStart = questionPushes
-        val r = hub.listPendingQuestions(sessionId)
-        if (r is HubResult.Ok && questionPushes == pushesAtStart) _state.update { it.copy(questions = Loadable.Ready(r.value)) }
+        repeat(RELIST_TRIES) { // ponytail: under a steady push storm the push-merged list is kept after 3 tries
+            val pushesAtStart = questionPushes
+            val r = hub.listPendingQuestions(sessionId) as? HubResult.Ok ?: return
+            if (questionPushes == pushesAtStart) {
+                _state.update { it.copy(questions = Loadable.Ready(r.value)) }
+                return
+            }
+        }
     }
 
     private fun dropQuestion(questionId: String) {

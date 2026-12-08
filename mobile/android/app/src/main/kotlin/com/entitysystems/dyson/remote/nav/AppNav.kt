@@ -438,7 +438,8 @@ private fun ConversationRoute(
     WorkDirDrawerHost(
         open = menuOpen,
         onClose = { menuOpen = false },
-        onOpen = { menuOpen = true },
+        // Not while the Meta panel is open: the edge would open the drawer under it, and back would close the panel first.
+        onOpen = if (meta?.state?.panelOpen == true) null else ({ menuOpen = true }),
         drawerContent = {
             WorkDirDrawerSheet(
                 hostName = conn.hostName,

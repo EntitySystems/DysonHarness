@@ -48,7 +48,14 @@ private fun qTurn(id: String, answered: Boolean = false, withdrawn: Boolean = fa
 private class FakeMetaHub : MetaPanelHub {
     var questions: HubResult<List<PendingQuestionDto>> = HubResult.Ok(listOf(pq("q1"), pq("q2")))
     var answerResult: HubResult<Unit> = HubResult.Ok(Unit)
-    override suspend fun listPendingQuestions(sessionId: String): HubResult<List<PendingQuestionDto>> { calls += "questions($sessionId)"; return questions }
+    /** When set, the next listPendingQuestions suspends until completed (then clears itself): lets a test land a push mid-call. */
+    var questionsGate: CompletableDeferred<Unit>? = null
+    override suspend fun listPendingQuestions(sessionId: String): HubResult<List<PendingQuestionDto>> {
+        calls += "questions($sessionId)"
+        val snapshot = questions
+        questionsGate?.let { questionsGate = null; it.await() }
+        return snapshot
+    }
     override suspend fun answerQuestion(sessionId: String, questionId: String, selected: List<String>, customText: String?): HubResult<Unit> {
         calls += "answer($questionId,${selected.joinToString("|")},$customText)"
         return answerResult
@@ -286,6 +293,22 @@ class MetaPanelViewModelTest {
         sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q4", embedded = true)))
         runCurrent()
         assertEquals(listOf("q1", "q2", "q4"), v.questionIds())
+    }
+
+    @Test
+    fun aRelistThatRacedAPushIsFetchedAgainInsteadOfDropped() = runTest {
+        val v = vm()
+        val gate = CompletableDeferred<Unit>()
+        hub.questionsGate = gate
+        hub.questions = HubResult.Ok(listOf(pq("q1"), pq("q2"), pq("q4"))) // the stale snapshot the gated call returns
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q4", embedded = true)))
+        runCurrent()
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q1", answered = true))) // lands mid-call
+        runCurrent()
+        hub.questions = HubResult.Ok(listOf(pq("q2"), pq("q4")))
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("q2", "q4"), v.questionIds())
     }
 
     @Test

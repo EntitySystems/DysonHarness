@@ -16,6 +16,8 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.testTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.entitysystems.dyson.remote.hub.HubResult
 import com.entitysystems.dyson.remote.protocol.SessionDto
@@ -201,12 +203,41 @@ class WorkDirDrawerUiTest {
     }
 
     @Test
-    fun aTapOrLeftwardDragOnTheEdgeStripKeepsTheDrawerClosed() {
+    fun aTapOrVerticalOrLeftwardDragOnTheEdgeStripKeepsTheDrawerClosedAndReachesTheContent() {
         val open = androidx.compose.runtime.mutableStateOf(false)
-        edgeHost(open)
+        var taps = 0
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(
+                    open = open.value, onClose = { open.value = false }, onOpen = { open.value = true },
+                    drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) },
+                    content = { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body").clickable { taps++ }) },
+                )
+            }
+        }
         compose.waitForIdle()
         compose.onNodeWithTag("S6.a.edge").performTouchInput { swipeLeft() }
-        compose.onNodeWithTag("S6.a.edge").performClick()
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(4f, centerY - 60f), androidx.compose.ui.geometry.Offset(8f, centerY + 60f)) }
+        compose.onNodeWithTag("S6.a.edge").performTouchInput { click(androidx.compose.ui.geometry.Offset(4f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        // The strip only excludes the system gesture: nothing was consumed, so the chat saw all three gestures (short drags read as taps here).
+        assertEquals(3, taps)
+    }
+
+    @Test
+    fun withoutOnOpenThereIsNoEdgeStripAndAnEdgeDragDoesNothing() {
+        val open = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(open.value, { open.value = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) }, onOpen = null) {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body"))
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.a.edge").assertCountEquals(0)
+        compose.onNodeWithTag("body").performTouchInput { swipe(androidx.compose.ui.geometry.Offset(1f, centerY), androidx.compose.ui.geometry.Offset(200f, centerY)) }
         compose.waitForIdle()
         assertEquals(false, open.value)
     }

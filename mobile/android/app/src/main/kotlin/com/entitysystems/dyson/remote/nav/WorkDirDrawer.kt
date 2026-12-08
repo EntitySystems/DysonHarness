@@ -1,7 +1,8 @@
 package com.entitysystems.dyson.remote.nav
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,14 +31,12 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -50,12 +49,14 @@ import com.entitysystems.dyson.remote.R
 import com.entitysystems.dyson.remote.conversation.rememberReduceMotion
 import com.entitysystems.dyson.remote.protocol.WorkDirectoryDto
 import com.entitysystems.dyson.remote.ui.common.ErrorRow
+import kotlin.math.abs
 import kotlinx.coroutines.flow.drop
 
 /**
  * S11 host: a start-side modal drawer around the Meta root. [open] is hoisted (the S6.a menu button sets it); a scrim tap or swipe
  * closes the drawer itself and reports it through [onClose]. Reduced motion snaps instead of sliding.
- * With [onOpen] set, a drag from the start edge strip (see [DrawerEdgeZone]) asks the host to open it, like the menu button.
+ * With [onOpen] set, a drag from the start edge strip (see [edgeDragToOpen]) asks the host to open it, like the menu button; pass
+ * null while another overlay (the Meta panel) is open, so the edge never opens the drawer underneath it.
  */
 @Composable
 internal fun WorkDirDrawerHost(
@@ -87,11 +88,11 @@ internal fun WorkDirDrawerHost(
             }
         },
         content = {
-            Box {
+            val edge = onOpen != null && !open && drawerState.targetValue == DrawerValue.Closed
+            Box(if (onOpen != null) Modifier.edgeDragToOpen(edge, onOpen) else Modifier) {
                 content()
-                if (onOpen != null && !open && drawerState.targetValue == DrawerValue.Closed) {
-                    DrawerEdgeZone(onOpen, Modifier.align(Alignment.CenterStart))
-                }
+                // Exclusion only: no pointer input here, so taps and scrolls under the strip still reach the chat.
+                if (edge) Box(Modifier.align(Alignment.CenterStart).width(EdgeZoneWidth).height(EdgeZoneHeight).systemGestureExclusion().testTag("S6.a.edge"))
             }
         },
     )
@@ -103,30 +104,38 @@ private val EdgeZoneHeight = 200.dp
 private val EdgeOpenThreshold = 24.dp
 
 /**
- * A start-edge strip that opens the drawer on a rightward (start-to-end) drag past [EdgeOpenThreshold] and claims the system back
- * gesture there. Only this strip reacts, so horizontal drags inside the conversation are untouched. Taps on the strip are swallowed.
+ * Watches touches on the Initial pass (before the chat sees them) without consuming them. A press that starts inside the start-edge
+ * strip ([EdgeZoneWidth] x [EdgeZoneHeight], vertically centred) and then moves toward the end past [EdgeOpenThreshold], more
+ * sideways than vertical, is consumed and calls [onOpen] once (the drawer then animates open on its own; it does not track the finger).
+ * Every other gesture, including a vertical scroll or a tap that starts in the strip and any drag outside it (A2UI carousels,
+ * tables), passes through untouched.
  */
 @Composable
-private fun DrawerEdgeZone(onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val threshold = with(LocalDensity.current) { EdgeOpenThreshold.toPx() }
-    val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
-    var dragged by remember { mutableFloatStateOf(0f) }
-    Box(
-        modifier
-            .width(EdgeZoneWidth).height(EdgeZoneHeight)
-            .systemGestureExclusion()
-            .testTag("S6.a.edge")
-            .pointerInput(onOpen) {
-                detectHorizontalDragGestures(
-                    onDragStart = { dragged = 0f },
-                    onHorizontalDrag = { _, amount ->
-                        val before = dragged
-                        dragged += amount * sign
-                        if (before < threshold && dragged >= threshold) onOpen()
-                    },
-                )
-            },
-    )
+private fun Modifier.edgeDragToOpen(enabled: Boolean, onOpen: () -> Unit): Modifier {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return pointerInput(rtl) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val fromEdge = if (rtl) size.width - down.position.x else down.position.x
+            val bandTop = (size.height - EdgeZoneHeight.toPx()) / 2
+            if (!currentEnabled || fromEdge > EdgeZoneWidth.toPx() || down.position.y < bandTop || down.position.y > bandTop + EdgeZoneHeight.toPx()) return@awaitEachGesture
+            val threshold = EdgeOpenThreshold.toPx()
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                val dx = (change.position.x - down.position.x).let { if (rtl) -it else it }
+                val dy = abs(change.position.y - down.position.y)
+                if (dy > threshold && dy > abs(dx)) break // a vertical scroll: the chat keeps it
+                if (dx >= threshold && dx > dy) {
+                    change.consume()
+                    currentOnOpen()
+                    break
+                }
+            }
+        }
+    }
 }
 
 /**
