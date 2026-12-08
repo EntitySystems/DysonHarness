@@ -141,9 +141,11 @@
                             @for (var i = 0; i < item.Actions.Count; i++)
                             {
                                 var index = i;
+                                var blocked = ActionDisabledReason?.Invoke(item, index);
                                 <button type="button"
                                         class="btn"
-                                        disabled="@busy"
+                                        disabled="@(busy || blocked is not null)"
+                                        title="@blocked"
                                         @onclick="() => InvokeActionAsync(item, index)">@item.Actions[index].Name</button>
                             }
                             @if (item.VisualizationId is Guid visualizationId)
@@ -233,6 +235,9 @@
     [Parameter] public EventCallback<MetaChatA2uiAction> OnA2uiAction { get; set; }
     [Parameter] public EventCallback<MetaChatFuncClick> OnConversationFunc { get; set; }
     [Parameter] public EventCallback<Guid> OnOpenVisualization { get; set; }
+
+    /// <summary>Non-null text disables that action button and becomes its tooltip (remote: "Runs on host PC"). Null: all enabled.</summary>
+    [Parameter] public Func<MetaChatItem, int, string?>? ActionDisabledReason { get; set; }
 
     /// <summary>True while the pending-comments dock is visible: adds bottom scroll padding.</summary>
     [Parameter] public bool DockVisible { get; set; }

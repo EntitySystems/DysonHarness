@@ -262,6 +262,9 @@ else
 </DysonTransition>
 
 @code {
+    /// <summary>Sends the comments prompt instead of the host session (remote Meta page). Null: <c>Host.PromptOrInjectAsync</c>.</summary>
+    [Parameter] public Func<string, Task<VoidResult<string>>>? SendPrompt { get; set; }
+
     private int? _selectedBlock;
     private ElementReference _backdropEl;
     private ElementReference _contentEl;
@@ -631,7 +634,7 @@ else
 
             // Inject when a turn is in flight; otherwise PromptAsync (enqueues when busy).
             // Close once issued — do not keep the modal open through generation.
-            var issued = Host.PromptOrInjectAsync(prompt);
+            var issued = SendPrompt?.Invoke(prompt) ?? Host.PromptOrInjectAsync(prompt);
             if (issued.IsCompleted)
             {
                 var result = await issued;

@@ -96,6 +96,26 @@ window.dysonWorkdir = {
         localStorage.setItem("dyson-workdir", id);
       else
         localStorage.removeItem("dyson-workdir");
+      // Picking a local work directory ends the remote restore (plan 468 Q10).
+      localStorage.removeItem("dyson-workdir-remote");
+    } catch {
+      // Ignore quota / private mode failures.
+    }
+  },
+  /** "{peerId}:{workDirectoryId}" of the last open remote Meta page; startup tries it for 5 s. */
+  getRemote: function () {
+    try {
+      return localStorage.getItem("dyson-workdir-remote");
+    } catch {
+      return null;
+    }
+  },
+  setRemote: function (value) {
+    try {
+      if (value)
+        localStorage.setItem("dyson-workdir-remote", value);
+      else
+        localStorage.removeItem("dyson-workdir-remote");
     } catch {
       // Ignore quota / private mode failures.
     }

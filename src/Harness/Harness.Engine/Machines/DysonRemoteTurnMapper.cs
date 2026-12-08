@@ -136,6 +136,58 @@ public static class DysonRemoteTurnMapper
         return rows.OrderBy(r => r.Round).ThenBy(r => r.Order).ThenBy(r => r.Stage).Select(r => r.Row).ToList();
     }
 
+    /// <summary>C36 card back into the desktop card the PipelineRun component draws (reverse of the facade's projection).</summary>
+    public static DysonA2uiPipelineRunCard ToPipelineCard(PipelineCardDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        return new DysonA2uiPipelineRunCard(
+            dto.Message,
+            dto.Groups.Select(g => new DysonA2uiPipelineGroup(
+                g.Run is { } r
+                    ? new DysonA2uiPipelineRunLine(r.RunId, r.Header, r.Title, r.Meta, r.StateLabel, r.StateClass, r.IsRunning, r.IsActive, r.OpenFunc)
+                    : null,
+                g.Jobs.Select(j => new DysonA2uiPipelineJobLine(
+                    j.Id, j.Name, j.StateLabel, j.StateClass, j.IsRunning, j.IsActive, j.Duration, j.OpenFunc, j.Message)).ToList(),
+                g.HiddenJobs)).ToList());
+    }
+
+    /// <summary>localStorage <c>dyson-workdir-remote</c> value: <c>{peerId}:{workDirectoryId}</c>.</summary>
+    public static string FormatRestoreKey(Guid peerId, Guid workDirectoryId) => $"{peerId:D}:{workDirectoryId:D}";
+
+    /// <summary>Parses <see cref="FormatRestoreKey"/>; null for blank or malformed values.</summary>
+    public static (Guid PeerId, Guid WorkDirectoryId)? ParseRestoreKey(string? value)
+    {
+        var parts = value?.Split(':');
+        return parts is { Length: 2 } && Guid.TryParse(parts[0], out var peer) && Guid.TryParse(parts[1], out var wd)
+            && peer != Guid.Empty && wd != Guid.Empty
+            ? (peer, wd)
+            : null;
+    }
+
+    /// <summary>
+    /// The prompt for one composer send. Images (C23) and uploads (C33) are never mixed in one request: with any upload the
+    /// caller uploads the images too and <paramref name="images"/> is ignored. Null for an empty send.
+    /// </summary>
+    public static DysonMetaPromptRequest? BuildPrompt(
+        string? text, IReadOnlyList<PromptImageDto> images, IReadOnlyList<Guid> uploadIds, string? clientMessageId = null)
+    {
+        var trimmed = text?.Trim() ?? "";
+        if (trimmed.Length == 0 && images.Count == 0 && uploadIds.Count == 0)
+            return null;
+        return uploadIds.Count > 0
+            ? new DysonMetaPromptRequest(trimmed, clientMessageId, null, uploadIds)
+            : new DysonMetaPromptRequest(trimmed, clientMessageId, images.Count > 0 ? images : null);
+    }
+
+    /// <summary>
+    /// True for the bubble of a secure-data request (<see cref="DysonSecureDataRequest.FormatBubbleMessage"/>): secrets are
+    /// answered on the host PC only, so a remote client shows a note instead of a card.
+    /// </summary>
+    public static bool IsSecureDataBubble(string? text) =>
+        text is not null
+        && (text == DysonSecureDataRequest.PendingTitle
+            || text.StartsWith(DysonSecureDataRequest.PendingTitle + "\n", StringComparison.Ordinal));
+
     public static DysonUserQuestion ToQuestion(QuestionDto q) => new(
         q.Id,
         q.Question,

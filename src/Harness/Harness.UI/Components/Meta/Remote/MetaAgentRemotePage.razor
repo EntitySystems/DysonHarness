@@ -3,6 +3,7 @@
 @using Harness.UI.Components.Files
 @using Harness.UI.Components.Machines
 @using Harness.UI.Components.Meta
+@using Harness.UI.Components.Meta.A2ui
 @using Harness.UI.Remote.Controllers.UiHost
 @implements IAsyncDisposable
 @inject DysonUiHost Host
@@ -40,6 +41,25 @@
                     <MachineBadge State="_state" Name="@_machineName" />
                 </div>
                 <div class="meta-stage__actions">
+                    <button type="button" class="btn" disabled="@(!IsConnected)" @onclick="OpenRootTodosAsync">
+                        <span class="meta-stage__icon meta-stage__icon--tasks" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Tasks</span>
+                    </button>
+                    <button type="button" class="btn" disabled="@(!IsConnected)"
+                            aria-label="@(_pending.Count > 0 ? $"Questions, {_pending.Count} pending" : "Questions")"
+                            @onclick="OpenQuestionsAsync">
+                        <span class="meta-stage__icon meta-stage__icon--questions" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Questions</span>
+                        @if (_pending.Count > 0)
+                        {
+                            <span class="meta-stage__count">@_pending.Count</span>
+                        }
+                    </button>
+                    <button type="button" class="btn" aria-expanded="@(_vizNote ? "true" : "false")" @onclick="() => _vizNote = !_vizNote">
+                        <span class="meta-stage__icon meta-stage__icon--viz" aria-hidden="true"></span>
+                        <span class="meta-stage__label">Visualizations</span>
+                    </button>
+                    <span class="meta-stage__divider" aria-hidden="true"></span>
                     <a class="btn" href="/" @onclick="LeaveAsync" @onclick:preventDefault="true"><span class="meta-stage__icon meta-stage__icon--back" aria-hidden="true"></span><span class="meta-stage__label">Back to this PC</span></a>
                 </div>
             </header>
@@ -52,6 +72,14 @@
                     {
                         <button type="button" class="btn btn-sm" disabled="@_loading" @onclick="ReconnectAsync">Reconnect</button>
                     }
+                </div>
+            }
+
+            @if (_vizNote)
+            {
+                <div class="remote-banner remote-banner--info" role="status">
+                    <span>Visualizations open on @(_machineName ?? "the host PC"). Open them there.</span>
+                    <button type="button" class="btn btn-ghost btn-sm" aria-label="Dismiss" @onclick="() => _vizNote = false">×</button>
                 </div>
             }
 
@@ -71,7 +99,7 @@
                         <div class="rail-tabs__body" role="tabpanel">
                             @if (!_scratchTab)
                             {
-                                <MetaPlanList Items="_plans" Error="@_planError" CanBuildPlans="false" OnOpen="OpenPlanAsync" />
+                                <MetaPlanList Items="_plans" Error="@_planError" CanBuildPlans="IsConnected" OnOpen="OpenPlanAsync" OnBuild="BuildPlanAsync" />
                             }
                             else
                             {
@@ -83,18 +111,94 @@
 
                 <div class="meta-main">
                     <div class="meta-chat">
-                        <MetaChatFeed Items="_items"
-                                      SessionBusy="@(_status?.IsBusy == true)"
-                                      EmptyMessage="@(_loading ? "Loading…" : "No messages yet.")" />
+                        <CascadingValue TValue="A2uiRemoteContext" Name="@A2uiRemoteContext.CascadeName" Value="_a2uiRemote">
+                            <MetaChatFeed @ref="_chatFeed"
+                                          Items="_items"
+                                          SessionBusy="@(_status?.IsBusy == true)"
+                                          EmptyMessage="@(_loading ? "Loading…" : "No messages yet.")"
+                                          OnConversationAction="OnConversationActionAsync"
+                                          OnA2uiAction="OnA2uiActionAsync"
+                                          OnConversationFunc="OnConversationFuncAsync"
+                                          ActionDisabledReason="ActionDisabledReason"
+                                          DockVisible="_commentDockVisible"
+                                          OnCommentRequested="@(IsConnected ? EventCallback.Factory.Create<MetaChatCommentRequest>(this, BeginChatComment) : default)" />
+                        </CascadingValue>
+                        <MetaChatComments @ref="_chatComments"
+                                          SessionId="@(_channel?.SessionId ?? Guid.Empty)"
+                                          CanSend="IsConnected"
+                                          SendPrompt="SendTextAsync"
+                                          OnVisibleChanged="OnCommentDockVisibleChanged" />
                     </div>
                     <div class="composer meta-composer">
-                        <div class="composer-shell">
-                            <textarea class="meta-composer__prompt" rows="2" disabled
-                                      placeholder="Read-only in this version"
-                                      aria-label="Message the remote meta agent (read-only in this version)"></textarea>
+                        <div @ref="_shell" class="composer-shell @(_dragOver ? "is-drop-target" : null)">
+                            @if (_attachments.Count > 0)
+                            {
+                                <div class="composer-context" aria-label="Pending attachments">
+                                    @foreach (var a in _attachments)
+                                    {
+                                        var att = a;
+                                        if (att.DataUrl is null)
+                                        {
+                                            <span class="composer-context__chip" title="@att.Name">
+                                                <span class="composer-context__label">@att.Name</span>
+                                                <button type="button" class="composer-context__remove" aria-label="@($"Remove pending file {att.Name}")"
+                                                        @onclick="() => { _attachments.Remove(att); }">×</button>
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="composer-context__thumb" title="@att.Name">
+                                                <img src="@att.DataUrl" alt="@att.Name" />
+                                                <button type="button" class="composer-context__remove" aria-label="@($"Remove image {att.Name}")"
+                                                        @onclick="() => { _attachments.Remove(att); }">×</button>
+                                            </span>
+                                        }
+                                    }
+                                </div>
+                            }
+                            <textarea class="meta-composer__prompt" rows="3"
+                                      placeholder="@(IsConnected ? $"Message the meta agent on {_machineName}…" : "Not connected")"
+                                      aria-label="Message the remote meta agent"
+                                      disabled="@(!IsConnected)"
+                                      @bind="_draft"
+                                      @bind:event="oninput"
+                                      @onkeydown="OnComposerKeyDown"></textarea>
+                            <InputFile @key="_fileInputKey" OnChange="OnFilesSelectedAsync" multiple class="composer-attach__input" disabled="@(!IsConnected)" />
+                        </div>
+                        <div class="btn-row meta-composer__actions">
+                            <div class="meta-composer__pickers">
+                                <button type="button" class="composer-attach" title="Attach files or images" aria-label="Attach files or images"
+                                        disabled="@(!IsConnected)" @onclick="OpenFilePickerAsync">
+                                    <span class="composer-attach__icon" aria-hidden="true"></span>
+                                </button>
+                                @if (_model is { } model && IsConnected)
+                                {
+                                    <select class="remote-model" aria-label="Model" value="@model.Current.Slug" @onchange="OnModelChangedAsync">
+                                        @foreach (var m in model.Models)
+                                        {
+                                            <option value="@m.Slug">@m.Label</option>
+                                        }
+                                    </select>
+                                    <ComposerEffortPicker Options="ComposerEffortOptions.Build(model.Current.Efforts, model.Current.Effort)"
+                                                          Value="@model.Current.Effort"
+                                                          OnPick="OnEffortPickedAsync" />
+                                }
+                                @if (_status is { QueuedCount: > 0 } queued)
+                                {
+                                    <span class="remote-queued" role="status">@queued.QueuedCount queued</span>
+                                }
+                            </div>
+                            @if (_status?.IsBusy == true && IsConnected)
+                            {
+                                <button type="button" class="btn remote-stop" @onclick="StopAsync">Stop</button>
+                            }
+                            <button type="button" class="btn btn-primary meta-composer__send" disabled="@(!CanSend)" @onclick="SendAsync">
+                                <span class="meta-composer__send-icon" aria-hidden="true"></span>
+                                <span class="meta-composer__send-label">Send</span>
+                            </button>
                         </div>
                     </div>
-                    <span class="list-item__meta meta-composer__hint">Read-only in this version: prompts, answers and stops on a remote PC are coming next.</span>
+                    <span class="list-item__meta meta-composer__hint">@(IsConnected ? "Ctrl+Enter to send · paste/drop files or images" : "Reconnect to send prompts to the remote PC.")</span>
                 </div>
 
                 <section class="meta-agents" aria-label="Agents and files">
@@ -178,15 +282,27 @@
     </Main>
 </AppShell>
 
-<FileViewerOverlay />
+<FileViewerOverlay SendPrompt="SendTextAsync" />
 
 <DysonTransition Item="_logAgent" ExitMs="140" RestoreFocus="true" Context="ctx">
-    <div class="confirm-dialog-backdrop dyson-fade-scale @ctx.StateClass" tabindex="-1"
+    @{ var live = FindAgent(_agents, ctx.Item.Id) ?? ctx.Item; }
+    <div class="confirm-dialog-backdrop remote-drawer-backdrop dyson-fade-scale @ctx.StateClass" tabindex="-1"
          @onclick="CloseLog" @onkeydown="@(e => { if (e.Key == "Escape") CloseLog(); })">
         <div class="remote-log" role="dialog" aria-modal="true" aria-labelledby="remote-log-title" @onclick:stopPropagation="true">
             <div class="remote-log__head">
-                <h3 id="remote-log-title">@(ctx.Item.Title ?? ctx.Item.AgentMode) <span class="mono">#@ctx.Item.SubagentId</span></h3>
-                <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="CloseLog">×</button>
+                <h3 id="remote-log-title">@(live.Title ?? live.AgentMode) <span class="mono">#@live.SubagentId</span></h3>
+                <div class="remote-log__tools">
+                    @if (live.TodoTotal is > 0)
+                    {
+                        <button type="button" class="btn btn-sm" disabled="@(!IsConnected)"
+                                @onclick="() => OpenTodosAsync(live.Id, live.Title ?? live.AgentMode)">@($"{live.TodoDone ?? 0}/{live.TodoTotal} tasks")</button>
+                    }
+                    @if (live.IsRunning)
+                    {
+                        <button type="button" class="btn btn-sm remote-stop" disabled="@(!IsConnected || _stopping)" @onclick="() => StopAgentAsync(live)">Stop</button>
+                    }
+                    <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="CloseLog">×</button>
+                </div>
             </div>
             <div class="remote-log__body" role="log" aria-live="polite">
                 @if (_logError is not null)
@@ -212,10 +328,37 @@
                             }
                             else
                             {
+                                var callId = row.CallId;
+                                var turnId = turn.Id;
+                                var callKey = $"{turnId:N}:{callId}";
+                                var open = _callDetails.TryGetValue(callKey, out var detail);
                                 <div class="remote-log__call @(row.IsError ? "is-error" : null)">
-                                    <span class="mono">@row.Name</span>
-                                    <span class="remote-log__status">@row.Status</span>
-                                    <span class="remote-log__summary">@row.Text</span>
+                                    <button type="button" class="remote-log__call-toggle" aria-expanded="@(open ? "true" : "false")"
+                                            disabled="@(callId is null)" @onclick="() => ToggleCallAsync(turnId, callId!)">
+                                        <span class="mono">@row.Name</span>
+                                        <span class="remote-log__status">@row.Status</span>
+                                        <span class="remote-log__summary">@row.Text</span>
+                                    </button>
+                                    @if (open)
+                                    {
+                                        <div class="remote-log__detail">
+                                            @if (detail!.Error is { } callError)
+                                            {
+                                                <div class="error-banner">@callError</div>
+                                            }
+                                            else if (detail.Dto is not { } dto)
+                                            {
+                                                <span class="remote-log__status">Loading…</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="remote-log__label">Arguments@(dto.ArgumentsTruncated == true ? " (truncated)" : null)</span>
+                                                <pre>@(dto.ArgumentsError ?? dto.ArgumentsJson)</pre>
+                                                <span class="remote-log__label">Result@(dto.ResultTruncated == true ? " (truncated)" : null)</span>
+                                                <pre>@(dto.Result ?? dto.ResultPreview ?? "(none)")</pre>
+                                            }
+                                        </div>
+                                    }
                                 </div>
                             }
                         }
@@ -225,6 +368,100 @@
                         }
                     </div>
                 }
+            </div>
+        </div>
+    </div>
+</DysonTransition>
+
+<DysonTransition Item="_todoView" ExitMs="140" RestoreFocus="true" Context="tctx">
+    <div class="confirm-dialog-backdrop dyson-fade-scale @tctx.StateClass" tabindex="-1"
+         @onclick="() => _todoView = null" @onkeydown="@(e => { if (e.Key == "Escape") _todoView = null; })">
+        <div class="remote-modal" role="dialog" aria-modal="true" aria-labelledby="remote-todos-title" @onclick:stopPropagation="true">
+            <div class="remote-log__head">
+                <h3 id="remote-todos-title">Tasks · @tctx.Item.Title</h3>
+                <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="() => _todoView = null">×</button>
+            </div>
+            <div class="remote-log__body">
+                @if (tctx.Item.Error is { } todoError)
+                {
+                    <div class="error-banner">@todoError</div>
+                }
+                else if (tctx.Item.Items.Count == 0)
+                {
+                    <p class="meta-agents__empty-hint">No tasks.</p>
+                }
+                else
+                {
+                    <ul class="remote-todos">
+                        @foreach (var t in tctx.Item.Items)
+                        {
+                            <li data-status="@t.Status" @key="t.TaskCode">
+                                <span class="remote-todos__name">@t.DisplayName</span>
+                                <span class="remote-log__status mono">@t.Status</span>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+    </div>
+</DysonTransition>
+
+<DysonTransition Item="_questionsOpen" ExitMs="140" RestoreFocus="true" Context="qctx">
+    <div class="confirm-dialog-backdrop dyson-fade-scale @qctx.StateClass" tabindex="-1"
+         @onclick="() => _questionsOpen = false" @onkeydown="@(e => { if (e.Key == "Escape") _questionsOpen = false; })">
+        <div class="remote-modal" role="dialog" aria-modal="true" aria-labelledby="remote-questions-title" @onclick:stopPropagation="true">
+            <div class="remote-log__head">
+                <h3 id="remote-questions-title">Questions</h3>
+                <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="() => _questionsOpen = false">×</button>
+            </div>
+            <div class="remote-log__body">
+                @if (_questionsError is not null)
+                {
+                    <div class="error-banner">@_questionsError</div>
+                }
+                @if (_pending.Count == 0)
+                {
+                    <p class="meta-agents__empty-hint">No open questions.</p>
+                }
+                @foreach (var p in _pending)
+                {
+                    var q = p.Question;
+                    <div class="remote-question" @key="q.Id">
+                        <p class="remote-log__text">@p.Message</p>
+                        @if (q.Question != p.Message)
+                        {
+                            <b>@q.Question</b>
+                        }
+                        <div class="remote-question__choices">
+                            @foreach (var c in q.Choices)
+                            {
+                                var choice = c;
+                                if (q.MultiSelect)
+                                {
+                                    <label class="remote-question__pick">
+                                        <input type="checkbox" checked="@Picked(q.Id).Contains(choice)" @onchange="e => TogglePick(q.Id, choice, e)" />
+                                        @choice
+                                    </label>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-sm" disabled="@_answering" @onclick="() => AnswerAsync(q, [choice])">@choice</button>
+                                }
+                            }
+                        </div>
+                        @if (q.AllowCustomAnswer)
+                        {
+                            <input class="remote-question__custom" aria-label="Custom answer" maxlength="2000" placeholder="Custom answer"
+                                   value="@_custom.GetValueOrDefault(q.Id)" @oninput="e => SetCustom(q.Id, e)" />
+                        }
+                        @if (q.MultiSelect || q.AllowCustomAnswer)
+                        {
+                            <button type="button" class="btn btn-primary btn-sm" disabled="@_answering" @onclick="() => AnswerAsync(q, Picked(q.Id).ToList())">Answer</button>
+                        }
+                    </div>
+                }
+                <p class="meta-agents__empty-hint">Secret requests are answered on @(_machineName ?? "the host PC") only; they never leave that PC.</p>
             </div>
         </div>
     </div>
@@ -267,6 +504,53 @@
     private IAsyncDisposable? _logLease;
     private readonly DysonRemoteTurnList _logTurns = new();
     private string? _logError;
+    private readonly Dictionary<string, CallDetail> _callDetails = [];
+    private bool _stopping;
+
+    private MetaChatFeed? _chatFeed;
+    private MetaChatComments? _chatComments;
+    private bool _commentDockVisible;
+    private A2uiRemoteContext? _a2uiRemote;
+
+    private string _draft = "";
+    private readonly List<PendingAttachment> _attachments = [];
+    private int _fileInputKey;
+    private bool _dragOver;
+    private bool _sending;
+    private ElementReference _shell;
+    private DotNetObjectReference<MetaAgentRemotePage>? _selfRef;
+    private bool _captureBound;
+    private SessionModelDto? _model;
+
+    private bool _vizNote;
+    private TodoView? _todoView;
+    private bool _questionsOpen;
+    private bool _answering;
+    private string? _questionsError;
+    private IReadOnlyList<PendingQuestionDto> _pending = [];
+    private readonly Dictionary<Guid, HashSet<string>> _picks = [];
+    private readonly Dictionary<Guid, string> _custom = [];
+
+    /// <summary>One composer attachment. <see cref="DataUrl"/> is set for images (thumb + C23 inline send).</summary>
+    private sealed class PendingAttachment(string name, byte[] bytes, string? contentType, string? dataUrl)
+    {
+        public string Name { get; } = name;
+        public byte[] Bytes { get; } = bytes;
+        public string? ContentType { get; } = contentType;
+        public string? DataUrl { get; } = dataUrl;
+    }
+
+    private sealed class CallDetail
+    {
+        public ToolCallDetailDto? Dto { get; set; }
+        public string? Error { get; set; }
+    }
+
+    private sealed record TodoView(string Title, IReadOnlyList<TodoDto> Items, string? Error);
+
+    private bool IsConnected => _state == DysonMachineConnectionState.Connected && _channel is not null;
+
+    private bool CanSend => IsConnected && !_sending && (!string.IsNullOrWhiteSpace(_draft) || _attachments.Count > 0);
 
     private string RemoteLabel => $"{_wdName ?? "Remote work directory"} · @{_machineName ?? "PC"}";
 
@@ -293,6 +577,8 @@
         // A remote page owns no local work directory: local focus hooks must not act on it.
         Host.Focus?.SetActive(null);
         await TeardownAsync();
+        // Q10: the next startup reopens this page when the PC connects in time (cleared by any local work directory pick).
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", DysonRemoteTurnMapper.FormatRestoreKey(PeerId, WorkDirectoryId));
         BindPeerEvents();
         await LoadAsync();
     }
@@ -330,6 +616,15 @@
             _scratch = e.Files;
             StateHasChanged();
         })));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_captureBound || !RendererInfo.IsInteractive)
+            return;
+        _selfRef ??= DotNetObjectReference.Create(this);
+        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _selfRef) is null)
+            _captureBound = true;
     }
 
     private void Add(Result<IDisposable, string> sub)
@@ -434,18 +729,25 @@
         if (_filesTab)
             await ExpandAsync("");
         await RefreshPanelAsync();
+        var channel = _channel;
+        var model = await Task.Run(() => channel.GetModelAsync(CancellationToken.None));
+        // model_switch_unsupported (or any failure) hides the picker.
+        _model = model.IsSuccess ? model.Value : null;
     }
 
     private async Task RefreshPanelAsync()
     {
         if (_channel is not { } channel)
             return;
-        var (agents, plans, scratch) = await Task.Run(async () => (
+        var (agents, plans, scratch, pending) = await Task.Run(async () => (
             await channel.ListAgentsAsync(CancellationToken.None),
             await channel.ListPlansAsync(CancellationToken.None),
-            await channel.ListScratchAsync(CancellationToken.None)));
+            await channel.ListScratchAsync(CancellationToken.None),
+            await channel.ListPendingQuestionsAsync(CancellationToken.None)));
         if (_disposed)
             return;
+        if (pending.IsSuccess)
+            _pending = pending.Value;
         if (agents.IsSuccess)
             _agents = agents.Value.Agents;
         _plans = plans.IsSuccess ? plans.Value : [];
@@ -457,7 +759,18 @@
 
     private void RebuildItems()
     {
-        _items = DysonRemoteTurnMapper.Map(_turns.Turns);
+        var (items, media) = DysonRemoteTurnMapper.MapWithMedia(_turns.Turns);
+        var host = _machineName ?? "the host PC";
+        // Secrets are entered on the host only: no card here, never a value over the wire.
+        _items = items
+            .Select(i => i.Role == MetaChatRole.Agent && DysonRemoteTurnMapper.IsSecureDataBubble(i.Text)
+                ? i with { UserQuestion = null, Text = i.Text + $"\n\nAnswer on {host}: secrets are entered on that PC only." }
+                : i)
+            .ToList();
+        var channel = _channel;
+        _a2uiRemote = channel is null
+            ? null
+            : new A2uiRemoteContext(PeerId, media, (turnId, componentId) => channel.GetPipelineCardAsync(turnId, componentId, CancellationToken.None));
         var last = _turns.Turns.Count > 0 ? _turns.Turns[^1].StartedUtc : DateTime.UtcNow;
         _sessions = _channel is null
             ? []
@@ -482,6 +795,8 @@
             _turns.Upsert(e.Turn);
             RebuildItems();
             StateHasChanged();
+            if (e.Turn.Question is not null)
+                _ = LoadPendingAsync();
         }
         else if (_logAgent is { } agent && e.SessionId == agent.Id)
         {
@@ -524,24 +839,356 @@
 
     private async Task OpenPlanAsync(PlanDto plan)
     {
+        var opened = await OpenPlanByIdAsync(plan.Id);
+        _planError = opened.IsError ? opened.Error : null;
+    }
+
+    private async Task<Result<string, string>> OpenPlanByIdAsync(long planId)
+    {
         if (_channel is not { } channel)
-            return;
-        var got = await Task.Run(() => channel.GetPlanAsync(plan.Id, CancellationToken.None));
+            return Result<string, string>.AsError("Not connected.");
+        var got = await Task.Run(() => channel.GetPlanAsync(planId, CancellationToken.None));
         if (got.IsError)
-            _planError = DysonRemotePeerText.Describe(got.Error);
-        else
-            Host.RequestOpenFileViewerContent($"{_machineName}/plans/{plan.Id}-{Safe(plan.Title)}.md", got.Value.Markdown);
+            return Result<string, string>.AsError(DysonRemotePeerText.Describe(got.Error));
+        var plan = got.Value;
+        IReadOnlyList<DysonFileViewerAction>? actions = DysonMetaPlanDisplayPath.CanBuild(ParsePlanStatus(plan.Status), IsConnected)
+            ? [new DysonFileViewerAction { Label = "Build plan", IsPrimary = true, Invoke = () => InvokeAsync(() => BuildPlanByIdAsync(plan.Id, plan.Title)) }]
+            : null;
+        Host.RequestOpenFileViewerContent($"{_machineName}/plans/{plan.Id}-{Safe(plan.Title)}.md", plan.Markdown, actions);
+        return Result<string, string>.AsValue("");
+    }
+
+    private static DysonPlanStatus ParsePlanStatus(string status) =>
+        Enum.TryParse<DysonPlanStatus>(status, out var parsed) ? parsed : DysonPlanStatus.Draft;
+
+    private Task BuildPlanAsync(PlanDto plan) => BuildPlanByIdAsync(plan.Id, plan.Title);
+
+    private async Task BuildPlanByIdAsync(long planId, string? title)
+    {
+        var sent = await SendTextAsync(DysonMetaPlanDisplayPath.FormatBuildPrompt(planId, title));
+        _planError = sent.IsError ? sent.Error : null;
+        StateHasChanged();
     }
 
     private async Task OpenScratchAsync(ScratchFileSummaryDto file)
     {
+        var opened = await OpenScratchByIdAsync(file.Id);
+        _scratchError = opened.IsError ? opened.Error : null;
+    }
+
+    private async Task<Result<string, string>> OpenScratchByIdAsync(long id)
+    {
+        if (_channel is not { } channel)
+            return Result<string, string>.AsError("Not connected.");
+        var got = await Task.Run(() => channel.GetScratchAsync(id, CancellationToken.None));
+        if (got.IsError)
+            return Result<string, string>.AsError(DysonRemotePeerText.Describe(got.Error));
+        Host.RequestOpenFileViewerContent($"{_machineName}/scratch/{Safe(got.Value.Title)}.md", got.Value.Markdown);
+        return Result<string, string>.AsValue("");
+    }
+
+    /// <summary>Plain prompt to the remote Meta root (comments, plan Build). Never touches the local session.</summary>
+    private async Task<VoidResult<string>> SendTextAsync(string text)
+    {
+        if (!IsConnected || _channel is not { } channel)
+            return VoidResult<string>.AsError("Not connected.");
+        var sent = await Task.Run(() => channel.SendPromptAsync(new DysonMetaPromptRequest(text, Guid.NewGuid().ToString("N")), CancellationToken.None));
+        return sent.IsError ? VoidResult<string>.AsError(DysonRemotePeerText.Describe(sent.Error)) : VoidResult<string>.Success;
+    }
+
+    private async Task SendAsync()
+    {
+        if (!CanSend || _channel is not { } channel)
+            return;
+        _sending = true;
+        try
+        {
+            var attachments = _attachments.ToList();
+            var uploads = new List<Guid>();
+            var images = new List<PromptImageDto>();
+            // C23 images and C33 uploads never mix: with any non-image file, images are uploaded too.
+            if (attachments.Any(a => a.DataUrl is null))
+            {
+                foreach (var a in attachments)
+                {
+                    var up = await Task.Run(async () =>
+                    {
+                        using var ms = new MemoryStream(a.Bytes);
+                        return await channel.UploadAsync(ms, a.Name, a.ContentType, CancellationToken.None);
+                    });
+                    if (up.IsError)
+                    {
+                        _error = DysonRemotePeerText.Describe(up.Error);
+                        return;
+                    }
+
+                    uploads.Add(up.Value.UploadId);
+                }
+            }
+            else
+            {
+                images.AddRange(attachments.Select(a => new PromptImageDto(a.Name, Convert.ToBase64String(a.Bytes))));
+            }
+
+            if (DysonRemoteTurnMapper.BuildPrompt(_draft, images, uploads, Guid.NewGuid().ToString("N")) is not { } request)
+                return;
+            var sent = await Task.Run(() => channel.SendPromptAsync(request, CancellationToken.None));
+            if (sent.IsError)
+            {
+                _error = DysonRemotePeerText.Describe(sent.Error);
+                return;
+            }
+
+            _error = null;
+            _draft = "";
+            _attachments.Clear();
+        }
+        finally
+        {
+            _sending = false;
+        }
+    }
+
+    private Task OnComposerKeyDown(KeyboardEventArgs e) =>
+        e.Key == "Enter" && e.CtrlKey ? SendAsync() : Task.CompletedTask;
+
+    private Task OpenFilePickerAsync() =>
+        DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.openFileInput", _shell).AsTask();
+
+    private async Task OnFilesSelectedAsync(InputFileChangeEventArgs e)
+    {
+        var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
+        foreach (var file in e.GetMultipleFiles(maxCount))
+        {
+            var image = DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name);
+            var count = _attachments.Count(a => (a.DataUrl is not null) == image);
+            if (count >= (image ? DysonUserImageFactory.MaxPendingImages : DysonComposerUploads.MaxPendingFiles))
+            {
+                _error = image ? "Too many images attached." : "Too many files attached.";
+                continue;
+            }
+
+            try
+            {
+                await using var stream = file.OpenReadStream(DysonComposerUploads.MaxRawBytes);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                var bytes = ms.ToArray();
+                var type = string.IsNullOrWhiteSpace(file.ContentType) ? null : file.ContentType;
+                _attachments.Add(new PendingAttachment(
+                    file.Name,
+                    bytes,
+                    type,
+                    image ? $"data:{type ?? "image/png"};base64,{Convert.ToBase64String(bytes)}" : null));
+            }
+            catch (Exception ex)
+            {
+                _error = $"Could not read file: {ex.Message}";
+            }
+        }
+
+        _fileInputKey++;
+    }
+
+    [JSInvokable]
+    public Task SetDragOver(bool value)
+    {
+        if (_dragOver == value)
+            return Task.CompletedTask;
+        _dragOver = value;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StopAsync()
+    {
         if (_channel is not { } channel)
             return;
-        var got = await Task.Run(() => channel.GetScratchAsync(file.Id, CancellationToken.None));
-        if (got.IsError)
-            _scratchError = DysonRemotePeerText.Describe(got.Error);
+        var stopped = await Task.Run(() => channel.CancelAsync(CancellationToken.None));
+        if (stopped.IsError)
+            _error = DysonRemotePeerText.Describe(stopped.Error);
+    }
+
+    private async Task OnModelChangedAsync(ChangeEventArgs e)
+    {
+        if (e.Value?.ToString() is { Length: > 0 } slug)
+            await SetModelAsync(slug, null);
+    }
+
+    private Task OnEffortPickedAsync(string? effort) =>
+        _model is { } model ? SetModelAsync(model.Current.Slug, effort) : Task.CompletedTask;
+
+    private async Task SetModelAsync(string slug, string? effort)
+    {
+        if (_channel is not { } channel)
+            return;
+        var set = await Task.Run(() => channel.SetModelAsync(slug, effort, CancellationToken.None));
+        if (set.IsSuccess)
+            _model = set.Value;
+        else if (set.Error == DysonRemoteSessionFacade.ModelSwitchUnsupportedError)
+            _model = null;
         else
-            Host.RequestOpenFileViewerContent($"{_machineName}/scratch/{Safe(file.Title)}.md", got.Value.Markdown);
+            _error = DysonRemotePeerText.Describe(set.Error);
+    }
+
+    private void BeginChatComment(MetaChatCommentRequest request) => _chatComments?.Begin(request);
+
+    private void OnCommentDockVisibleChanged(bool visible) => _commentDockVisible = visible;
+
+    private async Task OnA2uiActionAsync(MetaChatA2uiAction action)
+    {
+        if (!IsConnected || _channel is not { } channel)
+        {
+            _chatFeed?.NoteA2uiError(action.SurfaceId, "Not connected.");
+            return;
+        }
+
+        // The host resolves the click against its stored surface (or the rebuilt dyson_question_* card).
+        var result = await Task.Run(() => channel.SubmitA2uiActionAsync(
+            action.TurnId, action.SurfaceId, action.SourceComponentId, action.LocalModel, CancellationToken.None));
+        _chatFeed?.NoteA2uiError(action.SurfaceId, result.IsError ? DysonRemotePeerText.Describe(result.Error) : null);
+    }
+
+    private TurnActionDto? FindTurnAction(Guid? turnId, int index)
+    {
+        var turn = _turns.Turns.FirstOrDefault(t => t.Id == turnId);
+        return turn?.Actions is { } actions && index >= 0 && index < actions.Count ? actions[index] : null;
+    }
+
+    private string? ActionDisabledReason(MetaChatItem item, int index) =>
+        FindTurnAction(item.TurnId, index) is { RunsOn: "pc" } ? "Runs on host PC" : null;
+
+    private async Task OnConversationActionAsync(MetaChatActionClick click)
+    {
+        var action = FindTurnAction(click.TurnId, click.Index);
+        var result = action is null
+            ? Result<string, string>.AsError("Conversation action was not found.")
+            : action.RunsOn == "pc"
+                ? Result<string, string>.AsError("Runs on host PC")
+                : await RunBuiltInAsync(action.Func);
+        _chatFeed?.NoteConversationActionResult(click.TurnId, result);
+    }
+
+    private async Task OnConversationFuncAsync(MetaChatFuncClick click) =>
+        _chatFeed?.NoteConversationActionResult(click.TurnId, await RunBuiltInAsync(click.Func));
+
+    /// <summary>Built-in actions on the remote PC's data; anything else runs on the host only.</summary>
+    private async Task<Result<string, string>> RunBuiltInAsync(string func)
+    {
+        if (DysonBuiltInConversationActions.Classify(func) is not { } c)
+            return Result<string, string>.AsError("Runs on host PC");
+        if (!c.Legal)
+            return Result<string, string>.AsError("This action is not valid.");
+        var trimmed = func.Trim();
+        var payload = trimmed[(trimmed.IndexOf(':') + 1)..].Trim();
+        switch (c.Kind)
+        {
+            case DysonBuiltInConversationKind.OpenPlan:
+                return await OpenPlanByIdAsync(long.Parse(payload));
+            case DysonBuiltInConversationKind.OpenScratch:
+                return await OpenScratchByIdAsync(long.Parse(payload));
+            case DysonBuiltInConversationKind.OpenFile:
+                return await OpenFilePathAsync(payload);
+            case DysonBuiltInConversationKind.OpenFolder:
+                await RevealFolderAsync(payload);
+                return Result<string, string>.AsValue("");
+            default:
+                var opened = await DysonOsLauncher.OpenUrlAsync(payload);
+                return opened.IsError ? Result<string, string>.AsError(opened.Error) : Result<string, string>.AsValue("");
+        }
+    }
+
+    private async Task RevealFolderAsync(string relativePath)
+    {
+        _filesTab = true;
+        await ExpandAsync("");
+        var path = "";
+        foreach (var segment in relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".")
+                continue;
+            path = path.Length == 0 ? segment : path + "/" + segment;
+            await ExpandAsync(path);
+        }
+    }
+
+    private async Task OpenRootTodosAsync()
+    {
+        if (_channel is { } channel)
+            await OpenTodosAsync(channel.SessionId, "Meta agent");
+    }
+
+    private async Task OpenTodosAsync(Guid sessionId, string title)
+    {
+        if (_channel is not { } channel)
+            return;
+        var got = await Task.Run(() => channel.GetTodosAsync(sessionId, CancellationToken.None));
+        _todoView = got.IsSuccess
+            ? new TodoView(title, got.Value, null)
+            : new TodoView(title, [], DysonRemotePeerText.Describe(got.Error));
+    }
+
+    private async Task OpenQuestionsAsync()
+    {
+        _questionsOpen = true;
+        await LoadPendingAsync();
+    }
+
+    private async Task LoadPendingAsync()
+    {
+        if (_channel is not { } channel)
+            return;
+        var got = await Task.Run(() => channel.ListPendingQuestionsAsync(CancellationToken.None));
+        if (_disposed)
+            return;
+        _questionsError = got.IsError ? DysonRemotePeerText.Describe(got.Error) : null;
+        if (got.IsSuccess)
+            _pending = got.Value;
+        StateHasChanged();
+    }
+
+    private HashSet<string> Picked(Guid questionId) =>
+        _picks.TryGetValue(questionId, out var set) ? set : _picks[questionId] = new HashSet<string>(StringComparer.Ordinal);
+
+    private void TogglePick(Guid questionId, string choice, ChangeEventArgs e)
+    {
+        if (e.Value is true)
+            Picked(questionId).Add(choice);
+        else
+            Picked(questionId).Remove(choice);
+    }
+
+    private void SetCustom(Guid questionId, ChangeEventArgs e) => _custom[questionId] = e.Value?.ToString() ?? "";
+
+    private async Task AnswerAsync(QuestionDto question, IReadOnlyList<string> selected)
+    {
+        if (_channel is not { } channel)
+            return;
+        var custom = _custom.GetValueOrDefault(question.Id)?.Trim();
+        if (selected.Count == 0 && string.IsNullOrEmpty(custom))
+        {
+            _questionsError = "Pick an answer first.";
+            return;
+        }
+
+        _answering = true;
+        try
+        {
+            var answered = await Task.Run(() => channel.AnswerQuestionAsync(
+                question.Id, selected, string.IsNullOrEmpty(custom) ? null : custom, CancellationToken.None));
+            if (answered.IsError)
+            {
+                _questionsError = DysonRemotePeerText.Describe(answered.Error);
+                return;
+            }
+
+            _picks.Remove(question.Id);
+            _custom.Remove(question.Id);
+            await LoadPendingAsync();
+        }
+        finally
+        {
+            _answering = false;
+        }
     }
 
     private static string Safe(string? title) =>
@@ -574,15 +1221,19 @@
 
     private async Task OpenFileAsync(DysonLazyDirectoryNode node)
     {
+        var opened = await OpenFilePathAsync(node.RelativePath);
+        if (opened.IsError)
+            _error = opened.Error;
+    }
+
+    private async Task<Result<string, string>> OpenFilePathAsync(string relativePath)
+    {
         if (_machine is not { } machine)
-            return;
+            return Result<string, string>.AsError("Not connected.");
         var wdId = WorkDirectoryId;
-        var read = await Task.Run(() => machine.Files.ReadAsync(wdId, node.RelativePath, CancellationToken.None));
+        var read = await Task.Run(() => machine.Files.ReadAsync(wdId, relativePath, CancellationToken.None));
         if (read.IsError)
-        {
-            _error = DysonRemotePeerText.Describe(read.Error);
-            return;
-        }
+            return Result<string, string>.AsError(DysonRemotePeerText.Describe(read.Error));
 
         var file = read.Value;
         if (file.Text is { } text)
@@ -593,7 +1244,10 @@
         else
         {
             _fileCard = file;
+            _filesTab = true;
         }
+
+        return Result<string, string>.AsValue("");
     }
 
     private async Task OpenLogAsync(AgentNodeDto agent)
@@ -601,6 +1255,7 @@
         await CloseLogLeaseAsync();
         _logAgent = agent;
         _logError = null;
+        _callDetails.Clear();
         _logTurns.Reset([]);
         if (_channel is not { } channel)
             return;
@@ -620,6 +1275,51 @@
             _logTurns.Reset(page.Value.Turns);
         else
             _logError = DysonRemotePeerText.Describe(page.Error);
+    }
+
+    private static AgentNodeDto? FindAgent(IEnumerable<AgentNodeDto> agents, Guid id)
+    {
+        foreach (var a in agents)
+        {
+            if (a.Id == id)
+                return a;
+            if (FindAgent(a.Children, id) is { } child)
+                return child;
+        }
+
+        return null;
+    }
+
+    private async Task StopAgentAsync(AgentNodeDto agent)
+    {
+        if (_channel is not { } channel)
+            return;
+        _stopping = true;
+        try
+        {
+            var stopped = await Task.Run(() => channel.StopAgentAsync(agent.Id, CancellationToken.None));
+            if (stopped.IsError)
+                _logError = DysonRemotePeerText.Describe(stopped.Error);
+        }
+        finally
+        {
+            _stopping = false;
+        }
+    }
+
+    private async Task ToggleCallAsync(Guid turnId, string callId)
+    {
+        var key = $"{turnId:N}:{callId}";
+        if (_callDetails.Remove(key) || _channel is not { } channel || _logAgent is not { } agent)
+            return;
+        var detail = new CallDetail();
+        _callDetails[key] = detail;
+        StateHasChanged();
+        var got = await Task.Run(() => channel.GetToolCallAsync(agent.Id, turnId, callId, CancellationToken.None));
+        if (got.IsSuccess)
+            detail.Dto = got.Value;
+        else
+            detail.Error = DysonRemotePeerText.Describe(got.Error);
     }
 
     private void CloseLog()
@@ -645,7 +1345,12 @@
         }
     }
 
-    private async Task LeaveAsync() => await DysonCircuitJs.NavigateAsync(Js, "/");
+    private async Task LeaveAsync()
+    {
+        // Leaving on purpose: startup must not bounce back here.
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", (string?)null);
+        await DysonCircuitJs.NavigateAsync(Js, "/");
+    }
 
     private RenderFragment AgentNode((AgentNodeDto Agent, int Depth) n) => __builder =>
     {
@@ -715,6 +1420,8 @@
         _channel = null;
         _machine = null;
         _tree = null;
+        _model = null;
+        _a2uiRemote = null;
         if (lease is not null)
             await lease.DisposeAsync();
         if (channel is not null)
@@ -732,6 +1439,9 @@
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (_captureBound)
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.detachImageCapture", _shell);
+        _selfRef?.Dispose();
         await TeardownAsync();
     }
 }
