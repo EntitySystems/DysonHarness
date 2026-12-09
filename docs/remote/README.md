@@ -39,7 +39,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 - Hostname is not verified (clients connect by IP or `.local` host). Pinning replaces it.
 - Consequences: no cleartext anywhere.
   - Android needs no `cleartextTrafficPermitted`. It uses a custom `X509TrustManager` (plus a `HostnameVerifier` that accepts because pinned) on its OkHttp client.
-  - iOS sets only `NSAllowsLocalNetworking = YES` (no arbitrary loads, no cleartext); plan 397 slices I3 and I10 verify whether it is needed with the key removed. (Since iOS 17, ATS blocks connections to raw IP addresses by default, and clients connect to raw LAN IPs.) It does pinning in `URLSessionDelegate` `urlSession(_:didReceive:completionHandler:)` on `serverTrust`. iOS still needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`.
+  - iOS sets only `NSAllowsLocalNetworking = YES` (no arbitrary loads, no cleartext); the key stays until a device run with it removed proves it unnecessary (validation log in `mobile/ios/README.md`). (Since iOS 17, ATS blocks connections to raw IP addresses by default, and clients connect to raw LAN IPs.) It does pinning in `URLSessionDelegate` `urlSession(_:didReceive:completionHandler:)` on `serverTrust`. iOS still needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`.
 - JSON is camelCase UTF-8. Timestamps are ISO-8601 UTC strings with a `Z` suffix. Errors are `application/problem+json` (`{ type, title, status, detail }`).
 
 ### HTTP endpoints (remote host only)
