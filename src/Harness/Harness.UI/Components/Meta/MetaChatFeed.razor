@@ -202,10 +202,11 @@
 
 @code {
     /// <summary>
-    /// Follow new content (messages, stream growth, late images) only while the view was within
-    /// this many px of the bottom before the change. Also the jump-button threshold.
+    /// Re-pin distance (px): a user scroll down that ends this close to the bottom pins the feed again,
+    /// and the jump button hides inside it. Any user scroll up unpins at once, however small, so a
+    /// pinned feed (which follows messages, stream growth and late images) never pulls the reader back.
     /// </summary>
-    private const int NearBottomPx = 400;
+    internal const int RepinPx = 32;
 
     private ElementReference _feedEl;
     private ElementReference _jumpEl;
@@ -311,6 +312,10 @@
     /// </summary>
     public void NoteA2uiError(string surfaceId, string? error) => _a2ui.NoteError(surfaceId, error);
 
+    /// <summary>The user sent a message: re-pin to the bottom so their bubble and the reply are followed.</summary>
+    public Task PinToBottomAsync() =>
+        _attached ? DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, true).AsTask() : Task.CompletedTask;
+
     /// <summary>
     /// Last click text for a bubble, keyed by item key. Ephemeral: a reload restores buttons, not this.
     /// </summary>
@@ -412,11 +417,11 @@
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         var attached = _attached;
-        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, NearBottomPx, true) is null)
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, RepinPx, true) is null)
         {
             _attached = true;
             attached = true;
-            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, NearBottomPx);
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, RepinPx);
         }
 
         if (_reveal.Count > 0)
@@ -439,8 +444,8 @@
             // (markdown, images) may still grow. Live updates stay the stick-gated jump.
             var entry = _entryScroll;
             _entryScroll = false;
-            // JS owns stick (only a user scroll up past NearBottomPx drops it; growth never does)
-            // and its ResizeObserver also follows late growth. Entry / session change passes
+            // JS owns the pin (any user scroll up drops it; growth never does) and its
+            // ResizeObserver also follows late growth. Entry / session change passes
             // instant and jumps regardless (commit 4094b2f).
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
         }

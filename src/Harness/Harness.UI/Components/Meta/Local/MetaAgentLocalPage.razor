@@ -1088,6 +1088,8 @@
 
         _error = null;
         _draft = "";
+        if (_chatFeed is not null)
+            await _chatFeed.PinToBottomAsync();
         // Attachments must stay on the same turn as the words, so enqueue via PromptAsync
         // even while a prompt is in flight. Text-only still injects a comment when busy.
         var result = hasAttachments
