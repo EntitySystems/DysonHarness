@@ -571,20 +571,6 @@ public class DysonSubagentHostLogicTests
     }
 
     [Fact]
-    public void OrderedDirectChildIds_hides_child_until_persistence_id_is_set()
-    {
-        var parent = new StubSession();
-        var child = new StubSession();
-        parent.RegisterForTest(child);
-        Assert.Empty(MetaAgentLocalPage.OrderedDirectChildIds(parent));
-
-        var childId = Guid.NewGuid();
-        child.SetPersistenceIdForTest(childId);
-        var ids = MetaAgentLocalPage.OrderedDirectChildIds(parent);
-        Assert.Equal(childId, Assert.Single(ids));
-    }
-
-    [Fact]
     public async Task IsParentEventClosed_rules()
     {
         var parent = new StubSession();

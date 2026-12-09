@@ -1181,7 +1181,7 @@ public abstract class DysonAgentSession
             c.Mode,
             c.DisplayTitle,
             c.Status,
-            FormatSubagentModelLabel(c.SelectedProvider),
+            RosterModelLabel(c),
             c.WorktreeBranch,
             c.LastReportSummary,
             c.IsTerminal ? RosterFinishedAt(c) : null,
@@ -1189,6 +1189,18 @@ public abstract class DysonAgentSession
             todos.Count(t => t.Status == DysonSessionTodoStatus.Complete),
             todos.Count,
             children);
+    }
+
+    /// <summary>Own model label, else the nearest ancestor's (a child inherits its parent's model when it has no label of its own).</summary>
+    private static string? RosterModelLabel(DysonAgentSession c)
+    {
+        for (var s = c; s is not null; s = s.Parent)
+        {
+            if (FormatSubagentModelLabel(s.SelectedProvider) is { } label)
+                return label;
+        }
+
+        return null;
     }
 
     /// <summary>Last turn of a live list another thread may be trimming (RemoveAll): a lost race reads as no turn.</summary>

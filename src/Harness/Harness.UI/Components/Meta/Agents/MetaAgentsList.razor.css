@@ -1,0 +1,101 @@
+/* Shared Meta agents list (local + remote right rail). */
+.meta-agents__list {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: auto;
+}
+
+.meta-agents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Raised card surface. No running rail / failed tint: the card's status cue carries state. */
+.meta-agents-list__item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-1);
+  transition: box-shadow var(--motion-fast) var(--ease);
+}
+
+.meta-agents-list__item:hover {
+  box-shadow: var(--shadow-2);
+}
+
+/* Nested child rows: a tree guide, each row draws its own elbow. */
+.meta-agents-list__children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  margin: 0 var(--sp-2) var(--sp-2) 22px;
+  padding-left: var(--sp-2);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.meta-agents-list__more {
+  align-self: flex-start;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.meta-agents-list__more:hover {
+  text-decoration: underline;
+}
+
+.meta-agents-list__more:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.meta-agents__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px 8px;
+  text-align: center;
+}
+
+.meta-agents__empty-icon {
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+  background-color: var(--text-faint);
+  -webkit-mask: url("icons/agent.svg") center / contain no-repeat;
+  mask: url("icons/agent.svg") center / contain no-repeat;
+}
+
+.meta-agents__empty-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
+}
+
+.meta-agents__empty-hint {
+  margin: 0;
+  max-width: 17em;
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+  color: var(--text-dim);
+}

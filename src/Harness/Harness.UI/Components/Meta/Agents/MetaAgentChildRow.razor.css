@@ -1,0 +1,102 @@
+/* One compact nested row under a card, with an elbow from the list's tree guide. */
+.meta-agent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
+}
+
+.meta-agent-row::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--sp-2) - 1px);
+  top: 50%;
+  width: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.meta-agent-row:hover {
+  background: var(--bg-hover);
+}
+
+.meta-agent-row[aria-current="true"] {
+  background: var(--accent-softer);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.meta-agent-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.meta-agent-row[aria-current="true"]:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent-border), var(--focus-ring);
+}
+
+.meta-agent-row__icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  -webkit-mask: var(--subagent-mode-icon) center / contain no-repeat;
+  mask: var(--subagent-mode-icon) center / contain no-repeat;
+}
+
+.meta-agent-row__name,
+.meta-agent-row__step {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-agent-row__name {
+  flex: 1 1 auto;
+  min-width: 6ch;
+}
+
+.meta-agent-row__step {
+  flex: 0 1 auto;
+  font-weight: var(--fw-regular);
+  color: var(--text-muted);
+}
+
+/* Status ink on the step text (mixed toward --text for contrast). */
+.meta-agent-row[data-cue="running"] .meta-agent-row__step { color: var(--accent-text); }
+.meta-agent-row[data-cue="completed"] .meta-agent-row__step { color: color-mix(in srgb, var(--success) 78%, var(--text)); }
+.meta-agent-row[data-cue="failed"] .meta-agent-row__step { color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
+.meta-agent-row[data-cue="blocked"] .meta-agent-row__step { color: color-mix(in srgb, var(--warning) 78%, var(--text)); }
+
+.meta-agent-row__id,
+.meta-agent-row__todos {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunken);
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.meta-agent-row__model {
+  flex: 0 1 auto;
+  max-width: 40%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+}

@@ -4,6 +4,7 @@
 @using Harness.UI.Components.Machines
 @using Harness.UI.Components.Meta
 @using Harness.UI.Components.Meta.A2ui
+@using Harness.UI.Components.Meta.Agents
 @using Harness.UI.Remote.Controllers.UiHost
 @implements IAsyncDisposable
 @inject DysonUiHost Host
@@ -216,32 +217,18 @@
                         <div class="rail-tabs__body@(_filesTab ? " rail-tabs__body--files" : " rail-tabs__body--agents")" role="tabpanel">
                             @if (!_filesTab)
                             {
-                                <div class="meta-agents__list">
-                                    @if (_agents.Count == 0)
-                                    {
-                                        <div class="meta-agents__empty">
-                                            <span class="meta-agents__empty-icon" aria-hidden="true"></span>
-                                            <p class="meta-agents__empty-title">No agents yet</p>
-                                            <p class="meta-agents__empty-hint">Drones and explores the remote meta agent dispatches appear here.</p>
-                                        </div>
-                                    }
-                                    else
-                                    {
-                                        <ul class="remote-agents" role="tree" aria-label="Agents">
-                                            @foreach (var agent in _agents)
-                                            {
-                                                @AgentNode((agent, 0))
-                                            }
-                                        </ul>
-                                    }
-                                </div>
+                                <MetaAgentsList Agents="_agents"
+                                                SelectedId="_logAgent?.Id"
+                                                OnOpen="OpenLogAsync"
+                                                OnStop="StopAgentAsync"
+                                                EmptyHint="Drones and explores the remote meta agent dispatches appear here." />
                             }
                             else
                             {
                                 <div class="remote-files">
                                     @if (_tree is null)
                                     {
-                                        <p class="meta-agents__empty-hint">Not connected.</p>
+                                        <p class="remote-hint">Not connected.</p>
                                     }
                                     else
                                     {
@@ -311,7 +298,7 @@
                 }
                 else if (_logTurns.Turns.Count == 0)
                 {
-                    <p class="meta-agents__empty-hint">No log yet.</p>
+                    <p class="remote-hint">No log yet.</p>
                 }
                 @foreach (var turn in _logTurns.Turns)
                 {
@@ -388,7 +375,7 @@
                 }
                 else if (tctx.Item.Items.Count == 0)
                 {
-                    <p class="meta-agents__empty-hint">No tasks.</p>
+                    <p class="remote-hint">No tasks.</p>
                 }
                 else
                 {
@@ -422,7 +409,7 @@
                 }
                 @if (_pending.Count == 0)
                 {
-                    <p class="meta-agents__empty-hint">No open questions.</p>
+                    <p class="remote-hint">No open questions.</p>
                 }
                 @foreach (var p in _pending)
                 {
@@ -461,7 +448,7 @@
                         }
                     </div>
                 }
-                <p class="meta-agents__empty-hint">Secret requests are answered on @(_machineName ?? "the host PC") only; they never leave that PC.</p>
+                <p class="remote-hint">Secret requests are answered on @(_machineName ?? "the host PC") only; they never leave that PC.</p>
             </div>
         </div>
     </div>
@@ -1377,35 +1364,6 @@
         await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", (string?)null);
         await DysonCircuitJs.NavigateAsync(Js, "/");
     }
-
-    private RenderFragment AgentNode((AgentNodeDto Agent, int Depth) n) => __builder =>
-    {
-        var a = n.Agent;
-        <li role="treeitem" aria-expanded="@(a.Children.Count > 0 ? "true" : null)" @key="a.Id">
-            <button type="button" class="remote-agent" data-running="@(a.IsRunning ? "true" : null)" data-status="@a.Status"
-                    style="--depth:@n.Depth" title="Open read-only log" @onclick="() => OpenLogAsync(a)">
-                @if (a.IsRunning)
-                {
-                    <span class="subagent-card__spinner" aria-hidden="true"></span>
-                }
-                <span class="remote-agent__title">@(a.Title ?? a.AgentMode)</span>
-                <span class="remote-agent__meta mono">@a.AgentMode · @a.Status@(a.TodoTotal is > 0 ? $" · {a.TodoDone}/{a.TodoTotal}" : null)</span>
-                @if (!string.IsNullOrWhiteSpace(a.Activity))
-                {
-                    <span class="remote-agent__activity">@a.Activity</span>
-                }
-            </button>
-            @if (a.Children.Count > 0)
-            {
-                <ul role="group">
-                    @foreach (var child in a.Children)
-                    {
-                        @AgentNode((child, n.Depth + 1))
-                    }
-                </ul>
-            }
-        </li>
-    };
 
     private RenderFragment FileChildren(DysonLazyDirectoryNode folder) => __builder =>
     {

@@ -18,25 +18,41 @@
          style="left:@(_left.ToString(CultureInfo.InvariantCulture))px;top:@(_top.ToString(CultureInfo.InvariantCulture))px;"
          @ref="_menuEl"
          @onclick:stopPropagation="true">
-        <button type="button"
-                class="meta-roster-menu__item"
-                role="menuitem"
-                aria-disabled="@(_canView ? "false" : "true")"
-                disabled="@(!_canView)"
-                title="@(_canView ? "View the full last report" : "No report yet")"
-                @onclick="OpenReport"
-                @ref="_firstItem">
-            View report
-        </button>
-        <button type="button"
-                class="meta-roster-menu__item"
-                role="menuitem"
-                aria-disabled="@(_canCancel ? "false" : "true")"
-                disabled="@(!_canCancel)"
-                title="@(_canCancel ? "Stop this agent now" : "Already finished")"
-                @onclick="CancelAsync">
-            Cancel execution
-        </button>
+        @if (_showView)
+        {
+            <button type="button"
+                    class="meta-roster-menu__item"
+                    role="menuitem"
+                    aria-disabled="@(_canView ? "false" : "true")"
+                    disabled="@(!_canView)"
+                    title="@(_canView ? "View the full last report" : "No report yet")"
+                    @onclick="OpenReport"
+                    @ref="_firstItem">
+                View report
+            </button>
+            <button type="button"
+                    class="meta-roster-menu__item"
+                    role="menuitem"
+                    aria-disabled="@(_canCancel ? "false" : "true")"
+                    disabled="@(!_canCancel)"
+                    title="@(_canCancel ? "Stop this agent now" : "Already finished")"
+                    @onclick="CancelAsync">
+                Cancel execution
+            </button>
+        }
+        else
+        {
+            <button type="button"
+                    class="meta-roster-menu__item"
+                    role="menuitem"
+                    aria-disabled="@(_canCancel ? "false" : "true")"
+                    disabled="@(!_canCancel)"
+                    title="@(_canCancel ? "Stop this agent now" : "Already finished")"
+                    @onclick="CancelAsync"
+                    @ref="_firstItem">
+                Cancel execution
+            </button>
+        }
     </div>
 }
 
@@ -69,6 +85,7 @@
 @code {
     private bool _open;
     private bool _canView;
+    private bool _showView = true;
     private bool _canCancel;
     private double _left;
     private double _top;
@@ -84,7 +101,10 @@
     private bool _focusMenu;
     private bool _focusReport;
 
-    /// <summary>Opens at the cursor. Disabled items stay visible and are not clickable.</summary>
+    /// <summary>
+    /// Opens at the cursor. Disabled items stay visible and are not clickable.
+    /// <paramref name="showViewReport"/> false hides View report (hosts with no report source, e.g. remote).
+    /// </summary>
     public void Open(
         double cursorX,
         double cursorY,
@@ -92,8 +112,10 @@
         bool canCancel,
         string? report,
         string? title,
-        Func<Task> cancel)
+        Func<Task> cancel,
+        bool showViewReport = true)
     {
+        _showView = showViewReport;
         _cursorX = cursorX;
         _cursorY = cursorY;
         _left = cursorX;
@@ -105,6 +127,8 @@
         _cancel = cancel;
         _open = true;
         _focusMenu = true;
+        // The menu has no parameters, so an owner re-render does not reach it; render itself.
+        StateHasChanged();
     }
 
     public void Close() => _open = false;
