@@ -90,6 +90,12 @@ data class PlanSheetState(
     val title: String,
     val body: Loadable<String> = Loadable.Loading,
     val comments: CommentUi = CommentUi(),
+    /** Status from GetPlan; [planSheetStatus] prefers the live list. */
+    val status: String? = null,
+    /** F55 floating Build button. */
+    val build: PlanBuild = PlanBuild.Idle,
+    /** Counts successful build requests; the UI shows its Snackbar once per change. */
+    val buildNotice: Int = 0,
 )
 
 data class MetaPanelUiState(
@@ -120,6 +126,8 @@ data class MetaPanelUiState(
     val commentDrafts: Map<CommentTarget, List<PlanCommentItem>> = emptyMap(),
     /** False when no send path is wired (previews, tests): neither the plan sheet nor the chat then shows a comment affordance. */
     val commentsEnabled: Boolean = false,
+    /** The hub is Connected (the desktop's IsConnected / runtime-ready half of CanBuild). */
+    val connected: Boolean = false,
 )
 
 /**
@@ -151,6 +159,9 @@ class MetaPanelViewModel(
     /** Targets whose comment batch is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
     private val sendingTargets = mutableSetOf<CommentTarget>()
 
+    /** Plans whose Build request is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
+    private val buildingPlans = mutableSetOf<Long>()
+
     /** One per ViewModel: see RemoteHub.subscribe (the conversation holds its own subscription of the same session). */
     private val owner = Any()
     private var sheetJob: Job? = null
@@ -180,13 +191,14 @@ class MetaPanelViewModel(
         viewModelScope.launch {
             planEvents.collect { e ->
                 when (e) {
-                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)) } }
+                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)).settleBuild() } }
                 }
             }
         }
         viewModelScope.launch {
             sessionEvents.collect { e -> if (e is HubEvent.TurnUpserted && e.sessionId == sessionId) applyTurn(e.turn) }
         }
+        viewModelScope.launch { connState.collect { c -> _state.update { it.copy(connected = c is ConnState.Connected) } } }
         // Only a transition into Connected (a new epoch) re-lists: Connection events repeat during backoff countdowns.
         viewModelScope.launch {
             combine(connState, connectedEpoch) { s, e -> if (s is ConnState.Connected) e else null }
@@ -245,7 +257,7 @@ class MetaPanelViewModel(
                     q is HubResult.Failed && q.message.contains("method does not exist", ignoreCase = true) -> Loadable.Ready(emptyList())
                     else -> s.questions.keepOrFail()
                 },
-            )
+            ).settleBuild()
         }
         if (questionPushes != questionPushesAtStart && q is HubResult.Ok) relistQuestions()
     }
@@ -350,7 +362,14 @@ class MetaPanelViewModel(
     private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
 
     fun onOpenPlan(plan: PlanDto) {
-        _state.update { it.copy(planSheet = PlanSheetState(plan.id, plan.title, comments = CommentUi(sending = CommentTarget.Plan(plan.id) in sendingTargets))) }
+        _state.update {
+            it.copy(
+                planSheet = PlanSheetState(
+                    plan.id, plan.title, comments = CommentUi(sending = CommentTarget.Plan(plan.id) in sendingTargets),
+                    build = if (plan.id in buildingPlans) PlanBuild.Sending else PlanBuild.Idle,
+                ),
+            )
+        }
         loadPlan(plan.id)
     }
 
@@ -383,11 +402,39 @@ class MetaPanelViewModel(
                     planSheet = sheet.copy(
                         title = sheet.title.ifBlank { (r as? HubResult.Ok)?.value?.title.orEmpty() },
                         body = if (r is HubResult.Ok) Loadable.Ready(r.value.markdown) else Loadable.Failed,
+                        status = (r as? HubResult.Ok)?.value?.status ?: sheet.status,
                     ),
-                )
+                ).settleBuild()
             }
         }
     }
+
+    // ---- F55 Build: the desktop's Build button path (a chat message asking the Meta Agent to call BeginBuildPlan) ----
+
+    /**
+     * Sends [planBuildMessage] through [sendMessage], like the desktop (PromptMetaPlanBuildAsync / the remote page's SendPrompt). The
+     * plan turns Building when the Meta Agent's BeginBuildPlan lands, through the existing PlansChanged push (Topics.plans).
+     */
+    fun onBuildPlan() {
+        val s = _state.value
+        val sheet = s.planSheet ?: return
+        val send = sendMessage ?: return
+        if (sheet.build == PlanBuild.Sending || sheet.build == PlanBuild.Requested || !s.planBuildShown()) return
+        val id = sheet.planId
+        if (!buildingPlans.add(id)) return
+        _state.update { st -> st.withSheet(id) { it.copy(build = PlanBuild.Sending) } }
+        val message = planBuildMessage(id, sheet.title)
+        viewModelScope.launch {
+            val ok = try { send(message) } finally { buildingPlans.remove(id) }
+            _state.update { st ->
+                st.withSheet(id) { if (ok) it.copy(build = PlanBuild.Requested, buildNotice = it.buildNotice + 1) else it.copy(build = PlanBuild.Failed) }.settleBuild()
+            }
+        }
+    }
+
+    /** Applies [change] to the open sheet when it still shows [planId]. */
+    private fun MetaPanelUiState.withSheet(planId: Long, change: (PlanSheetState) -> PlanSheetState): MetaPanelUiState =
+        planSheet?.takeIf { it.planId == planId }?.let { copy(planSheet = change(it)) } ?: this
 
     // ---- comment batches: one per plan (S10.f1-f3) and one for the Meta chat (S6), each sent as one message ----
 
@@ -525,6 +572,8 @@ class MetaPanelActions(
     val onOpenPlan: (PlanDto) -> Unit,
     val onRetryPlan: () -> Unit,
     val onDismissPlan: () -> Unit,
+    /** F55 floating Build button on the plan sheet. */
+    val onBuildPlan: () -> Unit = {},
     // S10.g questions; defaults keep previews and tests simple
     val onToggleQuestion: (String) -> Unit = {},
     val onAnswerQuestion: (String, List<String>, String?) -> Unit = { _, _, _ -> },
@@ -559,6 +608,7 @@ fun MetaPanelViewModel.actions(onOpenAgent: (AgentNodeDto) -> Unit = {}) = MetaP
     onOpenPlan = ::onOpenPlan,
     onRetryPlan = ::onRetryPlan,
     onDismissPlan = ::onDismissPlan,
+    onBuildPlan = ::onBuildPlan,
     onToggleQuestion = ::onToggleQuestion,
     onAnswerQuestion = ::onAnswerQuestion,
     onShowQuestionInChat = ::onShowQuestionInChat,

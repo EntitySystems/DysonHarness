@@ -66,6 +66,7 @@ private class Recorder {
         onOpenPlan = { calls += "open:${it.id}" },
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
+        onBuildPlan = { calls += "build" },
         onToggleQuestion = { calls += "qtoggle:$it" },
         onAnswerQuestion = { id, sel, custom -> calls += "answer:$id:${sel.joinToString("|")}:$custom" },
         onShowQuestionInChat = { calls += "qchat:$it" },
@@ -660,5 +661,73 @@ class MetaPanelUiTest {
         compose.onNodeWithTag("S10.f3.discard.cancel").performClick()
         compose.onNodeWithTag("S10.f3.discard.confirm").performClick()
         assertEquals(listOf("dcancel", "dconfirm"), rec.calls)
+    }
+
+    // ---- F55 Build button (S10.f4) ----
+
+    private fun buildSheet(build: PlanBuild = PlanBuild.Idle, status: String = "Draft", connected: Boolean = true, editor: PlanCommentEditor? = null) = panel(
+        MetaPanelUiState(
+            selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14, status))),
+            planSheet = PlanSheetState(14, "Plan 14", Loadable.Ready("body"), CommentUi(editor = editor), status = status, build = build),
+            commentsEnabled = true, connected = connected,
+        ),
+    )
+
+    @Test
+    fun theBuildButtonShowsOnADraftAndCallsBack() {
+        buildSheet()
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.build").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Build plan").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").performClick()
+        assertEquals(listOf("build"), rec.calls)
+        compose.onAllNodesWithTag("S10.f4.error").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenWhileBuildingOfflineOrEditing() {
+        buildSheet(status = "Building")
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenOffline() {
+        buildSheet(connected = false)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenWhileTheCommentEditorIsOpen() {
+        buildSheet(editor = PlanCommentEditor("quote"))
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun sendingAndRequestedDisableTheButtonAndFailedShowsTheError() {
+        buildSheet(PlanBuild.Sending)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.build").assertIsNotEnabled()
+        compose.onNodeWithTag("S10.f4.build").performClick()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test
+    fun requestedShowsItsLabelDisabled() {
+        buildSheet(PlanBuild.Requested)
+        compose.waitForIdle()
+        compose.onNodeWithText("Build requested").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").assertIsNotEnabled()
+    }
+
+    @Test
+    fun failedShowsTheErrorAndTheButtonRetries() {
+        buildSheet(PlanBuild.Failed)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.error").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").assertIsEnabled().performClick()
+        assertEquals(listOf("build"), rec.calls)
     }
 }

@@ -215,6 +215,10 @@
     <string name="pair_waiting_title">Approve on %1$s</string>
     <string name="pc_only">Runs on PC only</string>
     <string name="pc_only_hint">Open this on your PC</string>
+    <string name="plan_build">Build plan</string>
+    <string name="plan_build_error">Couldn\'t start the build. Try again.</string>
+    <string name="plan_build_requested">Build requested</string>
+    <string name="plan_build_sent">Build requested from the Meta Agent</string>
     <string name="plan_comment_action">Comment</string>
     <string name="plan_comment_add">Add comment</string>
     <string name="plan_comment_discard">Discard all</string>

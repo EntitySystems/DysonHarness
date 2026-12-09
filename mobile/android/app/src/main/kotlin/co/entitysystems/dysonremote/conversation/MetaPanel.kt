@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -60,6 +61,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -99,7 +102,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -307,7 +312,7 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
             }
         }
     }
-    state.planSheet?.let { PlanSheet(it, state.commentDrafts[CommentTarget.Plan(it.planId)].orEmpty(), state.commentsEnabled, actions) }
+    state.planSheet?.let { PlanSheet(it, state.commentDrafts[CommentTarget.Plan(it.planId)].orEmpty(), state.commentsEnabled, state.planBuildShown(), actions) }
 }
 
 @Composable
@@ -645,12 +650,23 @@ private const val PlanCommentMenuKey = "dyson.plan.comment"
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, actions: MetaPanelActions) {
+private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, buildShown: Boolean, actions: MetaPanelActions) {
     val ui = sheet.comments
     val target = CommentTarget.Plan(sheet.planId)
     val selection = rememberSelectionState()
     val snackbar = remember { SnackbarHostState() }
     val sentMessage = stringResource(R.string.plan_comment_sent)
+    val buildSentMessage = stringResource(R.string.plan_build_sent)
+    var shownBuildNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(sheet.buildNotice) }
+    LaunchedEffect(sheet.buildNotice) {
+        if (sheet.buildNotice > shownBuildNotice) {
+            shownBuildNotice = sheet.buildNotice
+            snackbar.showSnackbar(buildSentMessage)
+        }
+    }
+    // The body scrolls under the floating Build button; its measured height (grows with font scale) is the body's bottom padding.
+    var buildHeight by remember { mutableIntStateOf(0) }
+    val bodyBottom = if (buildShown) with(LocalDensity.current) { buildHeight.toDp() } + 16.dp else 16.dp
     // A successful send clears the selection and confirms once: the last shown notice is saved, so rotation or coming back to the
     // route does not replay it.
     var shownNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(ui.sentNotice) }
@@ -697,7 +713,8 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                 is Loadable.Ready -> {
                     val commentLabel = stringResource(R.string.plan_comment_action)
                     val canComment = commentsEnabled && !ui.sending
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bodyBottom).testTag("S10.f.body")) {
                         // Copy and Select all stay; Comment is appended after them (blank selection or no send path: no item).
                         SelectionContainer(
                             state = selection,
@@ -711,6 +728,10 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                                 }
                             },
                         ) { LocalMarkdownRenderer.current(body.value, Modifier) }
+                    }
+                    if (buildShown) {
+                        PlanBuildButton(sheet.build, actions.onBuildPlan, Modifier.align(Alignment.BottomCenter).onSizeChanged { buildHeight = it.height })
+                    }
                     }
                 }
             }
@@ -749,6 +770,56 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
         )
     }
     if (ui.confirmDiscard) DiscardCommentsDialog(target, items.size, actions)
+}
+
+/**
+ * F55 / S10.f4: the floating Build pill over the bottom of the plan body (the sheet's content insets already keep it above the navigation
+ * bar and the keyboard). Sending: spinner, disabled. Requested: check, disabled until the plan turns Building and the rule hides it.
+ * Failed: `plan_build_error` above the pill, which retries.
+ */
+@Composable
+private fun PlanBuildButton(build: PlanBuild, onBuild: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (build == PlanBuild.Failed) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("S10.f4.error"),
+            ) {
+                Text(
+                    stringResource(R.string.plan_build_error),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+        val busy = build == PlanBuild.Sending || build == PlanBuild.Requested
+        val label = stringResource(if (build == PlanBuild.Requested) R.string.plan_build_requested else R.string.plan_build)
+        Button(
+            onClick = onBuild,
+            enabled = !busy,
+            shape = CircleShape,
+            // Opaque while disabled too: the pill floats over the body, and the default disabled container is translucent.
+            colors = ButtonDefaults.buttonColors(
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            elevation = ButtonDefaults.elevatedButtonElevation(defaultElevation = 6.dp, disabledElevation = 6.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp).heightIn(min = 56.dp)
+                .semantics { if (build == PlanBuild.Sending) stateDescription = label }
+                .testTag("S10.f4.build"),
+        ) {
+            when (build) {
+                PlanBuild.Sending -> CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp, color = LocalContentColor.current)
+                PlanBuild.Requested -> Icon(Icons.Rounded.Check, contentDescription = null)
+                else -> Icon(Icons.Rounded.Build, contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 /** S10.f3 discard confirmation, shared by the plan sheet and the chat batch. */

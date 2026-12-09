@@ -129,6 +129,15 @@ Contract C38 (`ListPendingQuestions`) in [docs/remote/README.md](../remote/READM
 - A row expands into the existing `QuestionCard` (S7); the answer goes through `AnswerQuestion` (`MetaPanelHub.answerQuestion`) and the row is removed on success or "already answered". "Show in chat" sets `scrollToTurn`; `ConversationScreen` scrolls once and calls `onScrolledToTurn`.
 - No new bus topic and no new dependency. An old server without C38 shows an empty tab. iOS: not started (plan 397 on hold); PARITY F53 binds the future app.
 
+## Plan sheet Build button (F55, Android)
+
+LAYOUT S10.f4; Plan build message (F55) in [docs/remote/README.md](../remote/README.md). The plan sheet shows a floating Build plan pill over the bottom of the body.
+
+- `conversation/PlanBuild.kt` ports the desktop rule and text: `canBuildPlan` (`DysonMetaPlanDisplayPath.CanBuild`) and `planBuildMessage` (`FormatBuildPrompt`, checked against `plan-build-message.json` by `PlanBuildTest`). `planBuildShown()` adds the sheet conditions (body loaded, editor closed, send path, `connected`).
+- `MetaPanelViewModel.onBuildPlan` sends the message through the conversation `sendMessage` (the same path as plan comments), so no new hub call. `PlanSheetState.build` is Idle → Sending → Requested (or Failed); Requested settles when the plan list (`PlansChanged` on `Topics.plans(id)`, or a re-list) shows `Building`, and the rule then hides the button.
+- The body's bottom padding is the pill's measured height, so the last lines scroll clear of it at any font scale; the `ModalBottomSheet` content insets keep it above the navigation bar and the keyboard.
+- No new bus topic and no new dependency. iOS: not started (plans 474/475 pick up PARITY F55).
+
 ## Background connection and notifications (Android)
 
 Plan 443. Classes live in `background/`; settings are S12 (F34–F37).

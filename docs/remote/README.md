@@ -123,6 +123,10 @@ Client to server (invocations; results are DTOs or a `HubException` message):
     - `excerpt` is the selected text trimmed, `\r\n` and `\n` folded to a space, cut to 120 UTF-16 chars. The comment text is trimmed (inner newlines kept).
     - A busy Meta root queues the message like any prompt; the batch is handled after the current turn. The 20,000-char limit applies to the whole message.
     - Fixture: [`mobile/contract-fixtures/v1/plan-comment-message.json`](../../mobile/contract-fixtures/v1/plan-comment-message.json). The Harness test `FormatPrompt_matches_mobile_plan_comment_fixture` checks it against the C# formatter; both apps check it against their port.
+  - **Plan build message (F55).** The mobile plan sheet's Build button starts a build exactly like the desktop Build button: a plain `SendPrompt` to the Meta root with the text of `DysonMetaPlanDisplayPath.FormatBuildPrompt` (the local desktop sends it through `DysonUiHost.PromptMetaPlanBuildAsync`, the desktop remote Meta page through `SendPrompt`). No new method, DTO or endpoint; `api` stays 1. The Meta Agent then calls `BeginBuildPlan`, which spawns the build drone, sets the plan `Building` and publishes `PlansChanged`.
+    - Text: ``Begin build of plan `{planId}` ({title}). Call BeginBuildPlan with that planId.`` where `title` is the plan title trimmed, `Untitled` when null or blank.
+    - Shown only when `DysonMetaPlanDisplayPath.CanBuild` holds: the status is not `Building` (any other status, unknown values included, may build) and the Meta root can take a message (connected).
+    - Fixture: [`mobile/contract-fixtures/v1/plan-build-message.json`](../../mobile/contract-fixtures/v1/plan-build-message.json). The Harness test `FormatBuildPrompt_matches_mobile_plan_build_fixture` checks it against the C# formatter; both apps check it against their port.
 - `CancelPrompt(sessionId)`.
 - `AnswerQuestion(sessionId, questionId, selected: string[], customText?)` answers a Meta `PostUserQuestion` card.
 
@@ -176,7 +180,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - Archived plans are included. They have `archivedUtc`.
   - Order: `updatedUtc` descending, then `id` descending.
   - An unknown work directory returns `[]`.
-- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) under `SendPrompt`).
+- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments and the Build button are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) and Plan build message (F55) under `SendPrompt`).
 - `PlanDto` is `{ id, title, status, updatedUtc, archivedUtc?, buildAgentId? }`:
   - `id`: a JSON number (a 64-bit integer).
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.

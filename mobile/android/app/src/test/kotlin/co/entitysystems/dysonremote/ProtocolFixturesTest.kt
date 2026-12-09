@@ -54,6 +54,7 @@ class ProtocolFixturesTest {
     private val decoders: Map<String, (String) -> Any> = mapOf(
         "txt-records.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.size > 10) } },
         // Plan comment messages (F39): content is judged by PlanCommentTest; here only that it parses and has cases.
+        "plan-build-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
         "plan-comment-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
         // Session comment messages (F40): content is judged by PlanCommentTest; here only that it parses and has cases.
         "session-comment-message.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject["cases"]!!.jsonArray.also { assertTrue(it.isNotEmpty()) } },
