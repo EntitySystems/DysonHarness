@@ -72,7 +72,8 @@ internal val LocalChatImageLoader = staticCompositionLocalOf<suspend (String) ->
 
 /**
  * Minimal loader for the chat's presigned storage URLs (no image library is installed, so OkHttp + BitmapFactory + a small LRU).
- * https only; these URLs are public presigned links, so no auth header and no host pinning. ponytail: the blocking call is not
+ * https only; these URLs are public presigned links, so no auth header and no host pinning. No redirects are followed: the A2UI gallery
+ * checks the host of the URL it passes (a redirect to a LAN address would bypass that). ponytail: the blocking call is not
  * cancelled when the tile leaves composition (bounded by the call timeout), concurrent loads of one URL are not merged, a failed tile is not
  * retried, EXIF rotation is ignored, and nothing is cached on disk.
  */
@@ -81,7 +82,7 @@ internal object ChatImageLoader {
     private const val MAX_EDGE = 1280
     private val client by lazy {
         OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
-            .followSslRedirects(false).build()
+            .followRedirects(false).followSslRedirects(false).build()
     }
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount

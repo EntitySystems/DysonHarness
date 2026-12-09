@@ -31,7 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -75,7 +74,7 @@ internal class GalleryItem(val raw: String, val name: String, val title: String,
 
     /**
      * A remote image the phone may fetch once the user tapped "Load remote images": https (the app allows no cleartext) and a public
-     * host (the AudioPlayer rule, [A2uiAudioUrl]). ponytail: redirects are followed by the chat loader without a second host check.
+     * host (the AudioPlayer rule, [A2uiAudioUrl]). The chat loader follows no redirects, so the checked host is the one fetched.
      */
     val isLoadableUrl get() = raw.startsWith("https://", ignoreCase = true) && A2uiAudioUrl.playable(raw) != null
 }
@@ -159,8 +158,10 @@ internal fun ImageGalleryView(n: A2uiNode) {
     val height = minOf((n.number("height") ?: 320.0).coerceIn(120.0, 800.0), maxH).dp
     val pager = rememberPagerState { items.size }
     val scope = rememberCoroutineScope()
-    var consented by rememberSaveable { mutableStateOf(false) }
-    var viewer by remember { mutableStateOf<Int?>(null) }
+    // Consent covers the hosts named on the button: a new remote set (the surface updated) asks again.
+    val remoteKey = items.filter { it.isLoadableUrl }.joinToString("\n") { it.raw }
+    var consented by rememberSaveable(remoteKey) { mutableStateOf(false) }
+    var viewer by rememberSaveable { mutableStateOf<Int?>(null) }
     val remote = items.count { it.isLoadableUrl }
     val page = pager.currentPage.coerceIn(0, items.lastIndex)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
