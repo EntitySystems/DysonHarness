@@ -13,7 +13,13 @@ internal fun planBuildMessage(planId: Long, title: String?): String {
 }
 
 /** Port of DysonMetaPlanDisplayPath.CanBuild: any status but Building, and the Meta root can take a message. */
-internal fun canBuildPlan(status: String?, sessionReady: Boolean): Boolean = status != "Building" && sessionReady
+internal fun canBuildPlan(status: String?, sessionReady: Boolean): Boolean = !isBuildingStatus(status) && sessionReady
+
+/** The desktop parses the status enum ignoring case. */
+internal fun isBuildingStatus(status: String?): Boolean = status.equals("Building", ignoreCase = true)
+
+/** A sent request that never turns the plan Building gives the button back after this long. */
+internal const val BuildRequestTimeoutMs = 120_000L
 
 /** The open plan's status: the live list (PlansChanged pushes) wins over the GetPlan snapshot. */
 internal fun MetaPanelUiState.planSheetStatus(): String? {
@@ -22,7 +28,7 @@ internal fun MetaPanelUiState.planSheetStatus(): String? {
 }
 
 /**
- * F54: the floating Build button shows once the body is loaded and the comment editor is closed, under the desktop rule
+ * F55: the floating Build button shows once the body is loaded and the comment editor is closed, under the desktop rule
  * ([canBuildPlan]: not Building, a send path and a live connection). A request in flight or sent keeps it shown (disabled).
  */
 internal fun MetaPanelUiState.planBuildShown(): Boolean {
@@ -32,8 +38,12 @@ internal fun MetaPanelUiState.planBuildShown(): Boolean {
     return canBuildPlan(planSheetStatus(), commentsEnabled && connected)
 }
 
-/** A sent request is done once the plan is Building: the button then hides by the rule instead of staying "requested". */
+/**
+ * A sent (or failed) request is done once the plan is Building: the button then hides by the rule instead of staying "requested", and
+ * a later status (Completed, Stale) does not bring back an old error.
+ */
 internal fun MetaPanelUiState.settleBuild(): MetaPanelUiState {
     val sheet = planSheet ?: return this
-    return if (sheet.build == PlanBuild.Requested && planSheetStatus() == "Building") copy(planSheet = sheet.copy(build = PlanBuild.Idle)) else this
+    val done = (sheet.build == PlanBuild.Requested || sheet.build == PlanBuild.Failed) && isBuildingStatus(planSheetStatus())
+    return if (done) copy(planSheet = sheet.copy(build = PlanBuild.Idle)) else this
 }

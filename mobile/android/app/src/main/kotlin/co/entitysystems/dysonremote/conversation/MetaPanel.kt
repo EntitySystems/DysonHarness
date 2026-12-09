@@ -796,6 +796,7 @@ private fun PlanBuildButton(build: PlanBuild, onBuild: () -> Unit, modifier: Mod
         }
         val busy = build == PlanBuild.Sending || build == PlanBuild.Requested
         val label = stringResource(if (build == PlanBuild.Requested) R.string.plan_build_requested else R.string.plan_build)
+        val sendingState = stringResource(R.string.conv_sending)
         Button(
             onClick = onBuild,
             enabled = !busy,
@@ -807,8 +808,8 @@ private fun PlanBuildButton(build: PlanBuild, onBuild: () -> Unit, modifier: Mod
             ),
             elevation = ButtonDefaults.elevatedButtonElevation(defaultElevation = 6.dp, disabledElevation = 6.dp),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-            modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp).heightIn(min = 56.dp)
-                .semantics { if (build == PlanBuild.Sending) stateDescription = label }
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(min = 56.dp)
+                .semantics { if (build == PlanBuild.Sending) stateDescription = sendingState }
                 .testTag("S10.f4.build"),
         ) {
             when (build) {

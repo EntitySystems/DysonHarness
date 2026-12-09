@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -159,8 +160,12 @@ class MetaPanelViewModel(
     /** Targets whose comment batch is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
     private val sendingTargets = mutableSetOf<CommentTarget>()
 
-    /** Plans whose Build request is in flight; survives closing the sheet so a reopened sheet cannot double-send. */
-    private val buildingPlans = mutableSetOf<Long>()
+    /**
+     * Build requests per plan, in flight or sent and not yet Building; survives closing the sheet so a reopened sheet cannot double-send.
+     * Dropped on failure, when the plan shows Building, or after [BuildRequestTimeoutMs] (the Meta Agent never started it).
+     */
+    private class BuildRequest(var sent: Boolean = false)
+    private val buildRequests = mutableMapOf<Long, BuildRequest>()
 
     /** One per ViewModel: see RemoteHub.subscribe (the conversation holds its own subscription of the same session). */
     private val owner = Any()
@@ -191,7 +196,7 @@ class MetaPanelViewModel(
         viewModelScope.launch {
             planEvents.collect { e ->
                 when (e) {
-                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)).settleBuild() } }
+                    is PlansEvent.Snapshot -> if (e.workDirectoryId == workDirId) { planPushes++; _state.update { it.copy(plans = Loadable.Ready(e.plans)).settled() } }
                 }
             }
         }
@@ -257,7 +262,7 @@ class MetaPanelViewModel(
                     q is HubResult.Failed && q.message.contains("method does not exist", ignoreCase = true) -> Loadable.Ready(emptyList())
                     else -> s.questions.keepOrFail()
                 },
-            ).settleBuild()
+            ).settled()
         }
         if (questionPushes != questionPushesAtStart && q is HubResult.Ok) relistQuestions()
     }
@@ -366,7 +371,7 @@ class MetaPanelViewModel(
             it.copy(
                 planSheet = PlanSheetState(
                     plan.id, plan.title, comments = CommentUi(sending = CommentTarget.Plan(plan.id) in sendingTargets),
-                    build = if (plan.id in buildingPlans) PlanBuild.Sending else PlanBuild.Idle,
+                    build = when (buildRequests[plan.id]?.sent) { null -> PlanBuild.Idle; false -> PlanBuild.Sending; true -> PlanBuild.Requested },
                 ),
             )
         }
@@ -404,7 +409,7 @@ class MetaPanelViewModel(
                         body = if (r is HubResult.Ok) Loadable.Ready(r.value.markdown) else Loadable.Failed,
                         status = (r as? HubResult.Ok)?.value?.status ?: sheet.status,
                     ),
-                ).settleBuild()
+                ).settled()
             }
         }
     }
@@ -421,15 +426,29 @@ class MetaPanelViewModel(
         val send = sendMessage ?: return
         if (sheet.build == PlanBuild.Sending || sheet.build == PlanBuild.Requested || !s.planBuildShown()) return
         val id = sheet.planId
-        if (!buildingPlans.add(id)) return
+        if (id in buildRequests) return
+        val request = BuildRequest().also { buildRequests[id] = it }
         _state.update { st -> st.withSheet(id) { it.copy(build = PlanBuild.Sending) } }
         val message = planBuildMessage(id, sheet.title)
         viewModelScope.launch {
-            val ok = try { send(message) } finally { buildingPlans.remove(id) }
+            var ok = false
+            try { ok = send(message) } finally { if (ok) request.sent = true else buildRequests.remove(id, request) }
             _state.update { st ->
-                st.withSheet(id) { if (ok) it.copy(build = PlanBuild.Requested, buildNotice = it.buildNotice + 1) else it.copy(build = PlanBuild.Failed) }.settleBuild()
+                st.withSheet(id) { if (ok) it.copy(build = PlanBuild.Requested, buildNotice = it.buildNotice + 1) else it.copy(build = PlanBuild.Failed) }.settled()
+            }
+            if (!ok) return@launch
+            // Not a dead end: if the plan never turns Building (the turn was stopped, the agent declined), Build comes back.
+            delay(BuildRequestTimeoutMs)
+            if (buildRequests.remove(id, request)) {
+                _state.update { st -> st.withSheet(id) { if (it.build == PlanBuild.Requested) it.copy(build = PlanBuild.Idle) else it } }
             }
         }
+    }
+
+    /** [settleBuild], and forgets the sent requests of plans the list now shows Building. */
+    private fun MetaPanelUiState.settled(): MetaPanelUiState {
+        (plans as? Loadable.Ready)?.value?.forEach { p -> if (isBuildingStatus(p.status) && buildRequests[p.id]?.sent == true) buildRequests.remove(p.id) }
+        return settleBuild()
     }
 
     /** Applies [change] to the open sheet when it still shows [planId]. */

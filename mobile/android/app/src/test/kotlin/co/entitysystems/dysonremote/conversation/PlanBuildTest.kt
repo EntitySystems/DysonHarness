@@ -34,6 +34,7 @@ class PlanBuildTest {
         assertTrue(canBuildPlan(null, true)) // unknown status: the desktop parses it as Draft
         assertTrue(canBuildPlan("SomeFuture", true))
         assertFalse(canBuildPlan("Building", true))
+        assertFalse(canBuildPlan("building", true))
         assertFalse(canBuildPlan("Draft", false))
     }
 
@@ -73,6 +74,8 @@ class PlanBuildTest {
     fun aRequestSettlesOnceThePlanIsBuilding() {
         assertEquals(PlanBuild.Requested, state(build = PlanBuild.Requested).settleBuild().planSheet!!.build)
         assertEquals(PlanBuild.Idle, state(listStatus = "Building", build = PlanBuild.Requested).settleBuild().planSheet!!.build)
-        assertEquals(PlanBuild.Failed, state(listStatus = "Building", build = PlanBuild.Failed).settleBuild().planSheet!!.build)
+        assertEquals(PlanBuild.Failed, state(build = PlanBuild.Failed).settleBuild().planSheet!!.build)
+        // A stale error does not come back when the plan later leaves Building.
+        assertEquals(PlanBuild.Idle, state(listStatus = "Building", build = PlanBuild.Failed).settleBuild().planSheet!!.build)
     }
 }

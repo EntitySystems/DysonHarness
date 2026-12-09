@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -827,6 +828,30 @@ class MetaPanelViewModelTest {
         runCurrent()
         assertEquals(PlanBuild.Idle, v.build())
         assertTrue(!v.state.value.planBuildShown())
+    }
+
+    @Test
+    fun aReopenedSheetKeepsTheRequestUntilBuildingOrTheTimeout() = runTest {
+        val v = cvm()
+        v.open()
+        runCurrent()
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build())
+        v.onDismissPlan()
+        v.open()
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build()) // still Draft, but no second prompt
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(1, sentMessages.size)
+        // The Meta Agent never starts it: Build comes back after the timeout.
+        advanceTimeBy(BuildRequestTimeoutMs + 1)
+        runCurrent()
+        assertEquals(PlanBuild.Idle, v.build())
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(2, sentMessages.size)
     }
 
     @Test
