@@ -26,7 +26,7 @@
                     <h3 id="file-viewer-modal-title">
                         @if (DysonMetaPlanDisplayPath.TryParse(viewer.RelativePath, out var planId))
                         {
-                            <span class="file-viewer-modal__plan-id mono" title="Plan ID @planId">#@planId</span>
+                            <span class="file-viewer-modal__plan-id mono" title="Plan @planId" aria-hidden="true">#@planId</span>
                         }
                         @viewer.Title
                     </h3>

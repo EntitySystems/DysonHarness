@@ -118,14 +118,16 @@
   background: var(--accent-soft);
 }
 
+/* Wraps so id pill + long status + date never overflow the narrow rail. */
 .meta-plan-row__meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--sp-1) var(--sp-2);
   min-width: 0;
 }
 
-/* Plan id pill: muted, tabular, never shrinks so the status chip gives way first. */
+/* Plan id pill: muted, tabular, never shrinks. */
 .meta-plan-row__id {
   flex: 0 0 auto;
   padding: 1px 6px;

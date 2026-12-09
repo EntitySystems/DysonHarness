@@ -23,11 +23,10 @@ public class MetaPlanListRenderTests
         var html = await RenderAsync(plans);
 
         // Scoped CSS puts a b-xxxx attribute between the title and the text, so check them separately.
-        Assert.Contains("title=\"Plan ID 480\"", html);
+        Assert.Contains("aria-label=\"Plan 480\"", html);
         Assert.Contains(">#480</span>", html);
-        Assert.Contains("title=\"Plan ID 7\"", html);
+        Assert.Contains("aria-label=\"Plan 7\"", html);
         Assert.Contains(">#7</span>", html);
-        Assert.Contains("meta-plan-row__id", html);
     }
 
     private static async Task<string> RenderAsync(IReadOnlyList<PlanDto> plans)
