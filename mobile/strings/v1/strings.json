@@ -156,6 +156,7 @@
   "meta_panel_tab_plans": "Plans",
   "meta_panel_tab_questions": "Questions",
   "meta_panel_title": "Meta",
+  "meta_plan_id": "Plan {1}",
   "meta_plan_load_error": "Couldn't load this plan.",
   "meta_plan_status_building": "Building",
   "meta_plan_status_completed": "Completed",

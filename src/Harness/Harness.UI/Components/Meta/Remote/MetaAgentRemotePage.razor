@@ -879,7 +879,8 @@
         IReadOnlyList<DysonFileViewerAction>? actions = DysonMetaPlanDisplayPath.CanBuild(ParsePlanStatus(plan.Status), IsConnected)
             ? [new DysonFileViewerAction { Label = "Build plan", IsPrimary = true, Invoke = () => InvokeAsync(() => { Host.CloseFileViewer(); return BuildPlanByIdAsync(plan.Id, plan.Title); }) }]
             : null;
-        Host.RequestOpenFileViewerContent($"{_machineName}/plans/{plan.Id}-{Safe(plan.Title)}.md", plan.Markdown, actions);
+        // Same display path as the local page (and mobile plan comments), so the viewer shows the #id pill and comments use the plan format.
+        Host.RequestOpenFileViewerContent(DysonMetaPlanDisplayPath.Format(plan.Id, plan.Title), plan.Markdown, actions);
         return Result<string, string>.AsValue("");
     }
 

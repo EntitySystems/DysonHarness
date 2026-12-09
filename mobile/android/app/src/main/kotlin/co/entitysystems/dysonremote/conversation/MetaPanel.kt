@@ -611,7 +611,7 @@ private fun QuestionRow(row: PendingQuestionDto, expanded: Boolean, submitting: 
 @Composable
 private fun PlanRow(plan: PlanDto, onOpen: (PlanDto) -> Unit) {
     val status = planStatusText(plan.status)
-    val support = listOfNotNull("#${plan.id}", status, relativeTimeText(plan.updatedUtc)).joinToString(" · ")
+    val support = listOfNotNull(status, relativeTimeText(plan.updatedUtc)).joinToString(" · ")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .clickable(role = Role.Button) { onOpen(plan) }
@@ -635,9 +635,19 @@ private fun PlanRow(plan: PlanDto, onOpen: (PlanDto) -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(support, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlanIdChip(plan.id)
+                Text(support, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
+}
+
+/** The `#id` pill of a plan (S10.d row, S10.f header); read as "Plan {id}". */
+@Composable
+private fun PlanIdChip(id: Long) {
+    val description = stringResource(R.string.meta_plan_id, id)
+    MonoChip("#$id", Modifier.semantics { contentDescription = description }.testTag("S10.plan.id"))
 }
 
 // ---- S10.f plan body ----
@@ -683,6 +693,8 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
     ) {
         Column(Modifier.fillMaxWidth().testTag("S10.f")) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlanIdChip(sheet.planId)
+                Spacer(Modifier.width(8.dp))
                 Text(
                     sheet.title.ifBlank { stringResource(R.string.meta_plans_untitled) },
                     style = MaterialTheme.typography.titleMedium,

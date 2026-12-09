@@ -3,6 +3,21 @@
     user-select: none;
 }
 
+/* Meta plan id pill before the title (same look as the plans list pill). */
+.file-viewer-modal__plan-id {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    background: var(--bg-3);
+    font-size: var(--fs-2xs);
+    font-weight: var(--fw-regular, 400);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    vertical-align: 1px;
+    white-space: nowrap;
+}
+
 /* Body anchors the shared pending-comments dock (bottom-left) and the selection popup. */
 .file-viewer-modal__body {
     position: relative;

@@ -125,6 +125,18 @@
   min-width: 0;
 }
 
+/* Plan id pill: muted, tabular, never shrinks so the status chip gives way first. */
+.meta-plan-row__id {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-3);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 /* Status pill: ink mixed toward --text so it clears 4.5:1 on its soft fill. */
 .meta-plan-row__status {
   display: inline-flex;

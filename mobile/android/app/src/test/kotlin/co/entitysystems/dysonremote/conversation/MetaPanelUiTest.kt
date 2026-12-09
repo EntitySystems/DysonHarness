@@ -3,7 +3,9 @@ package co.entitysystems.dysonremote.conversation
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -367,6 +369,22 @@ class MetaPanelUiTest {
         compose.onAllNodesWithTag("S10.d.row").assertCountEquals(3)
         compose.onNodeWithText("Plan 14").performClick()
         assertEquals(listOf("open:14"), rec.calls)
+    }
+
+    @Test
+    fun eachPlanRowShowsItsIdPillReadAsPlanN() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(480, "Building"), plan(13)))))
+        val pills = compose.onAllNodesWithTag("S10.plan.id", useUnmergedTree = true)
+        pills.assertCountEquals(2)
+        pills[0].assertTextEquals("#480").assertContentDescriptionEquals("Plan 480")
+        pills[1].assertTextEquals("#13").assertContentDescriptionEquals("Plan 13")
+    }
+
+    @Test
+    fun planSheetHeaderShowsTheIdPill() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))), planSheet = PlanSheetState(480, "Plan 480", Loadable.Ready("body"))))
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Plan 480").assertIsDisplayed().assertTextEquals("#480")
     }
 
     @Test

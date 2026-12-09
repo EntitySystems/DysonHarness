@@ -241,6 +241,7 @@
 
     private RenderFragment RowMeta(PlanDto plan) =>
         @<div class="meta-plan-row__meta">
+            <span class="meta-plan-row__id mono" title="Plan ID @plan.Id">#@plan.Id</span>
             <span class="meta-plan-row__status @StatusClass(ParseStatus(plan.Status))"
                   title="@plan.Status">
                 @StatusIndicator(ParseStatus(plan.Status))
