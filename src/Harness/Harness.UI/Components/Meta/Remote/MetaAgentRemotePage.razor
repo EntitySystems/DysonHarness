@@ -968,6 +968,8 @@
             _error = null;
             _draft = "";
             _attachments.Clear();
+            if (_chatFeed is not null)
+                await _chatFeed.PinToBottomAsync();
         }
         finally
         {
