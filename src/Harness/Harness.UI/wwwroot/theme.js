@@ -389,10 +389,11 @@ window.dysonChat = {
     el.addEventListener(
       "scroll",
       function () {
-        // A drop with no content shrink (trim/clamp) and no viewport grow (clamp) is the user.
+        // A drop of 1px+ with no layout change is the user. A drop alongside a height change can be a
+        // clamp or scroll anchoring; wheel/touch/key intent above covers user scrolls during growth.
         var prev = el._dysonTop;
         var prevH = el._dysonH;
-        var up = el.scrollTop < prev && el.scrollHeight >= prevH && el.clientHeight <= el._dysonCH;
+        var up = el.scrollTop <= prev - 1 && (el._dysonDrag || (el.scrollHeight === prevH && el.clientHeight === el._dysonCH));
         el._dysonTop = el.scrollTop;
         el._dysonH = el.scrollHeight;
         el._dysonCH = el.clientHeight;
@@ -410,8 +411,19 @@ window.dysonChat = {
     el.addEventListener(
       "wheel",
       function (e) {
+        if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // pinch-zoom, sideways swipe
         if (e.deltaY < 0) unpin(e.target);
         else if (e.deltaY > 0 && self.isNearBottom(el, threshold)) el._dysonStick = true;
+      },
+      { passive: true }
+    );
+    // Scrollbar drag (pointerdown on the scroller itself): its drops count even while content grows.
+    el.addEventListener(
+      "pointerdown",
+      function (e) {
+        if (e.target !== el) return;
+        el._dysonDrag = true;
+        window.addEventListener("pointerup", function () { el._dysonDrag = false; }, { once: true });
       },
       { passive: true }
     );
@@ -437,6 +449,11 @@ window.dysonChat = {
     if (follow === true && typeof ResizeObserver === "function") {
       var ro = new ResizeObserver(function () {
         if (el._dysonStick) el.scrollTop = el.scrollHeight;
+        else if (self.isNearBottom(el, 1)) el._dysonStick = true; // a shrink/clamp left it at the bottom
+        // Fresh baselines: an unpinned feed gets no scroll events while it grows.
+        el._dysonTop = el.scrollTop;
+        el._dysonH = el.scrollHeight;
+        el._dysonCH = el.clientHeight;
         self.syncJump(el);
       });
       ro.observe(el);
