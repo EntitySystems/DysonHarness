@@ -311,4 +311,12 @@
     <string name="workdirs_switch_host">Switch desktop</string>
     <string name="workdirs_title">Work directories</string>
     <string name="conv_sent_by_ai">Sent by AI</string>
+    <plurals name="a2ui_gallery_load_remote">
+        <item quantity="one">Load %d remote image</item>
+        <item quantity="other">Load %d remote images</item>
+    </plurals>
+    <plurals name="a2ui_gallery_more_hosts">
+        <item quantity="one">, +%d host</item>
+        <item quantity="other">, +%d hosts</item>
+    </plurals>
 </resources>

@@ -2,7 +2,6 @@
 
 package co.entitysystems.dysonremote.a2ui
 
-import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,9 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,23 +20,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.PlainTooltip
@@ -52,51 +41,34 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import co.entitysystems.dysonremote.R
-import co.entitysystems.dysonremote.conversation.ImageLoad
-import co.entitysystems.dysonremote.conversation.ZoomableImageContent
-import co.entitysystems.dysonremote.files.WorkImage
-import co.entitysystems.dysonremote.protocol.A2uiMediaDto
-import co.entitysystems.dysonremote.protocol.DysonJson
 import co.entitysystems.dysonremote.conversation.LocalMarkdownRenderer
 import co.entitysystems.dysonremote.ui.theme.DysonMono
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /**
  * Slice A2 text group. Mobile limits: Text h1 is capped to headlineSmall; Code/CodeBlock/Math show source (no highlighting, no TeX);
  * Markdown links are inert and images show their alt text; Link only routes `open_url:`/`open_*:` funcs through [A2uiNode.openFunc];
- * VideoEmbed is a link card (the thumbnail is never loaded); ImageGrid and remote ImageGallery items are placeholders (remote images are never loaded).
+ * VideoEmbed is a link card (the thumbnail is never loaded); ImageGrid items are placeholders (never loaded); remote ImageGallery items load only after the gallery's "Load remote images" tap (A2uiGallery.kt).
  */
 internal val textRenderers: Map<String, A2uiRenderer> = mapOf(
     "Text" to { n ->
@@ -326,7 +298,7 @@ internal fun A2uiImagePlaceholder(title: String, caption: String) {
 }
 
 /** `images`, else `items`: a literal or bound array (capped). */
-private fun A2uiNode.elements(max: Int): List<JsonElement> =
+internal fun A2uiNode.elements(max: Int): List<JsonElement> =
     listOf("images", "items").firstNotNullOfOrNull { k -> (props[k] as? JsonArray) ?: (valueOf(props[k]) as? JsonArray) }?.take(max) ?: emptyList()
 
 @Composable
@@ -343,92 +315,5 @@ private fun ImageGridView(n: A2uiNode) {
                 Box(Modifier.width(w)) { A2uiImagePlaceholder(title, n.str(o["caption"])) }
             }
         }
-    }
-}
-
-private class GalleryItem(val raw: String, val name: String, val caption: String) {
-    val isUrl get() = isHttpUrl(raw)
-}
-
-private fun A2uiNode.galleryItem(e: JsonElement): GalleryItem {
-    var raw = ""
-    var alt = ""
-    var cap = ""
-    var ttl = ""
-    var desc = ""
-    if (e is JsonPrimitive && e.isString) {
-        raw = e.content.trim()
-    } else if (e is JsonObject) {
-        val u = str(e["url"]).trim()
-        val p = str(e["path"]).trim()
-        raw = if (u.isEmpty() == p.isEmpty()) "" else u.ifEmpty { p } // exactly one of url/path
-        alt = str(e["alt"]); cap = str(e["caption"]); ttl = str(e["title"]); desc = str(e["description"])
-    }
-    val fallback = if (isHttpUrl(raw)) a2uiHost(raw) else raw.substringAfterLast('/')
-    return GalleryItem(raw, listOf(alt, desc, ttl).firstOrNull { it.isNotBlank() } ?: fallback, cap.ifBlank { ttl.takeIf { alt.isNotBlank() } ?: "" })
-}
-
-/** Pager of the server-decorated images (`@media` keyed by path). Remote url items are never loaded. Tap opens a zoomable full-screen view. */
-@Composable
-private fun ImageGalleryView(n: A2uiNode) {
-    val items = n.elements(50).map { n.galleryItem(it) }
-    if (items.isEmpty()) {
-        Text(stringResource(R.string.a2ui_no_images), style = MaterialTheme.typography.bodySmall)
-        return
-    }
-    val maxH = LocalConfiguration.current.screenHeightDp * 0.6
-    val height = minOf((n.number("height") ?: 320.0).coerceIn(120.0, 800.0), maxH).dp
-    val pager = rememberPagerState { items.size }
-    var zoom by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        n.string("title").takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-        HorizontalPager(pager, Modifier.fillMaxWidth().height(height)) { i ->
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { GalleryPage(n, items[i]) { zoom = it to items[i].name } }
-        }
-        val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
-        if (cur.caption.isNotBlank()) Text(cur.caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (items.size > 1) Text("${pager.currentPage + 1} / ${items.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    zoom?.let { (bitmap, name) ->
-        Dialog({ zoom = null }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
-                ZoomableImageContent(ImageLoad.Done(bitmap), name, stringResource(R.string.a2ui_image_failed), { zoom = null })
-                IconButton({ zoom = null }, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp)) {
-                    Icon(Icons.Rounded.Close, stringResource(R.string.common_close), tint = Color.White)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GalleryPage(n: A2uiNode, item: GalleryItem, onZoom: (Bitmap) -> Unit) {
-    if (item.raw.isEmpty()) {
-        Text(stringResource(R.string.a2ui_image_failed), style = MaterialTheme.typography.bodySmall)
-        return
-    }
-    if (item.isUrl) {
-        A2uiImagePlaceholder(item.name, a2uiHost(item.raw))
-        return
-    }
-    val key = item.raw
-    val error = ((n.props["@mediaError"] as? JsonObject)?.get(key) as? JsonPrimitive)?.contentOrNull
-    val media = ((n.props["@media"] as? JsonObject)?.get(key) as? JsonObject)
-        ?.let { runCatching { DysonJson.decodeFromJsonElement(A2uiMediaDto.serializer(), it) }.getOrNull() }
-    if (error != null) {
-        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        return
-    }
-    if (media == null) {
-        A2uiImagePlaceholder(item.name, "")
-        return
-    }
-    val image by produceState<WorkImage?>(null, key, media) { value = n.ctx.media.loadImage(key, media) }
-    when (val img = image) {
-        null -> Text(stringResource(R.string.a2ui_loading), style = MaterialTheme.typography.bodySmall)
-        is WorkImage.Loaded -> Image(
-            img.bitmap.asImageBitmap(), item.name, Modifier.fillMaxSize().clickable(role = Role.Button) { onZoom(img.bitmap) }, contentScale = ContentScale.Fit,
-        )
-        else -> Text(stringResource(R.string.a2ui_image_failed), style = MaterialTheme.typography.bodySmall)
     }
 }

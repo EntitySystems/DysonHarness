@@ -117,7 +117,7 @@ Plan 462, rule [rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.m
 | `Heading` | Text | F48 | done | todo | — |
 | `Icon` | Media | F48 | done | todo | Fixed icon map (names in a2ui-catalog.json `icons`); unknown name falls back to a generic icon |
 | `Image` | Media | F52 | done | todo | `path` via `@media` token (1080 px rendition, phone cache, tap opens zoom viewer); `url` placeholder only, never fetched; at most 20 MB server cap |
-| `ImageGallery` | Text | F52 | done | todo | Path images via `@media` token, streamed 1080 px rendition + phone cache; tap opens the zoom viewer; remote urls never loaded; gallery height clamped to 60% of the screen |
+| `ImageGallery` | Text | F52 | done | todo | Path images via `@media` token, streamed 1080 px rendition + phone cache; one slide with title band, caption, Previous / "n / N" / Next (clamped) and swipe; public https urls load only after the per-gallery "Load N remote images (host, +N hosts)" tap (private hosts and http never); tap opens the full-screen viewer on that slide (swipe, wrapping Previous / Next, pinch and double-tap zoom); gallery height clamped to 60% of the screen |
 | `ImageGrid` | Text | F48 | done | todo | Placeholder grid (same as desktop) |
 | `Italic` | Text | F48 | done | todo | — |
 | `Kbd` | Text | F48 | done | todo | — |
