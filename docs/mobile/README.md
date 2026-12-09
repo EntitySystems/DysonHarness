@@ -30,7 +30,7 @@ mobile/android/
     src/androidTest/            # Compose UI tests (emulator)
 ```
 
-Package and application id: `co.entitysystems.dysonremote` (launcher label "Dyson Harness Remote"; no `applicationIdSuffix`, debug and release share the id; the future iOS bundle ID is the same, see [PARITY.md](../../mobile/PARITY.md)). It replaced `com.entitysystems.dyson.remote`, which is a different app to Android: reinstalling does not carry data over, so re-pair each desktop and uninstall the old app. `minSdk` 29, `targetSdk` 36 (do not raise before slice A10, Local Network Protection), `compileSdk` 37.1 (Compose 1.13 requires it). `versionName` comes from `mobile/android/version.properties`; `versionCode` from `GITHUB_RUN_NUMBER` (1 locally).
+Package and application id: `co.entitysystems.dysonremote` (launcher label "Dyson Harness Remote"; no `applicationIdSuffix`, debug and release share the id; the iOS bundle ID is the same, see [PARITY.md](../../mobile/PARITY.md)). It replaced `com.entitysystems.dyson.remote`, which is a different app to Android: reinstalling does not carry data over, so re-pair each desktop and uninstall the old app. `minSdk` 29, `targetSdk` 36 (do not raise before slice A10, Local Network Protection), `compileSdk` 37.1 (Compose 1.13 requires it). `versionName` comes from `mobile/android/version.properties`; `versionCode` from `GITHUB_RUN_NUMBER` (1 locally).
 
 ## Prerequisites
 
@@ -80,7 +80,7 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 
 Every new topic updates this table.
 
-iOS (future app): `struct Topic<T>: Hashable { name, buffer }` plus an `enum Topics` with the same names; `AppEventBus` keeps `[String: [UUID: continuation]]` under one lock, `subscribe` returns one `AsyncStream` per subscriber with `.bufferingNewest(topic.buffer)` and removes it (and the topic key when last) in `onTermination`; `publish` yields to each continuation and drops the event when there are none. Current values live in `@Observable` models.
+iOS (`mobile/ios/DysonKit/Events`): `struct Topic<T>: Hashable { name, buffer }` plus an `enum Topics` with the same names; `AppEventBus` keeps `[String: [UUID: continuation]]` under one lock, `subscribe` returns one `AsyncStream` per subscriber with `.bufferingNewest(topic.buffer)` and removes it (and the topic key when last) in `onTermination`; `publish` yields to each continuation and drops the event when there are none. Current values live in `@Observable` models.
 
 ## Tool log (F43, Android)
 
@@ -99,7 +99,7 @@ Plan 464; contract C28–C32 in [docs/remote/README.md](../remote/README.md#c28-
 - **Images.** `GetWorkFile` returns a short-lived `mediaToken`; `files/WorkImageCache.kt` fetches `GET /api/remote/media/{token}` through the pinned client (`HttpClients.forHost`), which the desktop recompresses on every request (long edge ≤ 1080, no desktop cache). The phone keeps a 64 MiB LRU in `cacheDir/work-images` keyed by host, work directory, path and `etag`, plus a small in-memory bitmap cache. `HostStore(onCredentialsLost = …)` wipes it on Forget, revoke and 401 (all end in `clearToken`). Zoom reuses the `ChatImages.kt` viewer (`ZoomableImageContent`).
 - **Audio and video.** Streamed, seekable, no transcoding and no media3: `files/RangeDataSource.kt` is a `MediaDataSource` reading HTTP Range windows over the same pinned client (a 404 refreshes the token once via `GetWorkFile`; 1 MiB windows in an 8-window ring, and after each window the next 4 are prefetched on two background threads so playback no longer waits on one blocking round trip per window; the server was not the bottleneck: ~320 MB/s full download and ~150 MB/s serial 1 MiB Range requests on loopback); `files/MediaPlayerView.kt` drives `MediaPlayer` (video on a `SurfaceView`, paused on ON_STOP, released on dispose). `files/MediaSupport.kt` allow-lists formats and probes with `MediaExtractor`; anything else, or a runtime player error, shows the "Can't play on phone" info card. The debug HTTP log redacts `/api/remote/media/<token>`.
 - No new bus topic: everything is invocation-driven, owned by `FilesViewModel` `StateFlow`. The topic table above is unchanged.
-- iOS: not started (plan 397 on hold); PARITY F44–F46 and the C28–C32 spec bind the future app.
+- iOS: plan 476 (iOS Part 4); PARITY F44–F46 and the C28–C32 spec bind it.
 
 ## Share to Dyson (F47, Android)
 
@@ -119,7 +119,7 @@ Plan 462; contract C34–C37 in [docs/remote/README.md](../remote/README.md); LA
 - **Feed.** A Meta turn with `a2ui` adds a `FeedEntry.Surface` (key `k-<turnId>`) from the same `feedEntries(...)`; no second split. A turn with `questionEmbedded` hides its own question card because the surface draws it in a `QuestionSlot`.
 - **Actions.** A question-bound Button/Pressable sends `SubmitA2uiAction` with the local model (`ConversationViewModel.onA2uiAction`); "already answered" refetches the turn; an old desktop without the method shows "feature unavailable". Funcs go through `files/FuncRouter` like the message action row; PC-only funcs stay disabled.
 - **Media.** Work-directory images, audio and video reuse the plan 464 path (`A2uiAppMediaHooks` → `WorkImageCache`, `MediaPlayerView`) with the server-issued `@media` token; remote URLs are never loaded. No 3D viewer: `Model3D` is an info card.
-- No new bus topic and no new dependency. iOS: not started (plan 397 on hold); PARITY F48–F52 and the matrix bind the future app.
+- No new bus topic and no new dependency. iOS: plans 477/478 (iOS Parts 5–6); PARITY F48–F52 and the matrix bind them.
 
 ## Meta panel Questions tab (F53, Android)
 
@@ -127,7 +127,7 @@ Contract C38 (`ListPendingQuestions`) in [docs/remote/README.md](../remote/READM
 
 - `MetaPanelViewModel` lists them with `ListPendingQuestions` on every (re)connect (next to agents and plans) and keeps them live from the session's `TurnUpserted` pushes (`Topics.session(id)`, passed as `sessionEvents`). A list result older than a push is dropped, like the other tabs. A turn with `questionEmbedded` triggers a re-list because its wire form has no `question`.
 - A row expands into the existing `QuestionCard` (S7); the answer goes through `AnswerQuestion` (`MetaPanelHub.answerQuestion`) and the row is removed on success or "already answered". "Show in chat" sets `scrollToTurn`; `ConversationScreen` scrolls once and calls `onScrolledToTurn`.
-- No new bus topic and no new dependency. An old server without C38 shows an empty tab. iOS: not started (plan 397 on hold); PARITY F53 binds the future app.
+- No new bus topic and no new dependency. An old server without C38 shows an empty tab. iOS: plan 475 (iOS Part 3); PARITY F53 binds it.
 
 ## Plan sheet Build button (F55, Android)
 
