@@ -1,0 +1,61 @@
+<#
+.SYNOPSIS
+  Ships mobile/ios (+ shared fixtures and strings) to the Mac mini and runs scripts/mac-build.sh there.
+.EXAMPLE
+  powershell -File mobile/ios/scripts/ios-mac.ps1 -Action test
+  powershell -File mobile/ios/scripts/ios-mac.ps1 -Action test -SimOS 27.0 -XcodebuildArgs '-only-testing:DysonKitTests'
+  powershell -File mobile/ios/scripts/ios-mac.ps1 -Action shot -ShotName ios-hosts -ShotArgs '-DysonFakeMode' -ShotOut E:\AIDev\DysonHarness\.dyson\screenshots
+  powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile <path from WriteSecureDataToFile mac_ssh_password>
+.NOTES
+  The password file is piped to ssh stdin; it never appears on a command line or in output.
+  Only one agent at a time may use the Mac (one DerivedData folder, one device).
+#>
+param(
+    [Parameter(Mandatory)][ValidateSet('doctor', 'setup', 'test', 'shot', 'device', 'install')][string]$Action,
+    [string]$PasswordFile,
+    [string]$SimOS = '18.4',
+    [string]$SimName = '',
+    [string]$XcodebuildArgs = '',
+    [string]$ShotName = 'shot',
+    [string]$ShotArgs = '-DysonFakeMode',
+    [string]$ShotOut = '',
+    [string]$MacHost = 'dyson-mac'
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot/../../..").Path
+$tgz = Join-Path $env:TEMP 'dyson-ios.tgz'
+
+& {
+    Push-Location $root
+    try {
+        & tar.exe -czf $tgz --exclude 'DysonRemote.xcodeproj' --exclude 'build' mobile/ios mobile/contract-fixtures mobile/strings mobile/LAYOUT.md
+        if ($LASTEXITCODE) { throw "tar failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+    & ssh $MacHost 'mkdir -p ~/dyson-ios'
+    & scp -q $tgz "${MacHost}:dyson-ios/src.tgz"
+    if ($LASTEXITCODE) { throw "scp failed ($LASTEXITCODE)" }
+    & ssh $MacHost "rm -rf ~/dyson-ios/src && mkdir -p ~/dyson-ios/src && tar -xzf ~/dyson-ios/src.tgz -C ~/dyson-ios/src 2>/dev/null && find ~/dyson-ios/src -name '*.sh' -exec perl -pi -e 's/\r`$//' {} +"
+    if ($LASTEXITCODE) { throw "remote extract failed ($LASTEXITCODE)" }
+}
+
+function Quote([string]$s) { "'" + ($s -replace "'", "'\''") + "'" }
+$envs = "SIM_OS=$(Quote $SimOS) SIM_NAME=$(Quote $SimName) SHOT_NAME=$(Quote $ShotName) SHOT_ARGS=$(Quote $ShotArgs)"
+$remote = "$envs bash ~/dyson-ios/src/mobile/ios/scripts/mac-build.sh $Action $XcodebuildArgs"
+
+if ($Action -in 'setup', 'device', 'install') {
+    if (-not $PasswordFile -or -not (Test-Path $PasswordFile)) {
+        Write-Warning "No -PasswordFile: the keychain is not unlocked; signing may fail over SSH."
+        '' | & ssh $MacHost $remote
+    } else {
+        Get-Content -Raw $PasswordFile | & ssh $MacHost $remote
+    }
+} else {
+    & ssh $MacHost $remote
+}
+$code = $LASTEXITCODE
+
+if ($Action -eq 'shot' -and $code -eq 0 -and $ShotOut) {
+    New-Item -ItemType Directory -Force $ShotOut | Out-Null
+    & scp -q "${MacHost}:dyson-ios/shots/$ShotName.png" (Join-Path $ShotOut "$ShotName.png")
+}
+exit $code
