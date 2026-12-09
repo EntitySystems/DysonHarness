@@ -1,0 +1,123 @@
+@namespace Harness.UI.Components.Meta.Agents
+@using DysonHarness
+@using Harness.UI.Components.Meta
+@using Harness.UI.UiHost
+
+@* One agents list for the local and the remote Meta page. Data is AgentNodeDto (C21) on both. *@
+<div class="meta-agents__list">
+    @if (Agents.Count == 0)
+    {
+        <div class="meta-agents__empty">
+            <span class="meta-agents__empty-icon" aria-hidden="true"></span>
+            <p class="meta-agents__empty-title">No agents yet</p>
+            <p class="meta-agents__empty-hint">@EmptyHint</p>
+        </div>
+    }
+    else
+    {
+        <ul class="meta-agents-list" aria-label="Agents">
+            @foreach (var agent in Agents)
+            {
+                var children = NewestFirst(agent.Children);
+                var expanded = _expanded.Contains(agent.Id)
+                    && children.Count > DysonSubagentHostLogic.NestedAgentRowCap;
+                IReadOnlyList<AgentNodeDto> visible = children;
+                var hidden = 0;
+                if (!expanded)
+                    (visible, hidden) = DysonSubagentHostLogic.CapNestedRows(children);
+                var title = DysonAgentCardText.DisplayTitle(agent.Title, agent.AgentMode);
+                var id = agent.Id;
+                <li class="meta-agents-list__item" @key="agent.Id">
+                    <MetaAgentCard Agent="agent"
+                                   Selected="@(SelectedId == agent.Id)"
+                                   OnOpen="OnOpen"
+                                   OnMenu="MenuHandler" />
+                    @if (children.Count > 0)
+                    {
+                        <div class="meta-agents-list__children" role="group" aria-label="Subagents of @title">
+                            @foreach (var child in visible)
+                            {
+                                <MetaAgentChildRow @key="child.Id"
+                                                   Agent="child"
+                                                   ParentModelLabel="@agent.ModelLabel"
+                                                   Selected="@(SelectedId == child.Id)"
+                                                   OnOpen="OnOpen"
+                                                   OnMenu="MenuHandler" />
+                            }
+                            @if (hidden > 0)
+                            {
+                                <button type="button"
+                                        class="meta-agents-list__more"
+                                        aria-expanded="false"
+                                        aria-label="Show all @children.Count subagents of @title"
+                                        @onclick="() => { _expanded.Add(id); }">Show all (@children.Count)</button>
+                            }
+                            else if (expanded)
+                            {
+                                <button type="button"
+                                        class="meta-agents-list__more"
+                                        aria-expanded="true"
+                                        aria-label="Show fewer subagents of @title"
+                                        @onclick="() => { _expanded.Remove(id); }">Show less</button>
+                            }
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@if (HasMenu)
+{
+    <MetaRosterContextMenu @ref="_menu" />
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<AgentNodeDto> Agents { get; set; } = [];
+
+    /// <summary>Card or row drawn as selected (<c>aria-current</c>), e.g. the agent whose log is open.</summary>
+    [Parameter] public Guid? SelectedId { get; set; }
+
+    [Parameter] public EventCallback<AgentNodeDto> OnOpen { get; set; }
+
+    /// <summary>Cancel execution. Null hides the context menu's Cancel action (and the menu when <see cref="GetFullReport"/> is null too).</summary>
+    [Parameter] public Func<AgentNodeDto, Task>? OnStop { get; set; }
+
+    /// <summary>Full last report for View report. Null hides View report (no report source, e.g. remote).</summary>
+    [Parameter] public Func<Guid, string?>? GetFullReport { get; set; }
+
+    [Parameter] public string EmptyHint { get; set; } = "";
+
+    /// <summary>Cards whose child rows are expanded. Keyed by id, so it survives list pushes.</summary>
+    private readonly HashSet<Guid> _expanded = [];
+    private MetaRosterContextMenu? _menu;
+
+    private bool HasMenu => OnStop is not null || GetFullReport is not null;
+
+    private Action<AgentNodeDto, double, double>? MenuHandler => HasMenu ? ShowMenu : null;
+
+    // Server order is ascending; the list shows the newest first so the cap keeps the latest.
+    private static IReadOnlyList<AgentNodeDto> NewestFirst(IReadOnlyList<AgentNodeDto> children) =>
+        children.Count <= 1 ? children : Enumerable.Reverse(children).ToArray();
+
+    private void ShowMenu(AgentNodeDto agent, double x, double y)
+    {
+        if (_menu is null)
+            return;
+
+        var cue = DysonAgentCardText.Cue(agent.Status, agent.IsRunning);
+        var report = GetFullReport?.Invoke(agent.Id);
+        var stop = OnStop;
+        _menu.Open(
+            x,
+            y,
+            DysonSubagentHostLogic.CanViewReport(report),
+            stop is not null && DysonAgentCardText.CanCancel(cue),
+            report,
+            DysonAgentCardText.DisplayTitle(agent.Title, agent.AgentMode),
+            // The menu runs this on the thread pool; marshal back so the host callback runs on the circuit.
+            () => stop is null ? Task.CompletedTask : InvokeAsync(() => stop(agent)),
+            showViewReport: GetFullReport is not null);
+    }
+}

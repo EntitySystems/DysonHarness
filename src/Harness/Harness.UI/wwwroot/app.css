@@ -294,6 +294,7 @@ code, .mono {
      JS/C#-orchestrated motion is not covered here — see dysonUi.prefersReducedMotion(). */
   .turn-block__spinner,
   .subagent-card__spinner,
+  .agent-status-badge[data-cue="running"] .agent-status-badge__glyph,
   .composer-stop__spinner {
     animation: turn-block-spin 0.9s linear infinite !important;
   }
@@ -3227,8 +3228,8 @@ code, .mono {
   padding: 10px 8px;
 }
 
-/* Mode tint classes are shared by SubagentCard and MetaAgentChildRow; the card block lives in
-   Components/Chat/SubagentCard.razor.css. The spinner stays global (reused + reduced-motion carve-out). */
+/* Mode tint classes are shared by SubagentCard and the Meta/Agents cards and child rows; the card blocks live in
+   their .razor.css files. The spinner stays global (reused + reduced-motion carve-out). */
 .subagent-card__icon--explore {
   background-color: var(--warning);
 }
