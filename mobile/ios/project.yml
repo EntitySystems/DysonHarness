@@ -66,6 +66,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.kittests
         GENERATE_INFOPLIST_FILE: YES
+        # Hosted in the app so Keychain tests run with the app's entitlements (simulator ad-hoc signing).
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/DysonRemote.app/DysonRemote
+        BUNDLE_LOADER: $(TEST_HOST)
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
   DysonRemoteUITests:
     type: bundle.ui-testing

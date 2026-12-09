@@ -16,6 +16,7 @@ TEAM=${DEVELOPMENT_TEAM:-HCDTA26Z5A}
 BUNDLE_ID=co.entitysystems.dysonremote
 DD=~/dyson-ios/dd
 KEYCHAIN=~/Library/Keychains/login.keychain-db
+SIM_SIGNING="CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER="
 
 cd "$(dirname "$0")/.."
 
@@ -83,14 +84,15 @@ case "$ACTION" in
     generate
     DEST=$(sim_destination)
     echo "mac-build: testing on $DEST"
+    # Ad-hoc signing (no certificate) keeps the entitlements, so Keychain tests run in the app-hosted test bundle.
     xcodebuild test -project DysonRemote.xcodeproj -scheme DysonRemote -destination "$DEST" \
-      -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO "$@" 2>&1 | pretty
+      -derivedDataPath "$DD" $SIM_SIGNING "$@" 2>&1 | pretty
     ;;
   shot)
     generate
     DEST=$(sim_destination)
     xcodebuild build -project DysonRemote.xcodeproj -scheme DysonRemote -destination "$DEST" \
-      -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO 2>&1 | pretty
+      -derivedDataPath "$DD" $SIM_SIGNING 2>&1 | pretty
     SIM_ID=$(xcrun simctl list devices available | awk -v os="-- iOS ${SIM_OS:-18.4} --" -v name="${DEST##*name=}" '
       $0 == os { inside = 1; next }
       /^--/ { inside = 0 }

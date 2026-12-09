@@ -3,7 +3,8 @@ import Security
 import Testing
 @testable import DysonKit
 
-/// The unsigned simulator test host has no keychain entitlement (errSecMissingEntitlement, -34018); real Keychain behaviour is
+/// The tests are hosted in the ad-hoc signed app (scripts/mac-build.sh SIM_SIGNING), so the Keychain works on the simulator.
+/// A build with CODE_SIGNING_ALLOWED=NO has no keychain entitlement (errSecMissingEntitlement, -34018); real Keychain behaviour is
 /// then covered on a signed build. Any other failing status is a real bug and is reported by `keychainProbe`.
 private nonisolated let keychainProbeStatus: OSStatus = {
     let s = TokenStore(service: "test.dyson.probe.\(UUID().uuidString)")

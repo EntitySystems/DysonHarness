@@ -46,7 +46,7 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -only-testing:DysonKitTests -derivedDataPath build/dd \
             -resultBundlePath build/DysonKitTests.xcresult \
-            CODE_SIGNING_ALLOWED=NO | xcbeautify
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= | xcbeautify
 
       - name: Upload results
         if: failure()
