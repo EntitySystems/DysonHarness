@@ -311,22 +311,6 @@ public static class DysonSubagentHostLogic
         && evt.PersistenceId != Guid.Empty;
 
     /// <summary>
-    /// Step text for a nested row: trimmed step when present, else null while
-    /// <see cref="DysonSessionStatus.Active"/>, else the status name (<c>Stopped</c> stays <c>Stopped</c>).
-    /// </summary>
-    public static string? NestedStatusText(string? latestStepTitle, DysonSessionStatus status)
-    {
-        if (!string.IsNullOrWhiteSpace(latestStepTitle))
-            return latestStepTitle.Trim();
-        return status == DysonSessionStatus.Active ? null : status.ToString();
-    }
-
-    /// <summary>True when the child model label is shown because it is not the parent's.</summary>
-    public static bool ShowNestedModelLabel(string? childLabel, string? parentLabel) =>
-        !string.IsNullOrWhiteSpace(childLabel)
-        && !string.Equals(childLabel, parentLabel, StringComparison.Ordinal);
-
-    /// <summary>
     /// Roster "View report" is enabled only when a final report exists.
     /// <see cref="DysonAgentSession.RosterReportPreview"/> is the truncated list text, not this.
     /// </summary>

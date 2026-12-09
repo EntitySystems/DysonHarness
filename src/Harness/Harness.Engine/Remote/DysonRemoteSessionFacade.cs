@@ -1357,7 +1357,8 @@ public sealed partial class DysonRemoteSessionFacade
         p.ArchivedUtc is { } archived ? AsUtc(archived) : null,
         p.BuildAgentId);
 
-    private static async Task<MetaAgentsDto> ProjectAgentsAsync(DysonAgentSession root, CancellationToken cancellationToken)
+    /// <summary>The C21 agent tree of a live Meta root (also the desktop page's projection when no facade is registered).</summary>
+    public static async Task<MetaAgentsDto> ProjectAgentsAsync(DysonAgentSession root, CancellationToken cancellationToken)
     {
         var roster = await root.GetChildRosterAsync(includeReports: true, loadPersistedReports: false, cancellationToken)
             .ConfigureAwait(false);

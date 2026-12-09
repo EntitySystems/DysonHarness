@@ -61,13 +61,14 @@
   white-space: nowrap;
 }
 
+/* In a narrow rail the step gives way first, so the name stays readable (the badge still carries the status). */
 .meta-agent-row__name {
   flex: 1 1 auto;
-  min-width: 6ch;
+  min-width: min(10ch, 45%);
 }
 
 .meta-agent-row__step {
-  flex: 0 1 auto;
+  flex: 0 4 auto;
   font-weight: var(--fw-regular);
   color: var(--text-muted);
 }

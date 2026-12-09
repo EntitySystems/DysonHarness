@@ -1317,6 +1317,8 @@
         finally
         {
             _stopping = false;
+            // The context menu calls this directly (not an EventCallback), so nothing else re-renders the page.
+            StateHasChanged();
         }
     }
 
