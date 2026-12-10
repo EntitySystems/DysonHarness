@@ -23,11 +23,11 @@
 /* Finished rows have no other status cue, so the uniform border carries it (running rows show the spinner;
    Blocked keeps the default). */
 .a2ui-subagent-tasks[data-status="Completed"] {
-  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+  border-color: color-mix(in srgb, var(--success) 65%, transparent);
 }
 
 .a2ui-subagent-tasks[data-status="Failed"] {
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 65%, transparent);
 }
 
 .a2ui-subagent-tasks[data-status="Stopped"],
