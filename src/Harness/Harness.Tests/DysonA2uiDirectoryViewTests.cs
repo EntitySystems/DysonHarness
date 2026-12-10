@@ -185,6 +185,29 @@ public sealed class DysonA2uiDirectoryViewTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadAsync_follows_link_chains_one_hop_at_a_time()
+    {
+        // returnFinalTarget:true throws "untrusted mount point" on some Windows hosts; a chain must still resolve hop by hop.
+        Directory.CreateDirectory(Path.Combine(_root, "real"));
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(_root, "hop1"), Path.Combine(_root, "real"));
+            Directory.CreateSymbolicLink(Path.Combine(_root, "hop2"), Path.Combine(_root, "hop1"));
+            Directory.CreateSymbolicLink(Path.Combine(_root, "out1"), _outside);
+            Directory.CreateSymbolicLink(Path.Combine(_root, "out2"), Path.Combine(_root, "out1"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return; // no symlink privilege on this host
+        }
+
+        var listing = await DysonA2uiDirectoryView.LoadAsync("", _root);
+        Assert.True(listing.IsSuccess, listing.IsError ? listing.Error : null);
+        Assert.False(listing.Value.Entries.Single(e => e.Name == "hop2").Blocked);
+        Assert.True(listing.Value.Entries.Single(e => e.Name == "out2").Blocked);
+    }
+
+    [Fact]
     public async Task LoadAsync_caps_at_MaxEntries_and_reports_TotalSeen_truncated()
     {
         const int total = DysonA2uiDirectoryView.MaxEntries + 5;

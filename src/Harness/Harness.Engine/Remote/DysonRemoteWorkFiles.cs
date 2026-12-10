@@ -468,11 +468,7 @@ public sealed class DysonRemoteWorkFiles
 
             if (info.LinkTarget is not null)
             {
-                var target = info.ResolveLinkTarget(returnFinalTarget: true);
-                if (target is null)
-                    return Result<FileInfo, string>.AsError(FileNotFoundError);
-
-                var realTarget = DysonOpenFolder.RealPath(target.FullName);
+                var realTarget = DysonOpenFolder.RealPath(info.FullName);
                 var realRoot = DysonOpenFolder.RealPath(Path.GetFullPath(workRoot.Trim()));
                 if (!DysonOpenFolder.IsUnder(realRoot, realTarget))
                     return Result<FileInfo, string>.AsError(InvalidPathError);

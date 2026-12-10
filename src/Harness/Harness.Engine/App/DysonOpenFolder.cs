@@ -83,11 +83,11 @@ public static class DysonOpenFolder
         foreach (var segment in rest.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
         {
             current = Path.Combine(current, segment);
-            var info = new DirectoryInfo(current);
-            if (!info.Exists || !info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                continue;
-            var target = info.ResolveLinkTarget(returnFinalTarget: true);
-            if (target is not null)
+            // FileInfo.LinkTarget reads the link itself, for a file link or a folder link (a missing segment is not a link).
+            // One hop at a time: returnFinalTarget:true opens the whole chain, and Windows refuses that with "untrusted mount point"
+            // for a link it does not trust, which made every in-root link look like an escape. The recursion resolves the rest.
+            var info = new FileInfo(current);
+            if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: false) is { } target)
                 current = RealPath(target.FullName, depth + 1);
         }
 

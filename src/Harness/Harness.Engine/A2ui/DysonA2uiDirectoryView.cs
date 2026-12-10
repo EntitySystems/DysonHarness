@@ -177,14 +177,12 @@ public static class DysonA2uiDirectoryView
         {
             isLink = info.LinkTarget is not null;
             if (isLink)
-            {
-                var target = info.ResolveLinkTarget(returnFinalTarget: true);
-                blocked = target is null || !DysonOpenFolder.IsUnder(realRoot, DysonOpenFolder.RealPath(target.FullName));
-            }
+                blocked = !DysonOpenFolder.IsUnder(realRoot, DysonOpenFolder.RealPath(info.FullName));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             blocked = true; // a link that cannot be resolved safely fails closed
+
         }
 
         long? size = null;
