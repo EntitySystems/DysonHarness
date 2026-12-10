@@ -1,20 +1,15 @@
 @namespace Harness.UI.Components.Meta
 @using DysonHarness
-@using Harness.UI.UiHost
-@implements IDisposable
-@inject IDysonPlanRepository Plans
-@inject DysonUiHost Host
-@inject DysonMessageBus Bus
 
 <div class="meta-plan-list">
     <div class="sidebar__section-label meta-plan-list__label">Plans <span class="meta-plan-list__count">@_plans.Count</span></div>
 
-    @if (!string.IsNullOrEmpty(_error))
+    @if (!string.IsNullOrEmpty(Error))
     {
-        <div class="error-banner">@_error</div>
+        <div class="error-banner">@Error</div>
     }
 
-    @if (_plans.Count == 0 && _archived.Count == 0 && string.IsNullOrEmpty(_error))
+    @if (_plans.Count == 0 && _archived.Count == 0 && string.IsNullOrEmpty(Error))
     {
         <div class="meta-plan-list__empty">
             <p class="meta-plan-list__empty-title">No plans yet</p>
@@ -26,8 +21,9 @@
         <div class="meta-plan-list__rows">
             @foreach (var plan in _plans)
             {
-                var canBuild = DysonMetaPlanDisplayPath.CanBuild(plan.Status, CanBuildPlans);
-                var buildTitle = plan.Status == DysonPlanStatus.Building
+                var status = ParseStatus(plan.Status);
+                var canBuild = DysonMetaPlanDisplayPath.CanBuild(status, CanBuildPlans);
+                var buildTitle = status == DysonPlanStatus.Building
                     ? "A build is already live"
                     : CanBuildPlans
                         ? "Ask the meta agent to begin this plan"
@@ -120,104 +116,61 @@
 </DysonTransition>
 
 @code {
-    [Parameter] public Guid WorkDirectoryId { get; set; }
+    /// <summary>Plans incl. archived, in display order (split on <see cref="PlanDto.ArchivedUtc"/> here).</summary>
+    [Parameter] public IReadOnlyList<PlanDto> Items { get; set; } = [];
+
+    /// <summary>Load or action error the host page owns; shown as a banner.</summary>
+    [Parameter] public string? Error { get; set; }
 
     /// <summary>True when the focused Meta Agent session runtime is attached.</summary>
     [Parameter] public bool CanBuildPlans { get; set; }
 
-    private IReadOnlyList<DysonPlan> _plans = [];
-    private IReadOnlyList<DysonPlan> _archived = [];
+    [Parameter] public EventCallback<PlanDto> OnOpen { get; set; }
+
+    [Parameter] public EventCallback<PlanDto> OnBuild { get; set; }
+
+    /// <summary>Restore an archived plan. The host refreshes <see cref="Items"/> afterwards.</summary>
+    [Parameter] public EventCallback<PlanDto> OnRestore { get; set; }
+
+    private IReadOnlyList<PlanDto>? _source;
+    private IReadOnlyList<PlanDto> _plans = [];
+    private IReadOnlyList<PlanDto> _archived = [];
     private bool _archivedOpen;
-    private DysonPlan? _menuPlan;
+    private PlanDto? _menuPlan;
     private double _menuX;
     private double _menuY;
     private ElementReference _menuBackdropEl;
-    private string? _error;
     private bool _busy;
-    private Guid? _subscribedWorkDirectoryId;
-    private IDisposable? _sub;
 
     protected override void OnParametersSet()
     {
-        if (WorkDirectoryId == _subscribedWorkDirectoryId)
+        if (ReferenceEquals(Items, _source))
             return;
 
-        DisposeSubscription();
-        _subscribedWorkDirectoryId = WorkDirectoryId;
-        SubscribeIfNeeded();
+        _source = Items;
+        _plans = Items.Where(p => p.ArchivedUtc is null).ToList();
+        _archived = Items.Where(p => p.ArchivedUtc is not null).ToList();
     }
 
-    protected override Task OnParametersSetAsync() => RefreshAsync();
+    private static DysonPlanStatus ParseStatus(string status) =>
+        Enum.TryParse<DysonPlanStatus>(status, out var parsed) ? parsed : DysonPlanStatus.Draft;
 
-    public async Task RefreshAsync()
-    {
-        _error = null;
-        if (WorkDirectoryId == Guid.Empty)
-        {
-            _plans = [];
-            _archived = [];
-            return;
-        }
-
-        var list = await Plans.ListAsync(WorkDirectoryId, includeArchived: true);
-        if (list.IsError)
-        {
-            _error = list.Error;
-            return;
-        }
-
-        _plans = list.Value.Where(p => p.ArchivedUtc is null).ToList();
-        _archived = list.Value.Where(p => p.ArchivedUtc is not null).ToList();
-    }
-
-    private void SubscribeIfNeeded()
-    {
-        if (WorkDirectoryId == Guid.Empty)
-            return;
-
-        var sub = Bus.Subscribe<DysonPlansChangedEvent>(
-            DysonBusScopes.WorkDirectory(WorkDirectoryId),
-            OnPlansChanged);
-        if (sub.IsSuccess)
-            _sub = sub.Value;
-    }
-
-    private void OnPlansChanged(DysonPlansChangedEvent evt) => _ = InvokeAsync(async () =>
-    {
-        if (evt.WorkDirectoryId != WorkDirectoryId)
-            return;
-
-        await RefreshAsync();
-        StateHasChanged();
-    });
-
-    private void DisposeSubscription()
-    {
-        _sub?.Dispose();
-        _sub = null;
-    }
-
-    public void Dispose() => DisposeSubscription();
-
-    private Task OnRowKeyDown(KeyboardEventArgs e, DysonPlan plan)
+    private Task OnRowKeyDown(KeyboardEventArgs e, PlanDto plan)
     {
         if (e.Key == "Enter")
             return OpenAsync(plan);
         return Task.CompletedTask;
     }
 
-    private async Task OpenAsync(DysonPlan plan)
+    private async Task OpenAsync(PlanDto plan)
     {
         if (_busy)
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var opened = await Host.OpenMetaPlanAsync(plan.Id, WorkDirectoryId);
-            if (opened.IsError)
-                _error = opened.Error;
+            await OnOpen.InvokeAsync(plan);
         }
         finally
         {
@@ -225,18 +178,15 @@
         }
     }
 
-    private async Task BuildAsync(DysonPlan plan)
+    private async Task BuildAsync(PlanDto plan)
     {
-        if (_busy || !DysonMetaPlanDisplayPath.CanBuild(plan.Status, CanBuildPlans))
+        if (_busy || !DysonMetaPlanDisplayPath.CanBuild(ParseStatus(plan.Status), CanBuildPlans))
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var built = await Host.PromptMetaPlanBuildAsync(plan.Id, plan.Title);
-            if (built.IsError)
-                _error = built.Error;
+            await OnBuild.InvokeAsync(plan);
         }
         finally
         {
@@ -244,7 +194,7 @@
         }
     }
 
-    private void OnArchivedContextMenu(MouseEventArgs e, DysonPlan plan)
+    private void OnArchivedContextMenu(MouseEventArgs e, PlanDto plan)
     {
         _menuX = e.ClientX;
         _menuY = e.ClientY;
@@ -272,27 +222,16 @@
         }
     }
 
-    /// <summary>Restore, then publish; the PlansChanged subscriber refreshes the list.</summary>
-    private async Task RestoreAsync(DysonPlan plan)
+    private async Task RestoreAsync(PlanDto plan)
     {
         CloseMenu();
         if (_busy)
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var restored = await Plans.RestoreAsync(plan.Id, WorkDirectoryId);
-            if (restored.IsError)
-            {
-                _error = restored.Error;
-                return;
-            }
-
-            Bus.Publish(
-                DysonBusScopes.WorkDirectory(WorkDirectoryId),
-                new DysonPlansChangedEvent(WorkDirectoryId, plan.Id));
+            await OnRestore.InvokeAsync(plan);
         }
         finally
         {
@@ -300,11 +239,12 @@
         }
     }
 
-    private RenderFragment RowMeta(DysonPlan plan) =>
+    private RenderFragment RowMeta(PlanDto plan) =>
         @<div class="meta-plan-row__meta">
-            <span class="meta-plan-row__status @StatusClass(plan.Status)"
+            <span class="meta-plan-row__id mono" title="Plan @plan.Id" aria-label="Plan @plan.Id">#@plan.Id</span>
+            <span class="meta-plan-row__status @StatusClass(ParseStatus(plan.Status))"
                   title="@plan.Status">
-                @StatusIndicator(plan.Status)
+                @StatusIndicator(ParseStatus(plan.Status))
                 <span>@plan.Status</span>
             </span>
             <span class="meta-plan-row__time mono">@FormatRelative(plan.UpdatedUtc)</span>

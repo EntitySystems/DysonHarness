@@ -36,6 +36,8 @@ Prebuild scripts (`scripts/resolve-app-mode.sh` / `.ps1`) and MSBuild `GenerateA
 | macOS | `~/Library/Application Support` |
 | Linux | `$XDG_DATA_HOME` or `~/.local/share` |
 
+`DYSON_DATA_ROOT` (runtime env var, `DysonAppPaths.DataRootEnvVar`) replaces the platform base when set; the value is made absolute with `Path.GetFullPath`. Use it to run two instances on one machine with separate data, e.g. a host and a client for a Remote PCs smoke test ([remote/README.md](../remote/README.md#desktop-client)). Only `DysonAppPaths` honours it: a few callers that read `LocalApplicationData` directly (`DysonZipArchives`, `DysonWindowsStaHost`, the GitHub provider) still share the real folder.
+
 - `GetRoot(mode)` → `{base}/{DysonDev|DysonTest|DysonProd}`
 - `GetDatabasePath(mode)` → `{root}/dyson.db`
 - `GetLogFilePath(mode)` → `{root}/dyson.log` — host diagnostic file (not SQLite / not `session_logs`): UTF-8, Error+ only, written by the UI MEL `ILoggerProvider`; keeps the newest 5000 **physical** lines (`\n`)
@@ -185,6 +187,25 @@ Pending tickets are not durable across restart: on startup `Pending`/`Accepted` 
 
 Settings keys: `remote_access_enabled`, `remote_access_port`, `remote_access_display_name`, `remote_install_id` (see [App settings](#app-settings-app_settings)). The self-signed certificate is a file, not a row: `{app-data}/remote/remote-cert.pfx`.
 
+## Remote peers (`remote_peers`)
+
+PCs this desktop has paired with as a **client** (plan 468; the server side above is the other direction). POCO `DysonRemotePeer` and `IDysonRemotePeerRepository` in `Harness.Abstractions/Storage/IDysonRemotePeerRepository.cs`, impl `DysonRemotePeerRepository` in LocalDb (`DbSet<DysonRemotePeer> RemotePeers`, registered by `AddDysonLocalDb`). Client state of this installation: there is no `SubjectId` column. Migration `AddRemotePeers` (one `CreateTable`, no extra indexes). The Connect to PC UI and the auto-reconnect run through `DysonRemotePeerConnector` ([api-surface.md](../engine/api-surface.md#master-machines)).
+
+| Column | Notes |
+| ------ | ----- |
+| `PeerId` | Guid PK: the peer's install id (mDNS TXT `id`, `GET /api/remote/info`) |
+| `Name` | required; the peer's display name |
+| `LastHost`, `Port` | required host/IP that last answered, and its port |
+| `Fingerprint` | required; the pinned lowercase hex SHA-256 of the peer's leaf certificate DER |
+| `DeviceId?` | the `deviceId` the peer minted for this client at pairing |
+| `TokenEnvelope?` | BLOB: the sealed bearer token. Null when unpaired or wiped (re-pair needed) |
+| `CreatedUtc`, `LastConnectedUtc?` | `DateTime` UTC |
+| `AutoReconnect` | true when the peer was connected at last exit; it reconnects at start. A peer left Offline never auto-connects |
+
+**Token sealing.** `DysonRemotePeerTokenSealer` (Engine) wraps the plugin-variable protector `DysonPluginVariableProtector` (AES-GCM, 256-bit random key in a file under app data, written owner-only on Unix). `Seal(peerId, token)` produces the envelope `version(1) | nonce(12) | tag(16) | ciphertext`. The associated data is `DysonHarness.PluginVariable.v1`, the subject `local`, the peer id and the variable name `remote_peer_token`, so an envelope copied to another peer row fails to open. `Open` returns an error (never the envelope) when the row has no token or authentication fails. The token never appears in `app_settings`, logs, URLs or the Blazor circuit (the UI gets `DysonRemotePeerView`, which only says `HasToken`).
+
+Repository semantics: `UpsertAsync` inserts, or updates only the identity fields (`Name`, `LastHost`, `Port`, `Fingerprint`, and `DeviceId` when non-null) of an existing row, which keeps its token, `CreatedUtc`, `LastConnectedUtc` and `AutoReconnect`. `SetTokenAsync`, `ClearTokenAsync` (also clears `AutoReconnect`), `MarkConnectedAsync` and `DeleteAsync` are separate calls; the first three return `unknown_peer` for a missing row.
+
 ## Configured shells (`configured_shells`)
 
 Subject-owned shell catalog for MCP `ShellExecute` / long-running shell tools (`DysonConfiguredShellEntity` / `IDysonConfiguredShellRepository`). Not stored in `app_settings`.
@@ -266,7 +287,7 @@ Cascade-delete: removing a provider deletes its slugs. Shared + per-subject rows
 Managed rows cover two distinct lifecycles:
 
 - **Direct managed (OpenRouter / OrcaRouter):** `ManagedSource=openrouter` or `orcarouter`, `ProviderKind=OpenAICompatible`, `OpenAiApiMode=Completions`, Completions base URL on `BaseUrl`, and the user-supplied Bearer API key on `ApiKey`. Import starts with no slugs. The Browse models modal reads the live catalog and persists only models the user enables; unchecking or card **Remove** deletes the slug row. Disable-without-delete remains CLIProxy-only. API keys remain plaintext-local in SQLite—there is no OS keychain in this change.
-- **Native ChatGPT Codex (`openai-codex`):** `ProviderKind=OpenAICompatible`, `OpenAiApiMode=Responses`, `BaseUrl=https://chatgpt.com/backend-api/codex` (code-owned; `NormalizeBaseUrl` does **not** append `/v1`), `ApiKey` = opaque handle `dyson-openai-codex:<credential-guid>`. Tokens live as one plaintext JSON row per credential in `app_settings` (`openai_codex_credential:<guid>`; `IDysonOpenAiCodexCredentialStore`). Import creates the row with no slugs and no download; **Connect** runs the localhost PKCE redirect (engine binds `127.0.0.1:1455` on a pool thread); **Verify** syncs slugs from the bundled `OpenAiCodexModelCatalog` (no `/models` query); **Sign out** / deleting the provider deletes the credential row. The legacy `cliproxy-codex` row converts in place via `ConvertManagedSourceAsync`. Tokens are plaintext in SQLite and are never logged. No EF migration.
+- **Native ChatGPT Codex (`openai-codex`):** `ProviderKind=OpenAICompatible`, `OpenAiApiMode=Responses`, `BaseUrl=https://chatgpt.com/backend-api/codex` (code-owned; `NormalizeBaseUrl` does **not** append `/v1`), `ApiKey` = opaque handle `dyson-openai-codex:<credential-guid>`. Tokens live as one plaintext JSON row per credential in `app_settings` (`openai_codex_credential:<guid>`; `IDysonOpenAiCodexCredentialStore`). Import creates the row with no slugs and no download; **Connect** runs the localhost PKCE redirect (engine binds `127.0.0.1:1455` on a pool thread); **Verify** syncs slugs from the live `GET /models?client_version=…` (`OpenAiCodexModelCatalog.ParseLiveModels`; no bundled table, a failed query is an error and leaves slugs untouched); **Sign out** / deleting the provider deletes the credential row. The legacy `cliproxy-codex` row converts in place via `ConvertManagedSourceAsync`. Tokens are plaintext in SQLite and are never logged. No EF migration.
 - **Native xAI OAuth (`xai-grok`):** `ProviderKind=OpenAICompatible`, `OpenAiApiMode=Responses`, `BaseUrl=https://cli-chat-proxy.grok.com/v1` (code-owned), `ApiKey` = opaque handle `dyson-xai:<credential-guid>`. The OAuth tokens are **not** on the provider row: they live as one plaintext JSON row per credential in `app_settings` (`xai_grok_credential:<guid>`, see the key list; `IDysonXaiCredentialStore`). Import creates the row with no slugs and no download; **Connect** runs the device-code flow; **Verify** syncs slugs from live `GET /models` or the bundled `XaiGrokModelCatalog` (real per-model reasoning levels, no `grok-imagine-*`); **Sign out** / deleting the provider deletes the credential row. The legacy `cliproxy-grok` row converts in place via `IDysonModelRepository.ConvertManagedSourceAsync` (same provider `Id`, slug ids, `IsEnabled`, defaults, efforts). Tokens are plaintext in SQLite by decision (like `ApiKey` / `file_storage_s3`) and are never logged. No EF migration.
 - **Managed CLIProxy:** Settings → Models can import ChatGPT Codex, Grok Build, Antigravity, Kimi, Claude Code, or Meta Muse through the pinned local [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) binary under `{AppContext.BaseDirectory}/external/cliproxy/{version}/` (lazy download; not LocalAppData). These `cliproxy-*` rows use `OpenAiApiMode=Responses`, `BaseUrl=http://127.0.0.1:{port}/v1`, and the local proxy Bearer key. OAuth goes through the CLIProxy Management API; **Verify** syncs `/v1/models`. Claude uses the proxy’s OpenAI/Responses surface, not Anthropic Messages. The active Claude account is the auth-file `disabled` flag under install-global `external/cliproxy/auths`, not a subject setting. That auth-file flag is separate from the process off switch below. Meta Muse uses the same device-code management path as Grok (`meta-auth-url`).
 

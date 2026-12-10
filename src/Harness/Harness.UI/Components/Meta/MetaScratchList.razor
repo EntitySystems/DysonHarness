@@ -1,21 +1,16 @@
 @namespace Harness.UI.Components.Meta
 @using System.Globalization
 @using DysonHarness
-@using Harness.UI.UiHost
-@implements IDisposable
-@inject IDysonMetaScratchFileRepository Scratch
-@inject DysonUiHost Host
-@inject DysonMessageBus Bus
 
 <div class="meta-scratch-list">
     <div class="sidebar__section-label meta-scratch-list__label">Scratch <span class="meta-scratch-list__count">@_files.Count</span></div>
 
-    @if (!string.IsNullOrEmpty(_error))
+    @if (!string.IsNullOrEmpty(Error))
     {
-        <div class="error-banner">@_error</div>
+        <div class="error-banner">@Error</div>
     }
 
-    @if (_files.Count == 0 && string.IsNullOrEmpty(_error))
+    @if (_files.Count == 0 && string.IsNullOrEmpty(Error))
     {
         <div class="meta-scratch-list__empty">
             <p class="meta-scratch-list__empty-title">No scratch files yet</p>
@@ -42,7 +37,7 @@
                         @(string.IsNullOrWhiteSpace(file.Title) ? "Untitled" : file.Title)
                     </div>
                     <div class="meta-scratch-row__meta">
-                        <span class="meta-scratch-row__size">@FormatSize(file.ContentLength)</span>
+                        <span class="meta-scratch-row__size">@FormatSize(file.Chars)</span>
                         <span class="meta-scratch-row__time mono">@FormatRelative(file.UpdatedUtc)</span>
                     </div>
                 </div>
@@ -118,80 +113,29 @@
 </DysonTransition>
 
 @code {
-    [Parameter] public Guid WorkDirectoryId { get; set; }
+    /// <summary>Scratch files in display order (the host decides the order).</summary>
+    [Parameter] public IReadOnlyList<ScratchFileSummaryDto> Items { get; set; } = [];
 
-    private IReadOnlyList<DysonMetaScratchFile> _files = [];
-    private DysonMetaScratchFile? _menuFile;
+    /// <summary>Load or action error the host page owns; shown as a banner.</summary>
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback<ScratchFileSummaryDto> OnOpen { get; set; }
+
+    /// <summary>Move a file to a zero-based position. The host refreshes <see cref="Items"/> afterwards.</summary>
+    [Parameter] public EventCallback<(ScratchFileSummaryDto File, int ToPosition)> OnMove { get; set; }
+
+    /// <summary>Hard delete (no archive); confirmed in the menu first. The host refreshes <see cref="Items"/> afterwards.</summary>
+    [Parameter] public EventCallback<ScratchFileSummaryDto> OnDelete { get; set; }
+
+    private IReadOnlyList<ScratchFileSummaryDto> _files => Items;
+    private ScratchFileSummaryDto? _menuFile;
     private bool _confirmDelete;
     private double _menuX;
     private double _menuY;
     private ElementReference _menuBackdropEl;
-    private string? _error;
     private bool _busy;
-    private Guid? _subscribedWorkDirectoryId;
-    private IDisposable? _sub;
 
-    protected override void OnParametersSet()
-    {
-        if (WorkDirectoryId == _subscribedWorkDirectoryId)
-            return;
-
-        DisposeSubscription();
-        _subscribedWorkDirectoryId = WorkDirectoryId;
-        SubscribeIfNeeded();
-    }
-
-    protected override Task OnParametersSetAsync() => RefreshAsync();
-
-    public async Task RefreshAsync()
-    {
-        _error = null;
-        if (WorkDirectoryId == Guid.Empty)
-        {
-            _files = [];
-            return;
-        }
-
-        var list = await Scratch.ListAsync(WorkDirectoryId);
-        if (list.IsError)
-        {
-            _error = list.Error;
-            return;
-        }
-
-        _files = list.Value;
-    }
-
-    private void SubscribeIfNeeded()
-    {
-        if (WorkDirectoryId == Guid.Empty)
-            return;
-
-        var sub = Bus.Subscribe<DysonMetaScratchFilesChangedEvent>(
-            DysonBusScopes.WorkDirectory(WorkDirectoryId),
-            OnScratchChanged);
-        if (sub.IsSuccess)
-            _sub = sub.Value;
-    }
-
-    private void OnScratchChanged(DysonMetaScratchFilesChangedEvent evt) => _ = InvokeAsync(async () =>
-    {
-        if (evt.WorkDirectoryId != WorkDirectoryId)
-            return;
-
-        await RefreshAsync();
-        StateHasChanged();
-    });
-
-    private void DisposeSubscription()
-    {
-        _sub?.Dispose();
-        _sub = null;
-    }
-
-    public void Dispose() => DisposeSubscription();
-
-    private Task OnRowKeyDown(KeyboardEventArgs e, DysonMetaScratchFile file, int index)
+    private Task OnRowKeyDown(KeyboardEventArgs e, ScratchFileSummaryDto file, int index)
     {
         if (e.Key == "Enter")
             return OpenAsync(file);
@@ -208,18 +152,15 @@
         return Task.CompletedTask;
     }
 
-    private async Task OpenAsync(DysonMetaScratchFile file)
+    private async Task OpenAsync(ScratchFileSummaryDto file)
     {
         if (_busy)
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var opened = await Host.OpenMetaScratchFileAsync(file.Id, WorkDirectoryId);
-            if (opened.IsError)
-                _error = opened.Error;
+            await OnOpen.InvokeAsync(file);
         }
         finally
         {
@@ -227,7 +168,7 @@
         }
     }
 
-    private void OnContextMenu(MouseEventArgs e, DysonMetaScratchFile file)
+    private void OnContextMenu(MouseEventArgs e, ScratchFileSummaryDto file)
     {
         _menuX = e.ClientX;
         _menuY = e.ClientY;
@@ -273,25 +214,16 @@
         return -1;
     }
 
-    /// <summary>Move, then publish; the scratch-changed subscriber refreshes the list.</summary>
-    private async Task MoveAsync(DysonMetaScratchFile file, int toPosition)
+    private async Task MoveAsync(ScratchFileSummaryDto file, int toPosition)
     {
         CloseMenu();
         if (_busy)
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var moved = await Scratch.MoveAsync(file.Id, WorkDirectoryId, toPosition);
-            if (moved.IsError)
-            {
-                _error = moved.Error;
-                return;
-            }
-
-            PublishChanged(file.Id);
+            await OnMove.InvokeAsync((file, toPosition));
         }
         finally
         {
@@ -299,36 +231,23 @@
         }
     }
 
-    /// <summary>Hard delete (no archive). Confirm happens in the menu before this runs.</summary>
-    private async Task DeleteAsync(DysonMetaScratchFile file)
+    /// <summary>Confirm happens in the menu before this runs.</summary>
+    private async Task DeleteAsync(ScratchFileSummaryDto file)
     {
         CloseMenu();
         if (_busy)
             return;
 
         _busy = true;
-        _error = null;
         try
         {
-            var deleted = await Scratch.DeleteAsync(file.Id, WorkDirectoryId);
-            if (deleted.IsError)
-            {
-                _error = deleted.Error;
-                return;
-            }
-
-            PublishChanged(file.Id);
+            await OnDelete.InvokeAsync(file);
         }
         finally
         {
             _busy = false;
         }
     }
-
-    private void PublishChanged(long id) =>
-        Bus.Publish(
-            DysonBusScopes.WorkDirectory(WorkDirectoryId),
-            new DysonMetaScratchFilesChangedEvent(WorkDirectoryId, id));
 
     private static string FormatSize(int chars)
     {

@@ -96,6 +96,26 @@ window.dysonWorkdir = {
         localStorage.setItem("dyson-workdir", id);
       else
         localStorage.removeItem("dyson-workdir");
+      // Picking a local work directory ends the remote restore (plan 468 Q10).
+      localStorage.removeItem("dyson-workdir-remote");
+    } catch {
+      // Ignore quota / private mode failures.
+    }
+  },
+  /** "{peerId}:{workDirectoryId}" of the last open remote Meta page; startup tries it for 5 s. */
+  getRemote: function () {
+    try {
+      return localStorage.getItem("dyson-workdir-remote");
+    } catch {
+      return null;
+    }
+  },
+  setRemote: function (value) {
+    try {
+      if (value)
+        localStorage.setItem("dyson-workdir-remote", value);
+      else
+        localStorage.removeItem("dyson-workdir-remote");
     } catch {
       // Ignore quota / private mode failures.
     }
@@ -339,31 +359,113 @@ window.dysonChat = {
     var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
     return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
   },
-  /** Bind a passive scroll listener once; updates el._dysonStick synchronously. */
-  attach: function (el, thresholdPx) {
+  /**
+   * Bind the pin listeners once; el._dysonStick is the "pinned to bottom" flag.
+   * Any user scroll up unpins at once, however small: wheel up, touch drag down, PageUp/Home/ArrowUp
+   * in the feed, or a scrollTop drop we did not cause (scrollbar drag, keys elsewhere). Only a scroll
+   * that ends within thresholdPx of the bottom re-pins. Our own scrolls only ever go down.
+   * follow true: a ResizeObserver on el and its children keeps a pinned feed at the bottom
+   * whenever content or the viewport resizes, including growth with no Blazor render.
+   * Unpinned, nothing moves the view; native scroll anchoring holds it when content above changes.
+   */
+  attach: function (el, thresholdPx, follow) {
     if (!el || el._dysonChatBound) return;
     el._dysonChatBound = true;
     el._dysonStick = true;
+    el._dysonTop = el.scrollTop;
+    el._dysonH = el.scrollHeight;
+    el._dysonCH = el.clientHeight;
     var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
     var self = this;
+    // Not when the feed cannot move up, or an inner scroller (code block, surface) takes the gesture.
+    var unpin = function (target) {
+      if (el.scrollTop <= 0) return;
+      for (var t = target; t && t !== el; t = t.parentElement) {
+        if (t.scrollTop > 0 && t.scrollHeight > t.clientHeight) return;
+      }
+      el._dysonStick = false;
+      self.syncJump(el);
+    };
     el.addEventListener(
       "scroll",
       function () {
-        // A smooth jump-to-bottom is in flight: the intermediate positions are far from the
-        // bottom, so keep following until it lands (or the user takes over below).
-        if (el._dysonSeek) {
-          if (el.scrollTop >= el._dysonSeek - 1 || self.isNearBottom(el, threshold)) el._dysonSeek = 0;
+        // A drop of 1px+ with no layout change is the user. A drop alongside a height change can be a
+        // clamp or scroll anchoring; wheel/touch/key intent above covers user scrolls during growth.
+        var prev = el._dysonTop;
+        var prevH = el._dysonH;
+        var up = el.scrollTop <= prev - 1 && (el._dysonDrag || (el.scrollHeight === prevH && el.clientHeight === el._dysonCH));
+        el._dysonTop = el.scrollTop;
+        el._dysonH = el.scrollHeight;
+        el._dysonCH = el.clientHeight;
+        if (up) el._dysonStick = false;
+        // Re-pin on a user scroll down into the threshold, or when a clamp left the view at the very
+        // bottom. Scroll anchoring moves scrollTop by exactly the growth above the view, so a move
+        // no larger than the height change is not the user.
+        else if ((el.scrollTop - prev > el.scrollHeight - prevH && el.scrollTop > prev && self.isNearBottom(el, threshold)) || self.isNearBottom(el, 1))
           el._dysonStick = true;
-          return;
-        }
-        el._dysonStick = self.isNearBottom(el, threshold);
       },
       { passive: true }
     );
-    el.addEventListener("scrollend", function () { el._dysonSeek = 0; }, { passive: true });
-    ["wheel", "touchstart", "pointerdown", "keydown"].forEach(function (type) {
-      el.addEventListener(type, function () { el._dysonSeek = 0; }, { passive: true });
-    });
+    // Intent, before the scroll event lands: a resize in between must not snap the view back.
+    // A wheel down near the bottom re-pins even when the feed is already at max (no scroll event).
+    el.addEventListener(
+      "wheel",
+      function (e) {
+        if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // pinch-zoom, sideways swipe
+        if (e.deltaY < 0) unpin(e.target);
+        else if (e.deltaY > 0 && self.isNearBottom(el, threshold)) el._dysonStick = true;
+      },
+      { passive: true }
+    );
+    // Scrollbar drag (pointerdown on the scroller itself): its drops count even while content grows.
+    el.addEventListener(
+      "pointerdown",
+      function (e) {
+        if (e.target !== el) return;
+        el._dysonDrag = true;
+        window.addEventListener("pointerup", function () { el._dysonDrag = false; }, { once: true });
+      },
+      { passive: true }
+    );
+    el.addEventListener("touchstart", function (e) { el._dysonTouchY = e.touches[0].clientY; }, { passive: true });
+    el.addEventListener(
+      "touchmove",
+      function (e) {
+        var y = e.touches[0].clientY;
+        if (y > el._dysonTouchY) unpin(e.target); // finger down = content up
+        el._dysonTouchY = y;
+      },
+      { passive: true }
+    );
+    el.addEventListener(
+      "keydown",
+      function (e) {
+        var t = e.target;
+        if (e.defaultPrevented || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+        if (e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || e.key === "Up") unpin(t);
+      },
+      { passive: true }
+    );
+    if (follow === true && typeof ResizeObserver === "function") {
+      var ro = new ResizeObserver(function () {
+        if (el._dysonStick) el.scrollTop = el.scrollHeight;
+        else if (self.isNearBottom(el, 1)) el._dysonStick = true; // a shrink/clamp left it at the bottom
+        // Fresh baselines: an unpinned feed gets no scroll events while it grows.
+        el._dysonTop = el.scrollTop;
+        el._dysonH = el.scrollHeight;
+        el._dysonCH = el.clientHeight;
+        self.syncJump(el);
+      });
+      ro.observe(el);
+      for (var i = 0; i < el.children.length; i++) ro.observe(el.children[i]);
+      // Blazor swaps the empty state for the list (and back): observe new children too.
+      new MutationObserver(function (records) {
+        records.forEach(function (r) {
+          r.addedNodes.forEach(function (n) { if (n.nodeType === 1) ro.observe(n); });
+          r.removedNodes.forEach(function (n) { if (n.nodeType === 1) ro.unobserve(n); });
+        });
+      }).observe(el, { childList: true });
+    }
   },
   /**
    * Floating "scroll to latest" button for a feed: toggles .is-visible straight from the scroll
@@ -378,22 +480,23 @@ window.dysonChat = {
     btn.addEventListener("click", function () { self.jumpToBottom(el); });
     this.syncJump(el);
   },
-  /** Visible only when the feed overflows and is scrolled up past the threshold. */
+  /** Visible only while unpinned and away from the bottom (a pinned feed is about to follow). */
   syncJump: function (el) {
     var btn = el && el._dysonJump;
     if (!btn) return;
     btn.classList.toggle(
       "is-visible",
-      el.scrollHeight > el.clientHeight && !this.isNearBottom(el, el._dysonJumpPx)
+      el._dysonStick === false && el.scrollHeight > el.clientHeight && !this.isNearBottom(el, el._dysonJumpPx)
     );
   },
-  /** Smooth (instant under prefers-reduced-motion) scroll to the bottom; re-pins stick so new content is followed. */
+  /**
+   * Smooth (instant under prefers-reduced-motion) scroll to the bottom; re-pins so new content is
+   * followed. The smooth scroll only moves down, so it never reads as a user scroll up.
+   */
   jumpToBottom: function (el) {
     if (!el) return;
     el._dysonStick = true;
-    var max = el.scrollHeight - el.clientHeight;
-    // Only while a scroll will actually happen; at max there is no scroll event to clear it.
-    el._dysonSeek = el.scrollTop < max - 1 ? max : 0;
+    this.syncJump(el);
     var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
   },
@@ -401,9 +504,10 @@ window.dysonChat = {
     if (el) el._dysonStick = !!value;
   },
   /**
-   * Only scrolls when stick is true. Programmatic scroll keeps stick true via the listener.
-   * instant true: pin stick, jump now, then once more on the next frame so images, code
-   * blocks, and fonts that grow scrollHeight after the first paint do not leave the log short.
+   * Only scrolls when pinned. Programmatic scroll goes down, so the listener keeps it pinned.
+   * instant true (entry, session switch, the user sent a message): re-pin, jump now, then once more
+   * on the next frame so images, code blocks, and fonts that grow scrollHeight after the first paint
+   * do not leave the log short.
    */
   scrollToBottom: function (el, instant) {
     if (!el) return;
@@ -416,15 +520,6 @@ window.dysonChat = {
     requestAnimationFrame(function () {
       self.scrollToBottom(el);
     });
-  },
-  /**
-   * Remember whether the user is near the bottom, before a render grows the log.
-   * Checking after the DOM update counts the new item's height as a scroll-away.
-   */
-  noteNearBottom: function (el, thresholdPx) {
-    if (!el) return;
-    var threshold = typeof thresholdPx === "number" ? thresholdPx : this.thresholdPx;
-    el._dysonStick = !!el._dysonSeek || this.isNearBottom(el, threshold);
   }
 };
 
@@ -437,23 +532,34 @@ window.dysonChat = {
   window.dysonChat.attach(el, 32);
   window.dysonChat.scrollToBottom(el);
   console.assert(el._dysonStick === true, "dysonChat: stick after scrollToBottom");
-  el.scrollTop = 0;
+  el.dispatchEvent(new Event("scroll")); // real scroll events are async; record the position now
+  var max = el.scrollTop;
+  el.scrollTop = max - 10; // a tiny scroll up, still inside the 32px re-pin threshold
   el.dispatchEvent(new Event("scroll"));
-  console.assert(el._dysonStick === false, "dysonChat: unstick on scroll away");
+  console.assert(el._dysonStick === false, "dysonChat: any scroll up unpins");
   var top = el.scrollTop;
   window.dysonChat.scrollToBottom(el);
-  console.assert(el.scrollTop === top, "dysonChat: no auto-scroll while unstuck");
-  // noteNearBottom is the pre-render decision: within 80px follows, further up holds.
+  console.assert(el.scrollTop === top, "dysonChat: no auto-scroll while unpinned");
+  el.dispatchEvent(new Event("scroll"));
+  console.assert(el._dysonStick === false, "dysonChat: still unpinned without a scroll down");
+  el.scrollTop = max;
+  el.dispatchEvent(new Event("scroll"));
+  console.assert(el._dysonStick === true, "dysonChat: scrolling back to the bottom re-pins");
+  // Growth below a pinned feed (no scroll up) keeps following.
+  el.firstChild.style.height = "800px";
+  el.dispatchEvent(new Event("scroll"));
+  console.assert(el._dysonStick === true, "dysonChat: growth is not a scroll-away");
+  window.dysonChat.scrollToBottom(el);
   var maxTop = el.scrollHeight - el.clientHeight;
-  el.scrollTop = maxTop - 40;
-  window.dysonChat.noteNearBottom(el, 80);
+  console.assert(el.scrollTop === maxTop, "dysonChat: follow growth while pinned");
+  el.dispatchEvent(new Event("scroll"));
+  el.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+  console.assert(el._dysonStick === false, "dysonChat: wheel up unpins before the scroll lands");
+  window.dysonChat.scrollToBottom(el, true);
+  console.assert(el._dysonStick === true, "dysonChat: instant re-pins");
+  el.dispatchEvent(new Event("scroll"));
   el.scrollTop = 0;
-  window.dysonChat.scrollToBottom(el);
-  console.assert(el.scrollTop === maxTop, "dysonChat: follow a decision taken near the bottom");
-  el.scrollTop = 0;
-  window.dysonChat.noteNearBottom(el, 80);
-  window.dysonChat.scrollToBottom(el);
-  console.assert(el.scrollTop === 0, "dysonChat: hold a decision taken while scrolled up");
+  el.dispatchEvent(new Event("scroll"));
   var jump = document.createElement("button");
   window.dysonChat.bindJump(el, jump, 80);
   console.assert(jump.classList.contains("is-visible"), "dysonChat: jump shown when scrolled up");

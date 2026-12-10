@@ -20,6 +20,14 @@ public class DysonEmbeddedRuntimeInstallerTests
         Assert.Equal(root, Path.GetDirectoryName(runtimes));
     }
 
+    [Fact]
+    public void GetBaseDirectory_override_wins_as_full_path_and_blank_falls_back()
+    {
+        Assert.Equal(Path.GetFullPath("smoke-root"), DysonAppPaths.GetBaseDirectory("smoke-root"));
+        Assert.Equal(DysonAppPaths.GetBaseDirectory(null), DysonAppPaths.GetBaseDirectory("  "));
+        Assert.NotEqual(Path.GetFullPath("smoke-root"), DysonAppPaths.GetBaseDirectory(null));
+    }
+
     [Theory]
     [InlineData("windows", "https://nodejs.org/dist/v24.19.0/node-v24.19.0-win-x64.zip", "node/v24.19.0/node-v24.19.0-win-x64/node.exe")]
     [InlineData("osx", "https://nodejs.org/dist/v24.19.0/node-v24.19.0-darwin-x64.tar.gz", "node/v24.19.0/node-v24.19.0-darwin-x64/bin/node")]

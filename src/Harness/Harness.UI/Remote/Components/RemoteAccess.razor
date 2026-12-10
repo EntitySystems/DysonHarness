@@ -87,7 +87,7 @@
                         {
                             <tr class="@(device.RevokedUtc is null ? null : "remote-access__row--revoked")">
                                 <td>@device.Name</td>
-                                <td>@device.Platform</td>
+                                <td>@(device.Platform == "desktop" ? "🖥 PC" : device.Platform)</td>
                                 <td>@FormatUtc(device.CreatedUtc)</td>
                                 <td>@(device.LastSeenUtc is { } seen ? FormatUtc(seen) : "never")</td>
                                 <td>

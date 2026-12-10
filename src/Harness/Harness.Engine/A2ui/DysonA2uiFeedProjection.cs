@@ -90,6 +90,25 @@ public sealed class DysonA2uiFeedProjection
             ? null
             : turn.A2uiSurface;
 
+    /// <summary>
+    /// The host-derived question card (C34c) the phone draws on <paramref name="turn"/>, or null: a voice utterance, an embedded
+    /// question, no question, a build failure, or a rendered bound form (that form is the card). A stub (failed bound create)
+    /// keeps its <see cref="DysonA2uiSurface.LastError"/> on the derived card, as the desktop shows it.
+    /// </summary>
+    public DysonA2uiSurface? QuestionCardFor(DysonAgentTurn turn, int index, bool voiceInput)
+    {
+        if (voiceInput || turn.UserQuestion is not { } question || IsEmbedded(turn)
+            || SurfaceFor(turn, index, voiceInput) is { Components.Count: > 0 })
+        {
+            return null;
+        }
+
+        var built = DysonA2uiQuestionCard.Build(question);
+        if (built.IsError)
+            return null;
+        return turn.A2uiSurface is { LastError: { } error } ? built.Value with { LastError = error } : built.Value;
+    }
+
     /// <summary>Each QuestionSlot id of <paramref name="surface"/> with its question; null means withdrawn or unknown.</summary>
     public IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedFor(DysonA2uiSurface surface)
     {

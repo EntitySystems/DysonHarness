@@ -3,6 +3,7 @@
 @using Harness.UI.UiHost
 @implements IDisposable
 @using Harness.UI.Components.Meta
+@using Harness.UI.Components.Meta.Agents
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
 
@@ -24,6 +25,10 @@
             <span class="subagent-card__icon @icon.ColorClass"
                   style="--subagent-mode-icon: url('@icon.Url')"
                   aria-hidden="true"></span>
+            @if (_state is not null)
+            {
+                <AgentStatusBadge Cue="DysonAgentCardText.Cue(_state.Status, _state.IsRunning)" />
+            }
         </span>
         <div class="subagent-card__text">
             <div class="subagent-card__title">

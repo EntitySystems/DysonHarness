@@ -43,6 +43,7 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonSpeechWakeNameEntity> SpeechWakeNames => Set<DysonSpeechWakeNameEntity>();
     public DbSet<DysonRemoteDeviceEntity> RemoteDevices => Set<DysonRemoteDeviceEntity>();
     public DbSet<DysonRemotePairingRequestEntity> RemotePairingRequests => Set<DysonRemotePairingRequestEntity>();
+    public DbSet<DysonRemotePeer> RemotePeers => Set<DysonRemotePeer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -521,6 +522,15 @@ public sealed class DysonDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(x => x.DeviceId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<DysonRemotePeer>(e =>
+        {
+            e.ToTable("remote_peers");
+            e.HasKey(x => x.PeerId);
+            e.Property(x => x.Name).IsRequired();
+            e.Property(x => x.LastHost).IsRequired();
+            e.Property(x => x.Fingerprint).IsRequired();
         });
 
         // SQLite materializes DateTime as Unspecified. One converter stamps Kind=Utc on

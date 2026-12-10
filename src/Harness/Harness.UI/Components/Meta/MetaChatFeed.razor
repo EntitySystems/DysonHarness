@@ -5,6 +5,7 @@
 @using Harness.UI.Components.Shared
 @using Harness.UI.UiHost
 @using Harness.UI.Markdown
+@implements IAsyncDisposable
 @inject IJSRuntime Js
 
 <div @ref="_feedEl" class="meta-chat-feed @(DockVisible ? "has-dock" : null)" role="log" aria-label="Meta agent transcript" aria-live="polite">
@@ -101,7 +102,7 @@
                                              Surface="surface"
                                              TurnId="item.TurnId!.Value"
                                              Live="_live.Contains(item.Key)"
-                                             Busy="_a2ui.IsBusy(surface.SurfaceId)"
+                                             Busy="_a2ui.IsBusy(surface!.SurfaceId)"
                                              Error="@_a2ui.ErrorFor(surface.SurfaceId)"
                                              OnAction="RaiseA2uiActionAsync"
                                              OnOpen="onOpen"
@@ -140,9 +141,11 @@
                             @for (var i = 0; i < item.Actions.Count; i++)
                             {
                                 var index = i;
+                                var blocked = ActionDisabledReason?.Invoke(item, index);
                                 <button type="button"
                                         class="btn"
-                                        disabled="@busy"
+                                        disabled="@(busy || blocked is not null)"
+                                        title="@blocked"
                                         @onclick="() => InvokeActionAsync(item, index)">@item.Actions[index].Name</button>
                             }
                             @if (item.VisualizationId is Guid visualizationId)
@@ -177,6 +180,8 @@
                         style="top:@(selection.Top)px;left:@(selection.Left)px"
                         @onmousedown:preventDefault="true"
                         @onmouseup:stopPropagation="true"
+                        title="Comment on selection"
+                        aria-label="Comment on selection"
                         @onclick="CommentSelectionAsync">Comment</button>
             }
         </div>
@@ -196,13 +201,19 @@
 </button>
 
 @code {
-    /// <summary>Stick to the bottom only when the user is within this many px of it.</summary>
-    private const int NearBottomPx = 80;
+    /// <summary>
+    /// Re-pin distance (px): a user scroll down that ends this close to the bottom pins the feed again,
+    /// and the jump button hides inside it. Any user scroll up unpins at once, however small, so a
+    /// pinned feed (which follows messages, stream growth and late images) never pulls the reader back.
+    /// </summary>
+    internal const int RepinPx = 32;
 
     private ElementReference _feedEl;
     private ElementReference _jumpEl;
     private ElementReference _listEl;
     private TextCommentSelection? _selection;
+    private DotNetObjectReference<MetaChatFeed>? _self;
+    private bool _disposed;
     private bool _attached;
     private bool _entryScroll = true;
     private int _renderVersion;
@@ -218,6 +229,9 @@
 
     [Parameter] public IReadOnlyList<DysonAgentTurn> Turns { get; set; } = [];
     [Parameter] public IReadOnlyList<QueuedPrompt> Queued { get; set; } = [];
+
+    /// <summary>Prebuilt items (remote feed); when set, <see cref="Turns"/> and <see cref="Queued"/> are ignored.</summary>
+    [Parameter] public IReadOnlyList<MetaChatItem>? Items { get; set; }
     [Parameter] public bool SessionBusy { get; set; }
     [Parameter] public string EmptyMessage { get; set; } = "Tell the meta agent what to orchestrate.";
     [Parameter] public EventCallback<Guid> OnRemoveQueued { get; set; }
@@ -225,6 +239,9 @@
     [Parameter] public EventCallback<MetaChatA2uiAction> OnA2uiAction { get; set; }
     [Parameter] public EventCallback<MetaChatFuncClick> OnConversationFunc { get; set; }
     [Parameter] public EventCallback<Guid> OnOpenVisualization { get; set; }
+
+    /// <summary>Non-null text disables that action button and becomes its tooltip (remote: "Runs on host PC"). Null: all enabled.</summary>
+    [Parameter] public Func<MetaChatItem, int, string?>? ActionDisabledReason { get; set; }
 
     /// <summary>True while the pending-comments dock is visible: adds bottom scroll padding.</summary>
     [Parameter] public bool DockVisible { get; set; }
@@ -242,6 +259,31 @@
     private async Task ReadSelectionAsync()
     {
         _selection = OnCommentRequested.HasDelegate ? await TextCommentJs.ReadAsync(Js, _listEl) : null;
+        if (_selection is not null && !_disposed)
+            await TextCommentJs.WatchAsync(Js, _listEl, _self ??= DotNetObjectReference.Create(this));
+    }
+
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the list, or Esc was pressed.</summary>
+    [JSInvokable]
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
+    {
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
+            return;
+
+        _selection = null;
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_self is null)
+            return;
+
+        _self.Dispose();
+        _self = null;
+        await TextCommentJs.UnwatchAsync(Js, _listEl);
     }
 
     private Task OnListKeyUpAsync(KeyboardEventArgs e) =>
@@ -269,6 +311,10 @@
     /// The surface stays unlocked.
     /// </summary>
     public void NoteA2uiError(string surfaceId, string? error) => _a2ui.NoteError(surfaceId, error);
+
+    /// <summary>The user sent a message: re-pin to the bottom so their bubble and the reply are followed.</summary>
+    public Task PinToBottomAsync() =>
+        _attached ? DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, true).AsTask() : Task.CompletedTask;
 
     /// <summary>
     /// Last click text for a bubble, keyed by item key. Ephemeral: a reload restores buttons, not this.
@@ -337,7 +383,7 @@
     protected override void OnParametersSet()
     {
         var previous = _items.Select(i => i.Key);
-        _items = MetaChatItems.Build(Turns, Queued);
+        _items = Items ?? MetaChatItems.Build(Turns, Queued);
         var keys = new string[_items.Count];
         for (var i = 0; i < _items.Count; i++)
             keys[i] = _items[i].Key;
@@ -366,19 +412,16 @@
         if (keys.Length > 0 && !primed)
             _entryScroll = true;
         _renderVersion++;
-        // Before the render grows the log. After it, the new item's height looks like a scroll-away.
-        if (_attached && !_entryScroll)
-            _ = DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.noteNearBottom", _feedEl, NearBottomPx);
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         var attached = _attached;
-        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, NearBottomPx) is null)
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, RepinPx, true) is null)
         {
             _attached = true;
             attached = true;
-            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, NearBottomPx);
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, RepinPx);
         }
 
         if (_reveal.Count > 0)
@@ -401,8 +444,9 @@
             // (markdown, images) may still grow. Live updates stay the stick-gated jump.
             var entry = _entryScroll;
             _entryScroll = false;
-            // Stick was captured in OnParametersSet, before this render grew the log.
-            // Entry / session change passes instant and jumps regardless (commit 4094b2f).
+            // JS owns the pin (any user scroll up drops it; growth never does) and its
+            // ResizeObserver also follows late growth. Entry / session change passes
+            // instant and jumps regardless (commit 4094b2f).
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
         }
     }

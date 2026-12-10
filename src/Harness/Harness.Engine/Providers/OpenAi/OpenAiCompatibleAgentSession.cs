@@ -806,6 +806,13 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
             return result;
         }
 
+        // The paused path skips CanCompact: a turn that submitted a report never summarizes (plan 487).
+        if (!turn.CanTriggerSummarize)
+        {
+            AppendLog("compaction: skipped, turn submitted a report (pending trip kept)");
+            return result;
+        }
+
         if (!paused)
         {
             var limit = ResolveEffectiveMaxTargetContextTokens();

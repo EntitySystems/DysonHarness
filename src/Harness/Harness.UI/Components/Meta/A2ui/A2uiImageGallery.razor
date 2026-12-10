@@ -106,6 +106,8 @@
     /// <summary>Rendered inside a kit Button: plain current image, no buttons, no icon, no tooltip (the band still shows).</summary>
     [Parameter] public bool Inline { get; set; }
 
+    [CascadingParameter(Name = A2uiRemoteContext.CascadeName)] public A2uiRemoteContext? Remote { get; set; }
+
     // Clamped int formatted invariant: no agent string reaches the style.
     private string HeightPx => string.Create(CultureInfo.InvariantCulture, $"{DysonA2uiImageGallery.ClampHeight(A2uiProps.Int(Component["height"]))}px");
 
@@ -130,6 +132,17 @@
         _srcs = new string?[items.Count];
         _remoteCount = items.Count(i => i.Kind == DysonA2uiGalleryKind.Url && DysonA2uiImageGallery.IsLoadableUrl(i.Value));
         _hosts = DysonA2uiImageGallery.RemoteHosts(items);
+
+        if (Remote is { } remote)
+        {
+            for (var n = 0; n < items.Count; n++)
+            {
+                if (items[n].Kind == DysonA2uiGalleryKind.Path)
+                    (_srcs[n], _errors[n]) = remote.Media(View.TurnId, Id, items[n].Value);
+            }
+
+            return;
+        }
 
         var workRoot = Host.FocusedSessionWorkRootPath;
         // One thread-pool hop for every slide (rules_blazor_circuit); the guard below drops a stale result.
@@ -208,7 +221,9 @@
             var note = Display(n) is var (_, text, _) ? text : null;
             if (item.Kind == DysonA2uiGalleryKind.Url && remote is null)
                 note = "Private or local address, not loaded";
-            sources.Add(new A2uiSlideSource(new A2uiImageSlide(name, item.Title, caption, null, remote, null, note), _cards[n]));
+            // Remote page: a path slide has no card, only its proxy URL.
+            var preview = _cards[n] is null && item.Kind == DysonA2uiGalleryKind.Path ? _srcs[n] : null;
+            sources.Add(new A2uiSlideSource(new A2uiImageSlide(name, item.Title, caption, preview, remote, null, note), _cards[n]));
         }
 
         View.OpenGallery(Id, GalleryTitle(), sources, Math.Clamp(_index, 0, _items.Count - 1), _remoteOk);

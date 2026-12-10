@@ -134,6 +134,13 @@ public sealed class DysonJsonDynamicToolchainInterpreter
             return EvalOutcome.AsFatal(BuildSkippedFunctionFlow(call, executed: false, function: toolName), leafIsError: true);
         }
 
+        // The report path (no-summarize flag, failure strikes, report gate) keys on a top-level call (plan 487).
+        if (string.Equals(toolName, "SubmitSubagentReport", StringComparison.Ordinal))
+        {
+            _fatalError = "SubmitSubagentReport cannot run inside a toolchain; call it directly.";
+            return EvalOutcome.AsFatal(BuildSkippedFunctionFlow(call, executed: false, function: toolName), leafIsError: true);
+        }
+
         if (!_catalog.ContainsKey(toolName))
         {
             _fatalError = $"Tool '{toolName}' is not in the session catalog.";

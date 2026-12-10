@@ -91,6 +91,8 @@ Dashboard example:
 2. `RenderA2ui` with `questionId` and a form. The submit Button `action.event.context` carries `selected` (string or list, equal to choices) and optional `custom` (string). Other keys become JSON custom text when custom answers are allowed.
 3. End the turn. The answer arrives as the usual question-answer prompt.
 
+The host draws every question as an A2UI card (desktop and phones). A `questionId` form replaces that card in the chat. The question stays in Questions and notifications, and an answer from either place closes it everywhere.
+
 Button `action` needs a question-bound surface. Example (choices `["staging","prod"]`, custom allowed):
 
 ```json
@@ -105,7 +107,7 @@ Button `action` needs a question-bound surface. Example (choices `["staging","pr
 
 ## 6b. Embedding a question (QuestionSlot)
 
-The host draws every question card; rebuild it only for a different form (section 6). To place it in your layout, `PostUserQuestion`, then `RenderA2ui` without `questionId`:
+The host draws every question as an A2UI card; rebuild it only for a different form (section 6). To place it in your layout, `PostUserQuestion`, then `RenderA2ui` without `questionId`:
 
 ```json
 {"messages":[{"version":"1.0","createSurface":{"surfaceId":"review","components":[

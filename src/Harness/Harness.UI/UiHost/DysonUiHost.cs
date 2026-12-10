@@ -9082,18 +9082,6 @@ public sealed class DysonUiHost : IAsyncDisposable
     }
 }
 
-/// <summary>
-/// Queued composer prompt preview for the active session.
-/// <paramref name="Text"/> is the typed words only (never paths or URLs).
-/// <paramref name="HasAttachments"/> is true when the turn has images or a non-empty
-/// <see cref="DysonAgentTurn.HiddenInstruction"/>, so an attachment-only row still renders.
-/// </summary>
-public readonly record struct QueuedPrompt(
-    Guid Id,
-    string FirstLine,
-    string Text,
-    bool HasAttachments = false);
-
 /// <summary>Pending composer image (JPEG after compress) shown as a dismissible thumbnail.</summary>
 public sealed record PendingComposerImage(
     Guid Id,

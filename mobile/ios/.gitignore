@@ -1,0 +1,5 @@
+DysonRemote.xcodeproj/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/

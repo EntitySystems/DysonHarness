@@ -19,6 +19,8 @@
     <div class="session-list__header">
         <div class="sidebar__section-label">Sessions</div>
         <div class="btn-row session-list__actions">
+        @if (AllowNew)
+        {
         <button type="button"
                 class="btn btn-primary btn-icon"
                 title="New session"
@@ -26,6 +28,7 @@
                 @onclick="OnNewAsync">
             <img src="icons/plus.svg" alt="" />
         </button>
+        }
         <button type="button"
                 class="btn btn-ghost btn-icon"
                 title="Refresh"
@@ -33,6 +36,8 @@
                 @onclick="OnRefreshAsync">
             <img src="icons/refresh.svg" alt="" />
         </button>
+        @if (!ReadOnly)
+        {
         <button type="button"
                 class="btn btn-ghost btn-icon session-list__clear"
                 title="Delete inactive sessions"
@@ -41,6 +46,7 @@
                 @onclick="OnDeleteInactiveClickAsync">
             <img src="icons/trash.svg" alt="" />
         </button>
+        }
         </div>
     </div>
 
@@ -75,6 +81,8 @@
                             @session.AgentMode · @session.Status · @session.LastActivityUtc.ToLocalTime().ToString("g")
                         </span>
                     </button>
+                    @if (!ReadOnly)
+                    {
                     <button type="button"
                             class="btn btn-ghost btn-icon list-item__delete"
                             title="@(session.HasWorktree ? "Merge or delete this session's worktree before deleting the session." : "Delete session")"
@@ -84,6 +92,7 @@
                             @onclick:stopPropagation="true">
                         <img src="icons/trash.svg" alt="" />
                     </button>
+                    }
                 </div>
             }
         }
@@ -100,6 +109,12 @@
     [Parameter] public EventCallback OnDeleteInactive { get; set; }
     [Parameter] public EventCallback OnRefresh { get; set; }
     [Parameter] public EventCallback OnOpenMetaAgent { get; set; }
+
+    /// <summary>False hides the New session button (remote read-only list).</summary>
+    [Parameter] public bool AllowNew { get; set; } = true;
+
+    /// <summary>True hides delete and delete-inactive (remote read-only list).</summary>
+    [Parameter] public bool ReadOnly { get; set; }
 
     private bool HasDeletableSessions =>
         Sessions.Any(s =>

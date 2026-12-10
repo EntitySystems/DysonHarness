@@ -18,4 +18,12 @@ public static class TextCommentJs
 
     public static async Task ClearAsync(IJSRuntime js) =>
         await DysonCircuitJs.InvokeVoidAsync(js, "dysonTextComment.clear");
+
+    /// <summary>Arms the JS watcher after a non-null read: it calls <c>SelectionGone</c> on <paramref name="owner"/> once when the selection is lost or Esc is pressed.</summary>
+    public static async Task WatchAsync<T>(IJSRuntime js, ElementReference root, DotNetObjectReference<T> owner)
+        where T : class =>
+        await DysonCircuitJs.InvokeVoidAsync(js, "dysonTextComment.watch", root, owner);
+
+    public static async Task UnwatchAsync(IJSRuntime js, ElementReference root) =>
+        await DysonCircuitJs.InvokeVoidAsync(js, "dysonTextComment.unwatch", root);
 }

@@ -272,11 +272,11 @@ public class DysonAppUpdateTests
         Assert.Equal("DysonHarness-2026.11.167-osx-arm64.pkg", arm.AssetName);
         Assert.Equal("https://example.invalid/arm64.pkg", arm.DownloadUrl);
 
-        var x64 = DysonGitHubReleaseClient.SelectNewestRelease(
-            json, "preview", DysonGitHubReleaseClient.MacPkgAssetSuffix(DysonGitHubReleaseClient.MacX64Rid));
-        Assert.NotNull(x64);
-        Assert.Equal("2026.11.168", x64.TagName);
-        Assert.Equal("DysonHarness-2026.11.168-osx-x64.pkg", x64.AssetName);
+        // Intel is no longer published: osx-x64 is not a pkg rid, and a release without an x64 pkg selects nothing.
+        Assert.True(DysonGitHubReleaseClient.IsMacPkgRid("osx-arm64"));
+        Assert.False(DysonGitHubReleaseClient.IsMacPkgRid("osx-x64"));
+        Assert.Null(DysonGitHubReleaseClient.SelectNewestRelease(
+            json.Replace("osx-x64", "osx-gone"), "preview", "-osx-x64.pkg"));
     }
 
     [Fact]

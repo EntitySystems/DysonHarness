@@ -22,7 +22,8 @@
           "question": "Which environment?",
           "choices": ["staging", "production"],
           "multiSelect": false,
-          "allowCustomAnswer": true
+          "allowCustomAnswer": true,
+          "card": {"surfaceId":"dyson_question_7c8d9e0f1a2b4c3d8e4f5a6b7c8d9e0f","questionId":"7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f","components":[{"id":"root","component":"Card","child":"body"},{"id":"body","component":"Column","children":["title","choices","custom","submit"]},{"id":"title","component":"Text","text":"Which environment?","variant":"h5"},{"id":"choices","component":"ChoicePicker","options":[{"label":"staging","value":"staging"},{"label":"production","value":"production"}],"value":{"@path":"/selected"},"variant":"mutuallyExclusive","displayStyle":"checkbox"},{"id":"custom","component":"TextField","label":"Other","value":{"@path":"/custom"},"variant":"longText"},{"id":"submit","component":"Button","child":"submit_label","variant":"primary","action":{"event":{"name":"answer","context":{"selected":{"@path":"/selected"},"custom":{"@path":"/custom"}}}}},{"id":"submit_label","component":"Text","text":"Submit answer"}],"dataModel":{"selected":[],"custom":""},"revision":855233008}
         },
         { "id": "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a", "withdrawn": true }
       ]

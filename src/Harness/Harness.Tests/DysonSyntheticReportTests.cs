@@ -70,6 +70,32 @@ public class DysonSyntheticReportTests
     }
 
     [Fact]
+    public async Task FullSummarize_in_flight_prompt_does_not_reopen_reported_child()
+    {
+        // Plan 487 incident: a turn-end summary after the report reopened the child to Active (unpersisted)
+        // and the watch then sent a false ChildReportReminder.
+        var parent = new StubSession();
+        var child = new StubSession(DysonAgentModes.MetaAgentDrone);
+        parent.RegisterForTest(child);
+
+        var report = await child.SubmitSubagentReportAsync("done").ConfigureAwait(false);
+        Assert.True(report.IsSuccess, report.IsError ? report.Error : null);
+        Assert.Equal(DysonSessionStatus.Completed, child.Status);
+
+        using (child.BeginInFlightPrompt(DysonFullSummarizeFlow.CreateTurn()))
+            Assert.Equal(DysonSessionStatus.Completed, child.Status);
+
+        await child.ApplyChildReportWatchAsync().ConfigureAwait(false);
+        Assert.Equal(0, child.ChildReportRemindersSent);
+        Assert.False(child.HasPendingTurn);
+        Assert.Equal(DysonSessionStatus.Completed, child.Status);
+
+        // A real prompt (parent inject) still reopens.
+        using (child.BeginInFlightPrompt(DysonAgentSession.CreateNormalTurn("more work")))
+            Assert.Equal(DysonSessionStatus.Active, child.Status);
+    }
+
+    [Fact]
     public async Task Idle_child_is_reminded_twice_then_synthesized()
     {
         var parent = new StubSession();
