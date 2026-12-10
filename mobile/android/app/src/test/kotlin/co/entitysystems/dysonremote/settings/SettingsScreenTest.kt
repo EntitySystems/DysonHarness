@@ -1,6 +1,8 @@
 package co.entitysystems.dysonremote.settings
 
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -25,13 +27,13 @@ class SettingsScreenTest {
 
     private var keep: Boolean? = null
     private var interval: Int? = null
-    private var back = 0
+    private var closed = 0
 
-    private fun show(settings: AppSettings = AppSettings(), system: SettingsSystem = SettingsSystem()) {
+    private fun show(settings: AppSettings? = AppSettings(), system: SettingsSystem = SettingsSystem()) {
         compose.setContent {
             DysonTheme {
                 SettingsScreen(
-                    settings = settings, system = system, onBack = { back++ },
+                    settings = settings, system = system, onClose = { closed++ },
                     onKeepConnected = { keep = it }, onAutoReconnect = {}, onInterval = { interval = it },
                     onNotifyAttention = {}, onExactAlarm = {}, onNotifications = {}, onBattery = {},
                 )
@@ -44,8 +46,16 @@ class SettingsScreenTest {
         show()
         listOf("S12", "S12.a", "S12.b", "S12.b1", "S12.b2", "S12.b3", "S12.b5", "S12.c", "S12.c1", "S12.c2").forEach { compose.onNodeWithTag(it).assertExists() }
         listOf("S12.b4", "S12.c3").forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
-        compose.onNodeWithTag("S12.a.back").performClick()
-        assertEquals(1, back)
+        compose.onNodeWithTag("S12.a.close").assertExists().assert(hasContentDescription("Close")).performClick()
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun theSheetShowsALoaderUntilTheSettingsAreRead() {
+        show(settings = null)
+        compose.onNodeWithTag("S12.a").assertExists()
+        compose.onNodeWithText("Loading…").assertExists()
+        compose.onNodeWithTag("S12.b1").assertDoesNotExist()
     }
 
     @Test

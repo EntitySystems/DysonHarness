@@ -24,12 +24,13 @@ class NavSmokeTest {
     }
 
     @Test
-    fun settingsOpensFromTheOverflowAndBackReturnsToHosts() {
+    fun settingsSheetOpensFromTheOverflowAndCloseReturnsToHosts() {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("S1").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("S1.a.overflow").performClick()
         compose.onNodeWithTag("S1.a.settings").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("S12").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("S12.a.back").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("S12.a.close").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("S12").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag("S1").assertExists()
     }
 }

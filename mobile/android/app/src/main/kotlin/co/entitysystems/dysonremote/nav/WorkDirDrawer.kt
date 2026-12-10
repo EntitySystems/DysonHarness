@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -17,11 +18,13 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -139,8 +142,8 @@ private fun Modifier.edgeDragToOpen(enabled: Boolean, onOpen: () -> Unit): Modif
 }
 
 /**
- * S11: stateless drawer sheet. S11.a header (host name), S11.b work directory rows (current one selected and checked),
- * S11.c All sessions, S11.d Switch desktop. [openFailed] shows S0.b above the list (Retry picks it again).
+ * S11: stateless drawer sheet. S11.a header (host name, top-right S11.a.settings cog that opens the S12 sheet), S11.b work directory
+ * rows (current one selected and checked), S11.c All sessions, S11.d Switch desktop. [openFailed] shows S0.b above the list (Retry picks it again).
  */
 @Composable
 internal fun WorkDirDrawerSheet(
@@ -152,18 +155,25 @@ internal fun WorkDirDrawerSheet(
     onPick: (WorkDirectoryDto) -> Unit,
     onAllSessions: () -> Unit,
     onHosts: () -> Unit,
+    onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     ModalDrawerSheet(modifier = modifier.testTag("S11")) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 16.dp).testTag("S11.a")) {
-            Text(
-                hostName,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(stringResource(R.string.workdirs_title), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // The cog's 48 dp target is centred on the host name's line: the text block starts 10 dp lower than the button.
+        Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 12.dp, top = 6.dp, bottom = 16.dp).testTag("S11.a")) {
+            Column(Modifier.weight(1f).padding(top = 10.dp)) {
+                Text(
+                    hostName,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(stringResource(R.string.workdirs_title), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onSettings, modifier = Modifier.testTag("S11.a.settings")) {
+                Icon(Icons.Outlined.Settings, contentDescription = stringResource(R.string.settings_title))
+            }
         }
         if (openFailed != null) ErrorRow(stringResource(R.string.common_server_error), { onPick(openFailed) })
         LazyColumn(Modifier.weight(1f, fill = false).testTag("S11.b")) {

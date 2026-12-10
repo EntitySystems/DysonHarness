@@ -22,13 +22,13 @@ S1 --hosts_enter_address--> S2 --manual_fp_matches--> S3
 S3 --accepted--> S4 (replaces S3)
 S4 --row (OpenMetaSession, C25)--> S6 Meta root (stack reset to [S6])
 S6 Meta root --S6.a.menu--> S11 (left drawer) --S11.b row--> S6 Meta root of that directory (stack reset)
-S11 --S11.c--> S5 (push)     S11 --S11.d--> S1 (stack reset)
+S11 --S11.c--> S5 (push)     S11 --S11.d--> S1 (stack reset)     S11 --S11.a.settings--> S12 (sheet over S6; drawer closes)
 S5 --Meta row--> S6 Meta root (stack reset)     S5 --other row--> S6 (push)
 S10 --agent card or nested row--> S6 read-only agent log (push; back returns to the Meta root)
 S4/S5/S6 --revoked | identity changed | api mismatch--> S8.a | S8.b | S8.c (replaces everything above S1)
 S8.a --blocked_pair_again--> S3     S8.b --blocked_forget_and_pair--> S3 (after wipe)
 S8.* --blocked_back_hosts--> S1     S1 --overflow hosts_about--> S9 (sheet)
-S1 --overflow hosts_settings--> S12     S12 --back--> S1
+S1 --overflow hosts_settings--> S12 (sheet over S1)     S12 --back | swipe down | close--> the screen under it
 S4 --workdirs_switch_host--> S1
 (cold start keeps [S1, S4(host)]; picking a directory then resets the stack to the Meta root, so back from the Meta root leaves the app)
 S6 --S6.g--> S10 (Meta root only; panel over S6; back closes the panel)
@@ -213,8 +213,8 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - Accessibility: each card and row reads as one item. The status is spoken as text and set as the state description on the dot. Spinners are hidden from screen readers. Tabs expose the selected state. List refreshes are not announced, so pushes do not spam the screen reader. Targets are at least 48 dp / 44 pt.
 - Layout: on compact widths the panel is a modal side panel from the end edge (scrim, back closes). On wide widths (840 dp and up) it is a permanent pane on the end side, toggled by S6.g. Reduced motion skips the slide animation.
 
-**S11 Work directory drawer** (F31), a start-side modal drawer over the Meta root S6, opened by S6.a.menu. Closing: scrim tap (the scrim is the TalkBack-reachable dismiss, "Close navigation menu"), swipe toward the start edge, system back (closes the drawer first), or choosing a row (S11.b, S11.c, S11.d closes it, then navigates). A drag from the start edge opens it too (F54): a 32 dp wide, 200 dp tall strip (S6.a.edge, vertically centred, Meta root only) opens the drawer once the drag passes 24 dp and excludes itself from the system back gesture (Android honours at most 200 dp of exclusion per edge; the rest of the left edge and the whole end edge still go back). Drags elsewhere, e.g. inside A2UI carousels or tables, never open it; taps and vertical scrolls that start in the strip still reach the chat. Not offered while the Meta panel (S10) is open. Reduced motion snaps instead of sliding. The sheet is not composed while closed.
-- **S11.a Header.** The host name (heading) and `workdirs_title`.
+**S11 Work directory drawer** (F31), a start-side modal drawer over the Meta root S6, opened by S6.a.menu. Closing: scrim tap (the scrim is the TalkBack-reachable dismiss, "Close navigation menu"), swipe toward the start edge, system back (closes the drawer first), or choosing a row (S11.b, S11.c, S11.d, S11.a.settings closes it, then navigates or opens the sheet). A drag from the start edge opens it too (F54): a 32 dp wide, 200 dp tall strip (S6.a.edge, vertically centred, Meta root only) opens the drawer once the drag passes 24 dp and excludes itself from the system back gesture (Android honours at most 200 dp of exclusion per edge; the rest of the left edge and the whole end edge still go back). Drags elsewhere, e.g. inside A2UI carousels or tables, never open it; taps and vertical scrolls that start in the strip still reach the chat. Not offered while the Meta panel (S10) is open. Reduced motion snaps instead of sliding. The sheet is not composed while closed.
+- **S11.a Header.** The host name (heading) and `workdirs_title`; trailing, aligned with the host name, a Settings cog icon button (S11.a.settings, outlined settings icon, label `settings_title`, 48 dp target; F60). It closes the drawer and opens the S12 sheet over the Meta root.
 - **S11.b Work directories.** The host's directories in the S4 order. The current one is selected and also shows a check (`drawer_current`), so selection is never color alone. Tapping another one calls `OpenMetaSession` and resets the stack to that directory's Meta root. While opening it shows a progress badge (S11.b.opening) and ignores taps. A failure shows S0.b above the list with `common_retry`.
 - **S11.c All sessions** (`drawer_all_sessions`). Pushes S5 for the current directory (an S5 already on the stack is popped back to instead of duplicated).
 - **S11.d Switch desktop** (`workdirs_switch_host`). Resets the stack to S1.
@@ -227,10 +227,10 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
   - The desktop is older: `blocked_update_desktop_title` and `blocked_update_desktop_body`. No primary.
   - Secondary for both: `blocked_back_hosts`.
 
-**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. Settings live on S12 (F34), reached from the S1 overflow.
+**S9 About** (sheet from S1) (F4). `about_title`, `about_version` ("Version {1} (api {2})"), `about_licenses` (a plain licenses screen), and `common_close`. Settings live on S12 (F34), reached from the S1 overflow or the S11 cog (F60).
 
-**S12 Settings** (full screen pushed from the S1 overflow `hosts_settings`) (F34). Tasks: keep me connected, set how often it retries, control notifications. There is no primary action: rows apply immediately (no Save, no snackbars). The screen content is one column capped at 600 dp and centered on wide windows. Persisted in DataStore `settings.json`. S12.b2–b4 behaviour is wired in plan 443 B3, S12.c in B4.
-- **S12.a Top bar.** `settings_title` ("Settings") with back.
+**S12 Settings** (F34, F60), a slide-up modal bottom sheet, the same presentation as S13.dir / S13.scratch: fully expanded (no half state), drag handle, dismissed by swiping down, the scrim, system back or the close button; it returns to the screen under it. Opened from the S1 overflow `hosts_settings` or the S11 header cog (S11.a.settings, which closes the drawer first). There is no full-screen Settings route. Open state survives rotation. Tasks: keep me connected, set how often it retries, control notifications. There is no primary action: rows apply immediately (no Save, no snackbars). The sheet content is one column capped at 600 dp and centered on wide windows. Persisted in DataStore `settings.json`. S12.b2–b4 behaviour is wired in plan 443 B3, S12.c in B4.
+- **S12.a Header.** `settings_title` ("Settings", a heading) with a trailing close button (`common_close`). A loader (`common_loading`) shows under it until the stored settings are read.
 - **S12.b Connection section** (`settings_section_connection`, a heading).
   - **S12.b1** Switch `settings_keep_connected` ("Stay connected in the background"), supporting `settings_keep_connected_body`. Default on.
   - **S12.b2** Switch `settings_auto_reconnect` ("Reconnect automatically"), supporting `settings_auto_reconnect_body`. Default on. Disabled when S12.b1 is off; the supporting text then reads `settings_requires_keep_connected`.
@@ -268,7 +268,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S14.h Error.** Inline S0.b with Retry; the text and attachments are kept. Messages: host unreachable; `401` "This phone was unpaired"; `404` or unknown method "Update Dyson on your PC to share files"; `400` "The PC rejected this file"; `413` too large; `429` rate-limited; the server's message otherwise. A retry does not re-upload files that already uploaded (unless the server says `upload_not_found`).
 - Native rendering: Android `Scaffold` + `TopAppBar`, `ExposedDropdownMenuBox` pickers, `OutlinedTextField`, `LazyColumn` rows, `LinearProgressIndicator`; iOS (todo) a Share Extension `UIHostingController` with a SwiftUI `Form` (`Picker`s, `TextField(axis: .vertical)`, `List`, `ProgressView`).
 
-**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39, F53, F55 · S11 F31, F54 · S12 F34, F35, F36, F37, F41 · S6.d10 F44 · S13 F45, F46 · S14 F47 · S6.k F48–F52 (S6.k1–S6.k4 included; plan 464 S13 rows reuse). F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
+**S-id → F-id map.** S0.a F14 · S1 F1, F2, F4, F12 · S1.a F33, F34 · S2 F3, F5 · S3 F7–F10 · S4 F15, F31 · S4.d F37 · S5 F16, F18 · S6 F14, F17–F19, F24, F25, F26–F30, F31, F32, F38, F40, F42, F43 · S7 F20, F29 · S8.a F13 · S8.b F6 · S8.c F4 · S9 F4 · S10 F25, F32, F39, F53, F55 · S11 F31, F54, F60 · S12 F34, F35, F36, F37, F41, F60 · S6.d10 F44 · S13 F45, F46 · S14 F47 · S6.k F48–F52 (S6.k1–S6.k4 included; plan 464 S13 rows reuse). F5 and F11 have no screen of their own (pinning and storage). F21 and F22 apply to every screen. F23 has no screen.
 
 ## Native rendering (Android vs iOS)
 
@@ -285,9 +285,9 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Pull to refresh | `PullToRefreshBox` | `.refreshable` |
 | Status dot, queued pill, chips | `Box` dot + `Badge` / `AssistChip` | `Circle` + capsule `Text` / `.badge` |
 | Agent started chip (S6.d7) | `AssistChip` with a leading icon | small bordered capsule `Button` with a `Label` (`.buttonStyle(.bordered)`, `.controlSize(.small)`) |
-| Settings (S12) | `LargeTopAppBar` + `LazyColumn` of `ListItem`s with `Switch` (thumb icon), interval in an `AlertDialog` with radio rows | `Form` with `Section`s, `Toggle`, and a `Picker` |
+| Settings (S12) | `ModalBottomSheet` (`skipPartiallyExpanded`, like S13.dir / S13.scratch) with a title row + close `IconButton`, then a `LazyColumn` of `ListItem`s with `Switch` (thumb icon), interval in an `AlertDialog` with radio rows | `Form` with `Section`s, `Toggle`, and a `Picker` |
 | Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
-| Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
+| Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar; header Settings cog `IconButton` (`Icons.Outlined.Settings`) | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
 | Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |
 | Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
 | Agent card (S10.c1) | `Surface` card; status badge drawn on a `Canvas` (rotating ring via `rememberInfiniteTransition`) | `GroupBox`-style row; badge from SF Symbols or a `Shape`, ring rotation off under Reduce Motion |
