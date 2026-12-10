@@ -1,0 +1,218 @@
+import Foundation
+import Observation
+
+/// S6 / S7 state of one conversation: Subscribe, load the newest page, follow `TurnUpserted` by id-replace; after every reconnect
+/// Subscribe first, then `GetConversation(sinceTurnId:)` so nothing is lost (docs/remote/README.md catch-up).
+/// The view drives it: `.task(id: supervisor.epoch) { await model.run() }` and `model.stop()` when it goes away.
+@Observable @MainActor
+final class ConversationModel {
+    static let pageSize = 50
+
+    let sessionId: String
+    let isMetaRoot: Bool
+    let workDirName: String?
+    /// The session title when the route knew it (a classic session); nil falls back to the agent mode.
+    let sessionTitle: String?
+
+    /// The turns and optimistic sends. Mutated through the model's methods; settable only so tests can seed it.
+    var store = ConversationStore()
+    /// True until the first load finishes (success or failure).
+    private(set) var loading = true
+    /// The first load or the (re)subscribe failed: the view shows the retry state when there is nothing to show.
+    private(set) var error = false
+    private(set) var loadingOlder = false
+    /// From `SessionStatus`; nil = unknown, derive from the last turn.
+    private(set) var busy: Bool?
+    private(set) var queuedCount = 0
+    /// Question ids whose `AnswerQuestion` is in flight / whose last answer failed.
+    private(set) var submitting: Set<String> = []
+    private(set) var questionErrors: Set<String> = []
+
+    let composer: ComposerModel
+    let modelPicker: ModelPickerModel
+
+    @ObservationIgnored private let supervisor: ConnectionSupervisor
+    @ObservationIgnored private let bus: AppEventBus
+    @ObservationIgnored private var cards: [String: QuestionCardModel] = [:]
+
+    init(
+        supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String?, title: String?,
+        newId: @escaping () -> String = { UUID().uuidString }
+    ) {
+        self.supervisor = supervisor
+        self.bus = bus
+        self.sessionId = sessionId
+        self.isMetaRoot = isMetaRoot
+        self.workDirName = workDirName
+        self.sessionTitle = title
+        let repo: @MainActor () -> RemoteRepository? = { [weak supervisor] in supervisor?.repository }
+        composer = ComposerModel(sessionId: sessionId, repository: repo, newId: newId)
+        modelPicker = ModelPickerModel(sessionId: sessionId, repository: repo)
+        composer.host = self
+    }
+
+    // MARK: Derived
+
+    var turns: [TurnDto] { store.turns }
+    var pending: [PendingSend] { store.pending }
+    var hasMore: Bool { store.hasMore }
+    /// Before the first `SessionStatus`, a trailing unfinished turn is the only busy signal.
+    var isBusy: Bool { busy ?? (store.turns.last.map { $0.completedUtc == nil } ?? false) }
+    var feed: [FeedEntry] { Feed.entries(turns: store.turns, pending: store.pending, isMetaRoot: isMetaRoot) }
+    var title: String { conversationTitle(isMetaRoot: isMetaRoot, title: sessionTitle, agentMode: "", workDirName: workDirName) }
+    var isEmpty: Bool { store.turns.isEmpty && store.pending.isEmpty }
+    /// The empty state needs a finished load; the error state only when nothing is held.
+    var showsError: Bool { error && store.turns.isEmpty }
+
+    // MARK: Lifecycle
+
+    /// Runs until cancelled (the view's task, restarted on every epoch change = reconnect). The subscription to the session
+    /// topic is made before `GetConversation` so no push between the page and the stream is lost.
+    func run() async {
+        let events = bus.subscribe(Topics.session(sessionId))
+        await resync()
+        for await e in events {
+            if Task.isCancelled { return }
+            handle(e)
+        }
+    }
+
+    /// Retry from the error state.
+    func retry() async { await resync() }
+
+    /// The screen is gone: the server stops pushing this session to us (the last owner's Unsubscribe only).
+    func stop() {
+        guard let repo = supervisor.repository else { return }
+        let id = sessionId
+        Task { try? await repo.unsubscribe(id, owner: self) }
+    }
+
+    private func handle(_ e: HubEvent) {
+        switch e {
+        case .turnUpserted(let sid, let turn) where sid == sessionId:
+            apply([turn])
+        case .sessionStatus(let sid, let s) where sid == sessionId:
+            busy = s.isBusy
+            queuedCount = s.queuedCount
+        default:
+            break
+        }
+    }
+
+    private func apply(_ turns: [TurnDto]) {
+        store.apply(turns)
+        for t in turns { if let q = t.question { cards[q.id]?.update(q) } }
+    }
+
+    func resync() async {
+        // A status from before the drop is stale: fall back to the derived busy flag until the next SessionStatus.
+        busy = nil
+        queuedCount = 0
+        guard let repo = supervisor.repository else {
+            loading = false
+            error = true
+            return
+        }
+        do { try await repo.subscribe(sessionId, owner: self) } catch {
+            if Task.isCancelled { return }
+            loading = false
+            self.error = true
+            return
+        }
+        error = false
+        Task { await modelPicker.load() }
+        guard var since = store.catchUpCursor else { return await loadNewest(repo, replace: false) }
+        while !Task.isCancelled {
+            do {
+                let r = try await repo.getConversation(sessionId, sinceTurnId: since)
+                apply(r.turns)
+                loading = false
+                guard r.hasMore, let last = r.turns.last else { return }
+                since = last.id
+            } catch let e as HubError where e.isUnknownTurn {
+                return await loadNewest(repo, replace: true)
+            } catch {
+                loading = false
+                return
+            }
+        }
+    }
+
+    private func loadNewest(_ repo: RemoteRepository, replace: Bool) async {
+        do {
+            let r = try await repo.getConversation(sessionId, limit: Self.pageSize)
+            if replace { store.replace(with: r.turns, hasMore: r.hasMore) } else { store.apply(r.turns); store.hasMore = r.hasMore }
+            for t in r.turns { if let q = t.question { cards[q.id]?.update(q) } }
+            loading = false
+            error = false
+        } catch {
+            loading = false
+            if store.turns.isEmpty { self.error = true }
+        }
+    }
+
+    /// The older-history loader row.
+    func loadOlder() async {
+        guard let oldest = store.turns.first, store.hasMore, !loadingOlder, let repo = supervisor.repository else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        if let r = try? await repo.getConversation(sessionId, beforeTurnId: oldest.id, limit: Self.pageSize) {
+            store.prepend(older: r.turns, hasMore: r.hasMore)
+        }
+    }
+
+    // MARK: Questions (S7)
+
+    /// The card state of `q` (created on first use, kept while the conversation lives).
+    func card(for q: QuestionDto) -> QuestionCardModel {
+        if let c = cards[q.id] { return c }
+        let c = QuestionCardModel(question: q)
+        cards[q.id] = c
+        return c
+    }
+
+    /// Submit: shown as answered at once; "already answered" refetches that turn; any other failure unlocks with an error.
+    func submit(questionId: String, selected: [String], customText: String?) async {
+        guard !submitting.contains(questionId) else { return }
+        let custom = customText.flatMap { $0.isBlank ? nil : $0 }
+        submitting.insert(questionId)
+        questionErrors.remove(questionId)
+        cards[questionId]?.lock()
+        func failed() {
+            submitting.remove(questionId)
+            questionErrors.insert(questionId)
+            cards[questionId]?.fail()
+        }
+        guard let repo = supervisor.repository else { return failed() }
+        do {
+            try await repo.answerQuestion(sessionId, questionId: questionId, selected: selected, customText: custom)
+            let answer = QuestionAnswerDto(selected: selected, customText: custom, answeredUtc: ISO8601DateFormatter().string(from: Date()))
+            store.setAnswer(answer, questionId: questionId)
+            if let q = store.turnHolding(questionId: questionId)?.question { cards[questionId]?.update(q) }
+            submitting.remove(questionId)
+        } catch let e as HubError where e.isAlreadyAnswered {
+            // Answered elsewhere first (desktop or another phone): show the stored answer instead of an error.
+            guard let turnId = store.turnHolding(questionId: questionId)?.id,
+                  let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) else { return failed() }
+            apply(r.turns)
+            submitting.remove(questionId)
+            questionErrors.remove(questionId)
+        } catch {
+            failed()
+        }
+    }
+
+    /// Demotes the composer's Send while an unanswered card is the primary action of the visible feed.
+    func updatePrimary(visibleIds: [String]) {
+        let id = lowestVisibleOpenQuestion(visibleIds: visibleIds, turns: store.turns, submitting: submitting)
+        composer.sendDemoted = id != nil
+    }
+}
+
+extension ConversationModel: ComposerHost {
+    func addPending(_ p: PendingSend) { store.addPending(p) }
+    func sendAccepted(_ clientMessageId: String, _ result: SendPromptResult) { store.markAccepted(clientMessageId, result) }
+    func sendFailed(_ clientMessageId: String) { store.markFailed(clientMessageId) }
+    func removePending(_ clientMessageId: String) { store.removePending(clientMessageId) }
+    func pendingSend(_ clientMessageId: String) -> PendingSend? { store.pending.first { $0.clientMessageId == clientMessageId } }
+}

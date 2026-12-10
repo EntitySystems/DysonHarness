@@ -1,7 +1,15 @@
 import SwiftUI
 
-/// Root of the app: S1 Hosts with the LAYOUT navigation graph. S2 and S9 are sheets; S3, S4 and S8 are routes.
+/// Root of the app: S1 Hosts with the LAYOUT navigation graph. S2 and S9 are sheets; S3, S4, S5, S6 and S8 are routes; the S11
+/// drawer is a leading overlay panel with a scrim over the stack (SwiftUI has no modal drawer).
 public struct AppRootView: View {
+    /// The open S11 drawer: the Meta root it was opened from.
+    private struct Drawer {
+        let hostId: String
+        let workDir: WorkDirectoryDto
+        let model: WorkDirDrawerModel
+    }
+
     private enum Sheet: String, Identifiable {
         case manual, about
         var id: String { rawValue }
@@ -12,7 +20,9 @@ public struct AppRootView: View {
     @State private var hosts: HostsModel
     @State private var path: [Route]
     @State private var sheet: Sheet?
+    @State private var drawer: Drawer?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
     public init() {
@@ -27,6 +37,8 @@ public struct AppRootView: View {
         case "pairing": path = [.pairing(hostId: "studio")]
         case "waiting": path = [.pairing(hostId: "studio", autoStart: true)]
         case "workdirs": path = [.workDirs(hostId: "office")]
+        case "sessions": path = [.sessions(hostId: "office", workDir: Self.fakeW1)]
+        case "meta": path = NavStack.metaRootStack(hostId: "office", workDir: Self.fakeW1, sessionId: "meta-w1")
         case "manual": sheet = .manual
         case "about": sheet = .about
         default:
@@ -38,10 +50,22 @@ public struct AppRootView: View {
         _sheet = State(initialValue: sheet)
     }
 
+    /// Work directory `w1` of the fake hub (AppEnvironment.fake), for `-DysonFakeStart sessions|meta`.
+    private static let fakeW1 = WorkDirectoryDto(id: "w1", name: "DysonHarness", path: "E:\\AIDev\\DysonHarness", lastOpenedUtc: nil)
+
     public var body: some View {
-        NavigationStack(path: $path) {
-            HostsView(model: hosts, onOpen: { path.append($0) }, onEnterAddress: { sheet = .manual }, onAbout: { sheet = .about })
-                .navigationDestination(for: Route.self, destination: destination)
+        ZStack(alignment: .leading) {
+            NavigationStack(path: $path) {
+                HostsView(model: hosts, onOpen: { path.append($0) }, onEnterAddress: { sheet = .manual }, onAbout: { sheet = .about })
+                    .navigationDestination(for: Route.self, destination: destination)
+            }
+            if let drawer {
+                scrim.transition(.opacity).zIndex(1)
+                drawerPanel(drawer)
+                    .containerRelativeFrame(.horizontal) { w, _ in min(320, w * 0.85) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                    .zIndex(2)
+            }
         }
         .sheet(item: $sheet) { s in
             switch s {
@@ -61,11 +85,15 @@ public struct AppRootView: View {
             if path != [route] { path = [route] }
         }
         .onChange(of: path) { old, path in
+            drawer = nil // every navigation (a drawer choice, S8) closes the drawer
             if path.isEmpty { hosts.merge() }
-            // Leaving S4 by Back or swipe ends the connection like "Switch desktop"; S8 replacing S4 keeps it for its actions.
-            let onS4 = { (p: [Route]) -> Bool in p.contains { if case .workDirs = $0 { true } else { false } } }
-            let onS8 = { (p: [Route]) -> Bool in p.contains { if case .blocked = $0 { true } else { false } } }
-            if onS4(old), !onS4(path), !onS8(path), supervisor.hostId != nil { supervisor.disconnect(reason: .hosts) }
+            // Leaving the connected screens (S4 / S5 / S6) for S1 by Back, swipe or "Switch desktop" ends the connection; S4 -> Meta
+            // root keeps it, and S8 replacing them keeps it for its actions.
+            let connected = { (p: [Route]) -> Bool in
+                p.contains { switch $0 { case .workDirs, .sessions, .conversation: true; default: false } }
+            }
+            let onS8 = path.contains { if case .blocked = $0 { true } else { false } }
+            if connected(old), !connected(path), !onS8, supervisor.hostId != nil { supervisor.disconnect(reason: .hosts) }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -90,10 +118,11 @@ public struct AppRootView: View {
             }
         case .workDirs(let id):
             if let host = env.hosts.host(id: id) {
-                WorkDirsPlaceholderView(host: host, supervisor: supervisor) {
-                    supervisor.disconnect(reason: .hosts)
-                    path = []
-                }
+                WorkDirsView(
+                    host: host, supervisor: supervisor,
+                    onOpenMeta: { dir, meta in path = NavStack.metaRootStack(hostId: id, workDir: dir, sessionId: meta.id) },
+                    onUnsupported: { path.append(.sessions(hostId: id, workDir: $0)) },
+                    onSwitchHost: { path = [] })
             }
         case .blocked(let id, let reason):
             BlockedView(reason: reason, onPrimary: { blockedPrimary(id, reason) }, onBack: {
@@ -101,7 +130,65 @@ public struct AppRootView: View {
                 path = []
             })
             .navigationBarBackButtonHidden()
+        case .sessions(let id, let workDir):
+            if let host = env.hosts.host(id: id) {
+                SessionsView(supervisor: supervisor, bus: env.bus, workDir: workDir, hostName: host.name) { s in
+                    if s.isMetaAgent {
+                        path = NavStack.metaRootStack(hostId: id, workDir: workDir, sessionId: s.id)
+                    } else {
+                        path.append(.conversation(hostId: id, workDir: workDir, sessionId: s.id, isMetaRoot: false, title: SessionsView.title(s)))
+                    }
+                }
+                .onAppear { supervisor.connect(to: host.endpoint) }
+            }
+        case .conversation(let id, let workDir, let sessionId, let isMetaRoot, let title):
+            if let host = env.hosts.host(id: id) {
+                ConversationDestination(
+                    supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDir.name, title: title,
+                    hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil)
+                .id(sessionId)
+                .onAppear { supervisor.connect(to: host.endpoint) }
+                // The Meta root is the stack root (LAYOUT): no Back, and hiding it also disables the swipe back to S1.
+                .navigationBarBackButtonHidden(isMetaRoot)
+            }
         }
+    }
+
+    // MARK: S11 drawer
+
+    private var drawerAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.25) }
+
+    private func openDrawer(hostId: String, workDir: WorkDirectoryDto) {
+        let model = WorkDirDrawerModel(supervisor: supervisor, currentWorkDirId: workDir.id)
+        withAnimation(drawerAnimation) { drawer = Drawer(hostId: hostId, workDir: workDir, model: model) }
+    }
+
+    private func closeDrawer() {
+        withAnimation(drawerAnimation) { drawer = nil }
+    }
+
+    /// Dimmed scrim over the stack: a tap closes the drawer; VoiceOver reaches it as a close button.
+    private var scrim: some View {
+        Color.black.opacity(0.45)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture(perform: closeDrawer)
+            .accessibilityElement()
+            .accessibilityLabel(L("common_close")) // ponytail: Android says "Close navigation menu"; no shared key yet
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { closeDrawer() }
+            .accessibilityIdentifier("S11.scrim")
+    }
+
+    /// The leading S11 panel; every choice navigates, and the path change closes the drawer.
+    private func drawerPanel(_ d: Drawer) -> some View {
+        WorkDirDrawerView(
+            model: d.model, hostName: env.hosts.host(id: d.hostId)?.name ?? "",
+            onOpened: { dir, meta in path = NavStack.metaRootStack(hostId: d.hostId, workDir: dir, sessionId: meta.id) },
+            onUnsupported: { path = NavStack.pushSessions(path, hostId: d.hostId, workDir: $0) },
+            onAllSessions: { path = NavStack.pushSessions(path, hostId: d.hostId, workDir: d.workDir) },
+            onSwitchHost: { path = [] },
+            onClose: closeDrawer)
     }
 
     private func replaceTop(with route: Route) {
@@ -137,5 +224,28 @@ public struct AppRootView: View {
         case .updateDesktop:
             break
         }
+    }
+}
+
+/// S6 route wrapper: owns the route's `ConversationModel` in `@State`, so it survives re-renders of the stack.
+private struct ConversationDestination: View {
+    let supervisor: ConnectionSupervisor
+    let hostName: String
+    let onMenu: (() -> Void)?
+    @State private var model: ConversationModel
+
+    init(
+        supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String, title: String?,
+        hostName: String, onMenu: (() -> Void)?
+    ) {
+        self.supervisor = supervisor
+        self.hostName = hostName
+        self.onMenu = onMenu
+        _model = State(initialValue: ConversationModel(
+            supervisor: supervisor, bus: bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDirName, title: title))
+    }
+
+    var body: some View {
+        ConversationView(model: model, supervisor: supervisor, hostName: hostName, onMenu: onMenu)
     }
 }

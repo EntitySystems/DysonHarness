@@ -6,6 +6,8 @@ struct PairedRow: Identifiable, Equatable {
     var host: KnownHost
     var online: Bool
     var identityChanged: Bool
+    /// Paired, but the token is gone (wiped after a revoke): the status line says `hosts_needs_pairing`; a tap goes to S3.
+    var needsPairing = false
     var id: String { host.id }
 }
 
@@ -58,7 +60,9 @@ final class HostsModel {
         let hosts = env.hosts.all().filter(\.isPaired).sorted { ($0.pairedUtc ?? "") > ($1.pairedUtc ?? "") }
         paired = hosts.map { h in
             let d = found[h.id]
-            return PairedRow(host: h, online: d != nil, identityChanged: d?.fp.map { !Fingerprint.matches($0, h.fingerprint) } ?? false)
+            return PairedRow(
+                host: h, online: d != nil, identityChanged: d?.fp.map { !Fingerprint.matches($0, h.fingerprint) } ?? false,
+                needsPairing: env.tokens.load(hostId: h.id) == nil)
         }
         let ids = Set(hosts.map(\.id))
         onNetwork = discovery.hosts.filter { !ids.contains($0.id) }

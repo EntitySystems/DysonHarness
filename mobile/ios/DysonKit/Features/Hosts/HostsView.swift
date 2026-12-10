@@ -71,7 +71,7 @@ struct HostsView: View {
                 Section { deniedCard }
             }
             if let name = model.unreachable {
-                Section { InlineErrorRow(message: L("pair_unreachable_title", name), onRetry: model.retryDiscovery) }
+                Section { InlineErrorRow(message: L("hosts_resolve_failed", name), onRetry: model.retryDiscovery) }
             }
             if !model.paired.isEmpty {
                 Section {
@@ -96,7 +96,8 @@ struct HostsView: View {
     /// Local network permission denied (physical device only): open the app's Settings page or enter the address.
     private var deniedCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(L("hosts_discovery_failed"), systemImage: "wifi.slash")
+            Label(L("hosts_local_network_denied"), systemImage: "wifi.slash")
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(L("hosts_settings")) {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -185,6 +186,7 @@ struct HostsView: View {
     }
 
     private func statusLine(_ row: PairedRow) -> String {
+        if row.needsPairing { return L("hosts_needs_pairing") }
         let status = L(row.online ? "hosts_online" : "hosts_offline")
         guard let s = row.host.pairedUtc, let date = try? Date(s, strategy: .iso8601) else { return status }
         return "\(status) · \(date.formatted(.relative(presentation: .named)))"

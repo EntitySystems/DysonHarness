@@ -52,7 +52,9 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S1.c On this network section.** Header `hosts_on_network` with a scanning indicator. Rows show the name and `ver`. An incompatible host shows the chip `hosts_incompatible`; tapping it opens S8.c.
 - **S1.d Empty state** (no paired hosts and none found). `hosts_empty_title` ("Looking for Dyson on this network…"), `hosts_empty_body` (tips: same Wi-Fi, desktop Settings › Remote access on), action `hosts_enter_address`.
 - Actions: primary is tapping a row. Secondary: Enter address (top bar) and Forget (row overflow).
-- Error: discovery failed shows S0.b with `hosts_discovery_failed`.
+- Error: discovery failed shows S0.b with `hosts_discovery_failed`. A discovered host that cannot be resolved shows S0.b with `hosts_resolve_failed` ("Couldn't reach {1} on this network. Try again or enter its address.").
+- Local network access denied (iOS only; Android has no such permission): an inline card with `hosts_local_network_denied`, then `hosts_settings` (opens the app's system Settings page) and `hosts_enter_address`.
+- A paired host whose token is gone (wiped after a revoke) shows `hosts_needs_pairing` as its status line; tapping it goes to S3.
 
 **S2 Manual entry** (sheet over S1) (F3, F5)
 - **S2.a Address step.**
@@ -91,7 +93,7 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 **S4 Work directories** (F15)
 - **S4.a Top bar.** Title is the host name, subtitle `workdirs_title`. Trailing `workdirs_switch_host`.
 - **S4.b** S0.a.
-- **S4.c List.** Most recently opened first. Each row: the name (headline), the path middle-ellipsized (supporting), and the relative last-opened time (trailing). Pull to refresh.
+- **S4.c List.** No section header. Most recently opened first. (iOS posts `workdirs_connected`, "Connected to {1}", as a VoiceOver announcement when S4 becomes connected; nothing visible.) Each row: the name (headline), the path middle-ellipsized (supporting), and the relative last-opened time (trailing). Pull to refresh.
 - **S4.d Notification rationale card** (F37). An inline card under S4.b, shown only when the system says a rationale applies for the notification permission (Android 13+), once after the first connect while `notifPromptShown` is false: `notif_rationale` ("Get notified when an agent asks you something.") with `notif_not_now` and `notif_allow`. Either action sets `notifPromptShown`; Allow then opens the system permission dialog. No snackbar. When no rationale applies, the system dialog opens directly and the card is not shown. S12.c1 is the way back.
 - Empty: `workdirs_empty_title` and `workdirs_empty_body` ("Open a folder in Dyson on the desktop.").
 - Primary: tap a row. It calls `OpenMetaSession` (C25, find-or-create the Meta root for that directory), shows a progress indicator on the row (S4.c.opening) while other taps are ignored, then resets the stack to the Meta root S6. A failure shows S0.b above the list with `common_retry` (Retry opens the same directory) and keeps the list (F31).
@@ -287,7 +289,7 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Agent started chip (S6.d7) | `AssistChip` with a leading icon | small bordered capsule `Button` with a `Label` (`.buttonStyle(.bordered)`, `.controlSize(.small)`) |
 | Settings (S12) | `ModalBottomSheet` (`skipPartiallyExpanded`, like S13.dir / S13.scratch) with a title row + close `IconButton`, then a `LazyColumn` of `ListItem`s with `Switch` (thumb icon), interval in an `AlertDialog` with radio rows | `Form` with `Section`s, `Toggle`, and a `Picker` |
 | Sheets (S2, S9) | `ModalBottomSheet` | `.sheet` + `.presentationDetents` |
-| Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar; header Settings cog `IconButton` (`Icons.Outlined.Settings`) | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
+| Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar; header Settings cog `IconButton` (`Icons.Outlined.Settings`) | custom leading overlay panel with a dimmed scrim over the `NavigationStack` (a modal drawer; `NavigationSplitView` is a sidebar, not a drawer, on iPhone); `line.3.horizontal` toolbar button |
 | Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |
 | Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
 | Agent card (S10.c1) | `Surface` card; status badge drawn on a `Canvas` (rotating ring via `rememberInfiniteTransition`) | `GroupBox`-style row; badge from SF Symbols or a `Shape`, ring rotation off under Reduce Motion |

@@ -1,0 +1,72 @@
+import Foundation
+import Testing
+@testable import DysonKit
+
+struct FeedBuilderTests {
+    private func turn(_ json: [String: JSONValue]) throws -> TurnDto {
+        var o = json
+        o["kind"] = o["kind"] ?? .string("Normal")
+        o["startedUtc"] = .string("2026-12-06T08:00:00Z")
+        return try JSONValue.object(o).decoded(TurnDto.self)
+    }
+
+    private func turnEntries(_ e: [FeedEntry]) -> [FeedTurn] { e.compactMap { if case .turn(let t) = $0 { t } else { nil } } }
+
+    @Test func metaFixtureRules() throws {
+        let c: ConversationDto = try TestFixtures.decode("hub-conversation-meta")
+        let e = Feed.entries(turns: c.turns, pending: [], isMetaRoot: true)
+        // turn 1: instruction bubble only; turn 2: agent text only; turn 3: bubble with 2 images; turn 4: empty instruction + 1 image.
+        #expect(e.map(\.id) == c.turns.map { "t-" + $0.id })
+        let t = turnEntries(e)
+        #expect(t[0].bubbles.map(\.text) == ["open the plan"] && t[0].agentText == nil)
+        #expect(t[1].bubbles.isEmpty && t[1].agentText == "Opened plan 446 for you.")
+        #expect(t[2].bubbles[0].imageCount == 2 && t[2].bubbles[0].images.count == 2)
+        #expect(t[3].bubbles.count == 1 && t[3].bubbles[0].text == "" && t[3].bubbles[0].imageCount == 1)
+        #expect(t.allSatisfy { $0.toolCalls == 0 })
+    }
+
+    @Test func commentsSpokenAndEmptyTurns() throws {
+        let t = [
+            try turn(["id": .string("a"), "instruction": .string(""), "comments": .array([.string("one"), .string("  "), .string("two")])]),
+            try turn(["id": .string("b"), "kind": .string("DisplayInfo"), "assistantText": .string("[spoken] hi")]),
+            try turn(["id": .string("c"), "kind": .string("DisplayInfo"), "assistantText": .string("shown")]),
+            try turn(["id": .string("d")]),
+        ]
+        let e = turnEntries(Feed.entries(turns: t, pending: [], isMetaRoot: true))
+        #expect(e.map(\.turn.id) == ["a", "c"])
+        #expect(e[0].bubbles.map(\.text) == ["one", "two"] && e[0].bubbles.allSatisfy(\.isComment))
+        #expect(e[1].agentText == "shown")
+    }
+
+    @Test func classicShowsToolChipAndNotComments() throws {
+        let c: ConversationDto = try TestFixtures.decode("hub-conversation-page")
+        let e = turnEntries(Feed.entries(turns: c.turns, pending: [], isMetaRoot: false))
+        let branch = try #require(e.first { $0.turn.id == "a7b8c9d0-e1f2-4a3b-8c5d-6e7f8091a2b3" })
+        #expect(branch.toolCalls == 2 && branch.question?.id == "11111111-2222-4333-8444-555555555555")
+        #expect(branch.question?.isOpen == true)
+        let answered = try #require(e.first { $0.turn.id == "b8c9d0e1-f2a3-4b4c-9d6e-7f8091a2b3c4" })
+        #expect(answered.question?.isOpen == false && answered.agentText == "Which platforms should I cover?")
+    }
+
+    @Test func pendingGoesLastWithStableKeys() throws {
+        let c: ConversationDto = try TestFixtures.decode("hub-conversation-minimal")
+        let e = Feed.entries(turns: c.turns, pending: [PendingSend(clientMessageId: "m1", text: "hi")], isMetaRoot: false)
+        #expect(e.last?.id == "p-m1")
+    }
+
+    @Test func primaryIsTheLowestVisibleOpenCard() throws {
+        func q(_ id: String, answered: Bool) -> JSONValue {
+            var o: [String: JSONValue] = ["id": .string(id), "question": .string("?"), "choices": .array([.string("x")])]
+            if answered { o["answer"] = .object(["selected": .array([.string("x")]), "answeredUtc": .string("2026-12-06T08:00:00Z")]) }
+            return .object(o)
+        }
+        let turns = [
+            try turn(["id": .string("a"), "question": q("qa", answered: false)]),
+            try turn(["id": .string("b"), "question": q("qb", answered: true)]),
+            try turn(["id": .string("c"), "question": q("qc", answered: false)]),
+        ]
+        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-a", "t-b", "t-c"], turns: turns, submitting: []) == "qc")
+        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-a", "t-b", "t-c"], turns: turns, submitting: ["qc"]) == "qa")
+        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-b"], turns: turns, submitting: []) == nil)
+    }
+}

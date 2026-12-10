@@ -32,4 +32,8 @@ nonisolated enum Route: Hashable, Sendable {
     case workDirs(hostId: String)
     /// S8.
     case blocked(hostId: String, reason: BlockReason)
+    /// S5: the session list of one work directory.
+    case sessions(hostId: String, workDir: WorkDirectoryDto)
+    /// S6 / S7: one conversation. `isMetaRoot` = the Meta Agent root of `workDir`; `title` is the session title when known.
+    case conversation(hostId: String, workDir: WorkDirectoryDto, sessionId: String, isMetaRoot: Bool, title: String?)
 }

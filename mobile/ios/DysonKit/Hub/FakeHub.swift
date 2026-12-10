@@ -1,0 +1,259 @@
+import Foundation
+
+/// The scripted desktop behind `RemoteRepository.fake` (`-DysonFakeMode`, UI tests, screenshots). Stateful: sending a prompt
+/// makes a running turn, a second send while busy is queued, Stop (`CancelPrompt`) ends it. Pushes go through the repository's
+/// real `route`, so the bus and the screens see them exactly like live ones. Main-actor isolated, so it is Sendable.
+///
+/// Sessions of every work directory: the Meta root `meta-<workDirId>` (idle), `s-fix-ci` (busy, 2 queued) and `s-plan` (idle).
+/// The Meta conversation holds every C26 row kind; `s-fix-ci` ends in a running turn that only Stop finishes.
+final class FakeHub {
+    private let hostId: String
+    private let workDirectories: [WorkDirectoryDto]
+    private let completionDelay: Duration
+    weak var repository: RemoteRepository?
+
+    private typealias Obj = [String: JSONValue]
+    private var turns: [String: [Obj]] = [:]
+    private var busy: Set<String> = ["s-fix-ci"]
+    private var queue: [String: [Obj]] = [:]
+    private var runToken: [String: Int] = [:]
+    private var serial = 0
+    private var currentSlug = "claude-sonnet-5-5"
+    private var currentEffort: String? = "medium"
+
+    init(hostId: String, workDirectories: [WorkDirectoryDto], completionDelay: Duration = .seconds(6)) {
+        self.hostId = hostId
+        self.workDirectories = workDirectories
+        self.completionDelay = completionDelay
+        queue["s-fix-ci"] = [
+            turn("q-1", instruction: "Also run the full suite", started: Self.at(40), cmid: "queued-1"),
+            turn("q-2", instruction: "And update the docs", started: Self.at(41), cmid: "queued-2"),
+        ]
+    }
+
+    func handle(_ target: String, _ a: [JSONValue]) async throws -> JSONValue? {
+        func text(_ i: Int) -> String? { a.indices.contains(i) ? a[i].string : nil }
+        let sid = text(0) ?? ""
+        switch target {
+        case "GetServerInfo":
+            return .object(["id": .string(hostId), "name": .string("Fake"), "ver": .string("0"), "api": .int(Int64(Contract.apiMajor))])
+        case "ListWorkDirectories":
+            return .array(workDirectories.map {
+                .object(["id": .string($0.id), "name": .string($0.name), "path": .string($0.path), "lastOpenedUtc": JSONValue.string($0.lastOpenedUtc)])
+            })
+        case "ListSessions":
+            return .array([session("meta-\(sid)"), session("s-fix-ci"), session("s-plan")])
+        case "OpenMetaSession":
+            return session("meta-\(sid)")
+        case "GetConversation":
+            return try conversation(sid, before: text(1), since: text(2), limit: a.indices.contains(3) ? a[3].int : nil)
+        case "Subscribe", "Unsubscribe":
+            return nil
+        case "SendPrompt", "SendPromptWithImages":
+            return send(sid, text: text(1) ?? "", clientMessageId: text(2), images: a.indices.contains(3) ? a[3].array?.count ?? 0 : 0)
+        case "CancelPrompt":
+            cancel(sid)
+            return nil
+        case "AnswerQuestion":
+            try answer(sid, questionId: text(1) ?? "", selected: a.indices.contains(2) ? (a[2].array ?? []).compactMap(\.string) : [], custom: text(3))
+            return nil
+        case "GetSessionModel":
+            return modelState()
+        case "SetSessionModel":
+            currentSlug = text(1) ?? currentSlug
+            currentEffort = text(2)
+            return modelState()
+        default:
+            throw HubError.server("not_in_fake_mode")
+        }
+    }
+
+    // MARK: Sessions
+
+    private func session(_ id: String) -> JSONValue {
+        let meta = id.hasPrefix("meta-")
+        var o: Obj = [
+            "id": .string(id), "agentMode": .string(meta ? "Meta Agent" : id == "s-plan" ? "Plan" : "Work"), "status": .string("Active"),
+            "isMetaAgent": .bool(meta), "isBusy": .bool(busy.contains(id)), "queuedCount": .int(Int64(queue[id]?.count ?? 0)),
+            "lastActivityUtc": .string(id == "s-fix-ci" ? "2026-12-10T09:58:12Z" : meta ? "2026-12-10T09:30:00Z" : "2026-12-08T14:20:31Z"),
+        ]
+        if meta { o["title"] = .string("Meta Agent") } else if id == "s-fix-ci" { o["title"] = .string("Fix flaky CI test") }
+        return .object(o)
+    }
+
+    // MARK: Conversation
+
+    private static func at(_ minute: Int) -> String { String(format: "2026-12-06T08:%02d:00Z", minute) }
+
+    private func now() -> String {
+        serial += 1
+        return ISO8601DateFormatter().string(from: Date().addingTimeInterval(Double(serial) * 0.001))
+    }
+
+    private func turn(
+        _ id: String, kind: String = "Normal", instruction: String? = nil, text: String? = nil, started: String, completed: String? = nil,
+        tools: Int = 0, cmid: String? = nil, images: Int = 0, comments: [String] = [], question: JSONValue? = nil
+    ) -> Obj {
+        var t: Obj = ["id": .string(id), "kind": .string(kind), "startedUtc": .string(started), "toolCallCount": .int(Int64(tools))]
+        if let instruction { t["instruction"] = .string(instruction) }
+        if let text { t["assistantText"] = .string(text) }
+        if let completed { t["completedUtc"] = .string(completed) }
+        if let cmid { t["clientMessageId"] = .string(cmid) }
+        if images > 0 { t["imageCount"] = .int(Int64(images)) }
+        if !comments.isEmpty { t["comments"] = .array(comments.map { JSONValue.string($0) }) }
+        if let question { t["question"] = question }
+        return t
+    }
+
+    private func initialTurns(_ sid: String) -> [Obj] {
+        if sid.hasPrefix("meta-") {
+            let branch: JSONValue = .object([
+                "id": .string("fq-1"), "question": .string("Which **branch** should I use?"),
+                "choices": .array([.string("dev-bleeding-edge"), .string("master")]), "multiSelect": .bool(false), "allowCustomAnswer": .bool(true),
+            ])
+            return [
+                turn("mt-1", instruction: "Summarise the open plans", text: "## Plans\n\nThere are **2** open plans. Run `BeginBuildPlan` to start one.\n\n- Part 2: sessions\n- Part 3: files",
+                     started: Self.at(1), completed: Self.at(2)),
+                turn("mt-2", instruction: "", started: Self.at(3), completed: Self.at(3), comments: ["Please keep it short", "And skip the tests"]),
+                turn("mt-3", kind: "DisplayInfo", text: "Opened plan 446 for you.", started: Self.at(4), completed: Self.at(4)),
+                turn("mt-4", kind: "DisplayInfo", text: "[spoken] Opened plan 446.", started: Self.at(5), completed: Self.at(5)),
+                turn("mt-5", instruction: "What is in these photos?", started: Self.at(6), completed: Self.at(7), images: 2),
+                turn("mt-6", text: "I need a decision before continuing.", started: Self.at(8), completed: Self.at(9), question: branch),
+            ]
+        }
+        let first = turn("ct-1", instruction: "List the failing tests", text: "Two tests fail:\n\n- `RetryTests.Backoff`\n- `HubTests.Reconnect`",
+                         started: Self.at(10), completed: Self.at(12), tools: 3)
+        return sid == "s-fix-ci" ? [first, turn("ct-2", instruction: "Fix them", text: "Looking at RetryTests.Backoff…", started: Self.at(13), tools: 1)] : [first]
+    }
+
+    private func list(_ sid: String) -> [Obj] {
+        if turns[sid] == nil { turns[sid] = initialTurns(sid) }
+        return turns[sid] ?? []
+    }
+
+    private func conversation(_ sid: String, before: String?, since: String?, limit: Int?) throws -> JSONValue {
+        let all = list(sid)
+        var page = all
+        var hasMore = false
+        if let before {
+            guard let i = all.firstIndex(where: { $0["id"]?.string == before }) else { throw HubError.server("unknown_turn") }
+            let older = Array(all[..<i])
+            page = limit.map { Array(older.suffix($0)) } ?? older
+            hasMore = page.count < older.count
+        } else if let since {
+            guard let i = all.firstIndex(where: { $0["id"]?.string == since }) else { throw HubError.server("unknown_turn") }
+            page = Array(all[i...])
+        } else if let limit {
+            page = Array(all.suffix(limit))
+            hasMore = page.count < all.count
+        }
+        return .object(["turns": .array(page.map { .object($0) }), "hasMore": .bool(hasMore)])
+    }
+
+    // MARK: Prompts
+
+    private func push(_ target: String, _ args: [JSONValue]) { repository?.route(target: target, arguments: args) }
+
+    private func pushTurn(_ sid: String, _ t: Obj) { push("TurnUpserted", [.string(sid), .object(t)]) }
+
+    private func pushStatus(_ sid: String) {
+        let isBusy = busy.contains(sid)
+        push("SessionStatus", [.string(sid), .object([
+            "status": .string("Active"), "isBusy": .bool(isBusy), "queuedCount": .int(Int64(queue[sid]?.count ?? 0)),
+        ])])
+    }
+
+    private func send(_ sid: String, text: String, clientMessageId: String?, images: Int) -> JSONValue {
+        serial += 1
+        let t = turn("new-\(serial)", instruction: text, started: now(), cmid: clientMessageId, images: images)
+        let queued = busy.contains(sid)
+        if queued {
+            queue[sid, default: []].append(t)
+            pushStatus(sid)
+        } else {
+            start(sid, t)
+        }
+        var r: Obj = ["turnId": t["id"] ?? .null, "queued": .bool(queued)]
+        if let clientMessageId { r["clientMessageId"] = .string(clientMessageId) }
+        return .object(r)
+    }
+
+    private func start(_ sid: String, _ t: Obj) {
+        var t = t
+        t["startedUtc"] = .string(now())
+        _ = list(sid)
+        turns[sid]?.append(t)
+        busy.insert(sid)
+        pushTurn(sid, t)
+        pushStatus(sid)
+        let token = (runToken[sid] ?? 0) + 1
+        runToken[sid] = token
+        let delay = completionDelay
+        Task {
+            try? await Task.sleep(for: delay)
+            self.finish(sid, token: token)
+        }
+    }
+
+    /// Completes the running turn (`reply` nil = stopped), then starts the next queued one.
+    private func completeRunning(_ sid: String, reply: Bool) {
+        guard var list = turns[sid], let i = list.lastIndex(where: { $0["completedUtc"] == nil }) else { return }
+        list[i]["completedUtc"] = .string(now())
+        if reply { list[i]["assistantText"] = .string("Done: \(list[i]["instruction"]?.string ?? "")") }
+        turns[sid] = list
+        pushTurn(sid, list[i])
+    }
+
+    private func finish(_ sid: String, token: Int) {
+        guard runToken[sid] == token else { return }
+        completeRunning(sid, reply: true)
+        if var q = queue[sid], !q.isEmpty {
+            let next = q.removeFirst()
+            queue[sid] = q
+            start(sid, next)
+        } else {
+            busy.remove(sid)
+            pushStatus(sid)
+        }
+    }
+
+    private func cancel(_ sid: String) {
+        runToken[sid] = (runToken[sid] ?? 0) + 1
+        completeRunning(sid, reply: false)
+        queue[sid] = nil
+        busy.remove(sid)
+        pushStatus(sid)
+    }
+
+    private func answer(_ sid: String, questionId: String, selected: [String], custom: String?) throws {
+        _ = list(sid)
+        guard var list = turns[sid], let i = list.firstIndex(where: { $0["question"]?["id"]?.string == questionId }),
+              case .object(var q)? = list[i]["question"] else { throw HubError.server("unknown_question") }
+        if q["answer"] != nil { throw HubError.server("HubException: question already answered") }
+        var ans: Obj = ["selected": .array(selected.map { JSONValue.string($0) }), "answeredUtc": .string(now())]
+        if let custom { ans["customText"] = .string(custom) }
+        q["answer"] = .object(ans)
+        list[i]["question"] = .object(q)
+        turns[sid] = list
+        pushTurn(sid, list[i])
+    }
+
+    // MARK: Model
+
+    private func modelState() -> JSONValue {
+        func model(_ slug: String, _ label: String, _ efforts: [String], _ def: String?) -> JSONValue {
+            var o: Obj = ["slug": .string(slug), "label": .string(label), "efforts": .array(efforts.map { JSONValue.string($0) })]
+            if let def { o["defaultEffort"] = .string(def) }
+            return .object(o)
+        }
+        let all: [(String, String, [String], String?)] = [
+            ("claude-opus-5-5", "claude-opus-5-5 · Anthropic / claude-opus-5-5", ["none", "low", "medium", "high", "xhigh"], "high"),
+            ("claude-sonnet-5-5", "claude-sonnet-5-5 · Anthropic / claude-sonnet-5-5", ["none", "low", "medium", "high"], "high"),
+            ("local-small", "Local small · Local / local-small", [], nil),
+        ]
+        let cur = all.first { $0.0 == currentSlug } ?? all[1]
+        guard case .object(var current) = model(cur.0, cur.1, cur.2, cur.3) else { return .null }
+        if let currentEffort { current["effort"] = .string(currentEffort) }
+        return .object(["current": .object(current), "models": .array(all.map { model($0.0, $0.1, $0.2, $0.3) })])
+    }
+}

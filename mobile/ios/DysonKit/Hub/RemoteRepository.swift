@@ -32,6 +32,78 @@ final class RemoteRepository {
 
     func listWorkDirectories() async throws -> [WorkDirectoryDto] { try await call("ListWorkDirectories") }
 
+    /// A void call (`Subscribe`, `CancelPrompt`...): the server answers with a completion without a result.
+    func callVoid(_ target: String, _ arguments: [JSONValue] = []) async throws { _ = try await invoke(target, arguments) }
+
+    // MARK: Sessions and conversation (C11-C13, C23-C25). Every argument is sent positionally, nil as an explicit null.
+
+    func listSessions(_ workDirectoryId: String) async throws -> [SessionDto] {
+        try await call("ListSessions", [.string(workDirectoryId)])
+    }
+
+    /// C25: find-or-create the Meta root of a work directory.
+    func openMetaSession(_ workDirectoryId: String) async throws -> SessionDto {
+        try await call("OpenMetaSession", [.string(workDirectoryId)])
+    }
+
+    func getConversation(
+        _ sessionId: String, beforeTurnId: String? = nil, sinceTurnId: String? = nil, limit: Int? = nil
+    ) async throws -> ConversationDto {
+        try await call("GetConversation", [
+            .string(sessionId), JSONValue.string(beforeTurnId), JSONValue.string(sinceTurnId), limit.map { .int(Int64($0)) } ?? .null,
+        ])
+    }
+
+    // Subscribe / Unsubscribe are refcounted per session by owner: a closing screen's late Unsubscribe must not cancel the
+    // subscription a new screen of the same session just made (the server keeps one flag per connection).
+    private var subscribers: [String: Set<ObjectIdentifier>] = [:] // main actor only (the type's default isolation)
+
+    /// Always sent (idempotent on the server).
+    func subscribe(_ sessionId: String, owner: AnyObject? = nil) async throws {
+        subscribers[sessionId, default: []].insert(ObjectIdentifier(owner ?? self))
+        try await callVoid("Subscribe", [.string(sessionId)])
+    }
+
+    /// Only the last owner's Unsubscribe reaches the server.
+    func unsubscribe(_ sessionId: String, owner: AnyObject? = nil) async throws {
+        subscribers[sessionId]?.remove(ObjectIdentifier(owner ?? self))
+        if subscribers[sessionId]?.isEmpty == false { return }
+        subscribers[sessionId] = nil
+        try await callVoid("Unsubscribe", [.string(sessionId)])
+    }
+
+    func sendPrompt(_ sessionId: String, text: String, clientMessageId: String?) async throws -> SendPromptResult {
+        try await call("SendPrompt", [.string(sessionId), .string(text), JSONValue.string(clientMessageId)])
+    }
+
+    /// C23: `[sessionId, text|null, clientMessageId|null, [{ fileName?, dataBase64 }]]` (a nil `fileName` is omitted).
+    func sendPromptWithImages(
+        _ sessionId: String, text: String?, clientMessageId: String?, images: [ImageUploadDto]
+    ) async throws -> SendPromptResult {
+        let list: [JSONValue]
+        do { list = try images.map { try JSONValue(encoding: $0) } } catch { throw HubError.decoding }
+        return try await call("SendPromptWithImages", [
+            .string(sessionId), JSONValue.string(text), JSONValue.string(clientMessageId), .array(list),
+        ])
+    }
+
+    func cancelPrompt(_ sessionId: String) async throws { try await callVoid("CancelPrompt", [.string(sessionId)]) }
+
+    func answerQuestion(_ sessionId: String, questionId: String, selected: [String], customText: String?) async throws {
+        try await callVoid("AnswerQuestion", [
+            .string(sessionId), .string(questionId), .array(selected.map { JSONValue.string($0) }), JSONValue.string(customText),
+        ])
+    }
+
+    /// C24. A `model_switch_unsupported` HubException (or an old server without the method) throws `HubError.server`.
+    func getSessionModel(_ sessionId: String) async throws -> SessionModelDto {
+        try await call("GetSessionModel", [.string(sessionId)])
+    }
+
+    func setSessionModel(_ sessionId: String, slug: String, effort: String?) async throws -> SessionModelDto {
+        try await call("SetSessionModel", [.string(sessionId), .string(slug), JSONValue.string(effort)])
+    }
+
     // MARK: Pushes
 
     /// Parses a push; nil for an unknown or malformed event (C39-C42 pushes included): those are dropped.
@@ -76,18 +148,26 @@ final class RemoteRepository {
         }
     }
 
-    /// For `-DysonFakeMode` and UI tests: canned answers, no socket.
+    /// For `-DysonFakeMode` and UI tests: a stateful scripted desktop (`FakeHub`), no socket. Its pushes go through `route`.
     static func fake(hostId: String = "fake", bus: AppEventBus, workDirectories: [WorkDirectoryDto] = []) -> RemoteRepository {
-        let info = JSONValue.object(["id": .string(hostId), "name": .string("Fake"), "ver": .string("0"), "api": .int(Int64(Contract.apiMajor))])
-        let dirs = JSONValue.array(workDirectories.map {
-            .object(["id": .string($0.id), "name": .string($0.name), "path": .string($0.path), "lastOpenedUtc": .string($0.lastOpenedUtc)])
-        })
-        return RemoteRepository(hostId: hostId, bus: bus, invoke: { target, _ in
-            switch target {
-            case "GetServerInfo": return info
-            case "ListWorkDirectories": return dirs
-            default: throw HubError.server("not_in_fake_mode")
-            }
-        })
+        let hub = FakeHub(hostId: hostId, workDirectories: workDirectories)
+        let repository = RemoteRepository(hostId: hostId, bus: bus, invoke: { target, arguments in try await hub.handle(target, arguments) })
+        hub.repository = repository
+        return repository
+    }
+}
+
+/// What the screens ask of a hub error.
+nonisolated extension HubError {
+    /// A desktop that predates the method (the contract `api` stays 1, so this is the version signal).
+    var isMissingMethod: Bool {
+        if case .server(let m) = self { m.localizedCaseInsensitiveContains("Method does not exist") } else { false }
+    }
+    var isModelSwitchUnsupported: Bool {
+        if case .server(let m) = self { m.contains("model_switch_unsupported") } else { false }
+    }
+    /// `AnswerQuestion` lost the race against the desktop or another phone.
+    var isAlreadyAnswered: Bool {
+        if case .server(let m) = self { m.localizedCaseInsensitiveContains("already answered") } else { false }
     }
 }

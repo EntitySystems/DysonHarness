@@ -1310,6 +1310,28 @@
         }
       }
     },
+    "hosts_local_network_denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dyson Remote can't see this network. Allow Local Network access in Settings, or enter the address."
+          }
+        }
+      }
+    },
+    "hosts_needs_pairing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs pairing"
+          }
+        }
+      }
+    },
     "hosts_offline": {
       "extractionState": "manual",
       "localizations": {
@@ -1350,6 +1372,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Paired"
+          }
+        }
+      }
+    },
+    "hosts_resolve_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't reach %1$@ on this network. Try again or enter its address."
           }
         }
       }
@@ -3517,6 +3550,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Truncated, showing the first 64K characters"
+          }
+        }
+      }
+    },
+    "workdirs_connected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to %1$@"
           }
         }
       }

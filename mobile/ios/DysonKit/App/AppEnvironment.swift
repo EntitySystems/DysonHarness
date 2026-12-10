@@ -4,7 +4,10 @@ import Security
 /// Launch arguments of `-DysonFakeMode` (UI tests and screenshots): canned hosts, a scripted pairing server and a fake hub.
 ///   -DysonFakePairing accept|denied|pending   outcome of the fake pairing (default accept, after three pending polls)
 ///   -DysonFakeBlocked revoked|identity        start on S4 of a paired host whose connection is blocked (S8.a / S8.b)
-///   -DysonFakeStart pairing|waiting|manual|about|workdirs   open a screen at launch
+///   -DysonFakeStart pairing|waiting|manual|about|workdirs|sessions|meta   open a screen at launch (the root view reads it):
+///       sessions = S5 of work directory w1; meta = the Meta root conversation `meta-w1` (S6) of w1
+/// The fake hub (`FakeHub`) is stateful: Meta root `meta-<dirId>` with every row kind, classic `s-fix-ci` (busy, 2 queued) and
+/// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the run.
 nonisolated struct FakeOptions: Equatable, Sendable {
     var pairing = "accept"
     var blocked: String?

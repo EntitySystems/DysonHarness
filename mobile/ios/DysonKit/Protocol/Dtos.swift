@@ -77,7 +77,7 @@ nonisolated struct MeDto: Decodable, Equatable, Sendable {
 
 // MARK: Work directories and sessions (C11-C13)
 
-nonisolated struct WorkDirectoryDto: Decodable, Equatable, Sendable, Identifiable {
+nonisolated struct WorkDirectoryDto: Decodable, Hashable, Sendable, Identifiable {
     var id: String, name: String, path: String
     var lastOpenedUtc: String?
 }
