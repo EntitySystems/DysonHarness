@@ -13,6 +13,12 @@ struct ConversationView: View {
     @State private var atBottom = true
     /// New content scrolls into view: true at the end, false once the user scrolls away from it.
     @State private var follow = true
+    /// Set by our own `scrollTo`: the scroll-phase change it causes must not re-evaluate `follow` (geometry lags content growth,
+    /// so `atBottom` can still be false then). Cleared by the next idle phase or by a user drag.
+    @State private var selfScroll = false
+    /// Reaching the top auto-loads older history once; re-armed only after the user scrolls away from the top again, so a prepend
+    /// that leaves the top in view (or a short feed) does not cascade.
+    @State private var olderArmed = false
     @State private var visibleIds: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -97,8 +103,22 @@ struct ConversationView: View {
         let primary = primaryQuestionId(feed)
         return ScrollView {
             VStack(spacing: 0) {
+                if model.needsResync {
+                    // A catch-up after a reconnect failed: the feed may miss turns until a resync succeeds.
+                    InlineErrorRow(message: L("common_server_error")) { Task { await model.resync() } }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
                 // The older-history row sits outside the scroll targets, so a prepend keeps the first turn anchored, not this row.
-                if model.hasMore { olderRow }
+                if model.hasMore {
+                    if model.olderError != nil {
+                        InlineErrorRow(message: L("common_server_error")) { loadOlderKeepingPlace() }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                    } else {
+                        olderRow
+                    }
+                }
                 LazyVStack(spacing: 0) {
                     ForEach(feed) { e in
                         FeedEntryRow(entry: e, model: model, primaryQuestionId: primary).id(e.id)
@@ -115,7 +135,7 @@ struct ConversationView: View {
         .task {
             for _ in 0..<3 {
                 guard follow, let last = model.feed.last?.id else { return }
-                position.scrollTo(id: last, anchor: .bottom)
+                scroll(to: last, anchor: .bottom, animated: false)
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
@@ -125,16 +145,19 @@ struct ConversationView: View {
         } action: { _, bottom in
             atBottom = bottom
         }
-        // Reaching the top loads older history (the row is also tappable).
+        // Reaching the top loads older history once per visit (the row is also tappable).
         .onScrollGeometryChange(for: Bool.self) { g in
             g.contentOffset.y + g.contentInsets.top < 120
         } action: { _, top in
-            if top && model.hasMore { Task { await model.loadOlder() } }
+            if !top { olderArmed = true } else if olderArmed && model.hasMore && !model.loadingOlder { loadOlderKeepingPlace() }
         }
         .onScrollPhaseChange { _, phase in
             switch phase {
-            case .interacting: follow = false
-            case .idle: follow = atBottom
+            case .interacting:
+                selfScroll = false
+                follow = false
+            case .idle:
+                if selfScroll { selfScroll = false } else { follow = atBottom }
             default: break
             }
         }
@@ -143,9 +166,16 @@ struct ConversationView: View {
             visibleIds = ids.sorted { (order[$0] ?? 0) < (order[$1] ?? 0) }
             model.updatePrimary(visibleIds: visibleIds)
         }
-        .onChange(of: feed.last) { _, last in
-            // Our own send always scrolls to it; anything else only while following the end.
-            if follow || last?.id.hasPrefix("p-") == true { scrollToEnd(animated: true) }
+        .onChange(of: model.pending.map(\.id)) { old, new in
+            // A new pending id is our own send (or retry): always bring it into view and follow again.
+            guard new.contains(where: { !old.contains($0) }) else { return }
+            follow = true
+            scrollToEnd(animated: true)
+        }
+        .onChange(of: feed.last) { old, new in
+            // Anything else only while following, and only when the last entry is new or grew (not on every mutation).
+            guard follow, let new, new.id != old?.id || Self.extent(new) > Self.extent(old) else { return }
+            scrollToEnd(animated: true)
         }
         .overlay(alignment: .bottomTrailing) {
             if !atBottom && !follow {
@@ -168,7 +198,7 @@ struct ConversationView: View {
     }
 
     private var olderRow: some View {
-        Button { Task { await model.loadOlder() } } label: {
+        Button { loadOlderKeepingPlace() } label: {
             Group {
                 if model.loadingOlder { ProgressView() } else { Text(L("conv_load_older")).foregroundStyle(DysonTheme.accent) }
             }
@@ -186,7 +216,32 @@ struct ConversationView: View {
 
     private func scrollToEnd(animated: Bool) {
         guard let last = model.feed.last?.id else { return }
-        withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.25) : nil) { position.scrollTo(id: last, anchor: .bottom) }
+        scroll(to: last, anchor: .bottom, animated: animated)
+    }
+
+    private func scroll(to id: String, anchor: UnitPoint, animated: Bool) {
+        selfScroll = true
+        withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.25) : nil) { position.scrollTo(id: id, anchor: anchor) }
+    }
+
+    /// One older page; afterwards the previously first entry is put back at the top so the reader keeps their place.
+    private func loadOlderKeepingPlace() {
+        olderArmed = false
+        let anchor = model.feed.first?.id
+        Task {
+            await model.loadOlder()
+            if let anchor { scroll(to: anchor, anchor: .top, animated: false) }
+        }
+    }
+
+    /// A size that grows as an entry streams or gains parts: agent text, bubbles, images, a question card, tool calls.
+    private static func extent(_ e: FeedEntry?) -> Int {
+        switch e {
+        case .turn(let t)?:
+            (t.agentText?.count ?? 0) + t.bubbles.reduce(0) { $0 + $1.text.count + $1.imageCount } + (t.question == nil ? 0 : 1) + t.toolCalls
+        case .pending(let p)?: p.text.count + p.images.count
+        case nil: 0
+        }
     }
 }
 

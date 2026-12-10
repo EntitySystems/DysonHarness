@@ -207,6 +207,17 @@ final class FakeHub {
     private func finish(_ sid: String, token: Int) {
         guard runToken[sid] == token else { return }
         completeRunning(sid, reply: true)
+        startNextOrIdle(sid)
+    }
+
+    /// Stop ends only the running turn: like the desktop (`CancelPromptAsync`), queued turns stay queued and the next one starts.
+    private func cancel(_ sid: String) {
+        runToken[sid] = (runToken[sid] ?? 0) + 1
+        completeRunning(sid, reply: false)
+        startNextOrIdle(sid)
+    }
+
+    private func startNextOrIdle(_ sid: String) {
         if var q = queue[sid], !q.isEmpty {
             let next = q.removeFirst()
             queue[sid] = q
@@ -215,14 +226,6 @@ final class FakeHub {
             busy.remove(sid)
             pushStatus(sid)
         }
-    }
-
-    private func cancel(_ sid: String) {
-        runToken[sid] = (runToken[sid] ?? 0) + 1
-        completeRunning(sid, reply: false)
-        queue[sid] = nil
-        busy.remove(sid)
-        pushStatus(sid)
     }
 
     private func answer(_ sid: String, questionId: String, selected: [String], custom: String?) throws {

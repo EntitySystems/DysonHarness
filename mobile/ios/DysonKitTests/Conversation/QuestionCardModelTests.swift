@@ -40,7 +40,9 @@ struct QuestionCardModelTests {
         m.setCustom("  ")
         #expect(!m.canSubmit && m.submission.customText == nil)
         m.setCustom(String(repeating: "x", count: 20_050))
-        #expect(m.custom.count == 20_000 && m.canSubmit)
+        #expect(m.custom.utf16.count == 20_000 && m.canSubmit)
+        m.setCustom(String(repeating: "\u{1F600}", count: 10_001)) // UTF-16 units, like the server
+        #expect(m.custom.utf16.count == 20_000 && m.custom.count == 10_000)
     }
 
     @Test func lockOnSubmitErrorUnlocks() throws {

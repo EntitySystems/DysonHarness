@@ -15,14 +15,15 @@ protocol ComposerHost: AnyObject {
 /// S6.f composer: draft, image strip, Send / Stop rules and the send pipeline (C23).
 @Observable @MainActor
 final class ComposerModel {
+    /// UTF-16 units, as the server (`MaxPromptLength`) and Android count them.
     static let maxMessageChars = 20_000
     static let charCountFrom = 19_000
 
-    /// Capped at `maxMessageChars`.
+    /// Capped at `maxMessageChars` UTF-16 units.
     private(set) var draft = ""
 
     /// The text field's setter (bind with `Binding(get: { m.draft }, set: m.setDraft)`).
-    func setDraft(_ text: String) { draft = String(text.prefix(Self.maxMessageChars)) }
+    func setDraft(_ text: String) { draft = text.prefixUTF16(Self.maxMessageChars) }
     private(set) var attachments: [PreparedImage] = []
     /// An image could not be read, or more than 4 (or too many bytes) were picked.
     private(set) var attachError = false
@@ -30,6 +31,8 @@ final class ComposerModel {
     private(set) var sendError = false
     /// True while an unanswered question card is the primary action: Send is shown secondary.
     var sendDemoted = false
+    /// The last Stop (`CancelPrompt`) failed; cleared by the next send or Stop.
+    private(set) var stopError = false
 
     @ObservationIgnored private let sessionId: String
     @ObservationIgnored private let repository: @MainActor () -> RemoteRepository?
@@ -49,8 +52,8 @@ final class ComposerModel {
     /// Stop replaces Send while the session is busy and there is nothing to send.
     var showStop: Bool { (host?.isBusy ?? false) && draft.isBlank && attachments.isEmpty }
     var sendIsPrimary: Bool { !sendDemoted }
-    var showCharCount: Bool { draft.count >= Self.charCountFrom }
-    var charCountText: String { L("conv_char_count", String(draft.count), String(Self.maxMessageChars)) }
+    var showCharCount: Bool { draft.utf16.count >= Self.charCountFrom }
+    var charCountText: String { L("conv_char_count", String(draft.utf16.count), String(Self.maxMessageChars)) }
 
     // MARK: Images
 
@@ -77,6 +80,7 @@ final class ComposerModel {
         attachments = []
         attachError = false
         sendError = false
+        stopError = false
         return deliver(text, images)
     }
 
@@ -124,9 +128,30 @@ final class ComposerModel {
         }
     }
 
-    func stop() {
-        guard let repo = repository() else { return }
+    /// Cancels the running prompt (the server keeps queued turns queued). A failure sets `stopError`.
+    @discardableResult
+    func stop() -> Task<Void, Never>? {
+        stopError = false
+        guard let repo = repository() else { stopError = true; return nil }
         let id = sessionId
-        Task { try? await repo.cancelPrompt(id) }
+        return Task {
+            do { try await repo.cancelPrompt(id) } catch { self.stopError = true }
+        }
+    }
+}
+
+nonisolated extension String {
+    /// At most `maxUnits` UTF-16 units, cut on a unicode-scalar boundary (never inside a surrogate pair).
+    func prefixUTF16(_ maxUnits: Int) -> String {
+        if utf16.count <= maxUnits { return self }
+        var out = String.UnicodeScalarView()
+        var used = 0
+        for s in unicodeScalars {
+            let n = s.utf16.count
+            if used + n > maxUnits { break }
+            out.append(s)
+            used += n
+        }
+        return String(out)
     }
 }

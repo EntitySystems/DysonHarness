@@ -16,6 +16,8 @@ struct WorkDirsView: View {
     let onSwitchHost: () -> Void
 
     @State private var model: WorkDirsModel
+    /// The running open; cancelled when S4 goes away so a late result cannot navigate on a host the user already left.
+    @State private var openTask: Task<Void, Never>?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(
@@ -66,6 +68,10 @@ struct WorkDirsView: View {
             }
         }
         .onAppear { supervisor.connect(to: host.endpoint) }
+        .onDisappear {
+            openTask?.cancel()
+            openTask = nil
+        }
         .task(id: supervisor.repository == nil ? -1 : supervisor.epoch) { await model.run() }
         .onChange(of: supervisor.state) { _, state in
             // No visible header (parity with Android): VoiceOver hears that the host is reachable again.
@@ -125,8 +131,13 @@ struct WorkDirsView: View {
 
     /// Row tap and the S0.b Retry. Taps while another directory opens are ignored by the model.
     private func open(_ dir: WorkDirectoryDto) {
-        Task {
-            if let meta = await model.open(dir) {
+        guard model.opening == nil else { return } // keep the running open's handle
+        let hostId = host.id
+        openTask = Task {
+            let meta = await model.open(dir)
+            // Back / Switch desktop while it ran: drop the result.
+            guard !Task.isCancelled, supervisor.hostId == hostId else { return }
+            if let meta {
                 onOpenMeta(dir, meta)
             } else if model.opener.unsupported == dir {
                 onUnsupported(dir)

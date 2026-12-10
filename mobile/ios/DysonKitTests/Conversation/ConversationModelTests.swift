@@ -128,6 +128,52 @@ struct ConversationModelTests {
         #expect(m.questionErrors == ["q1"] && m.submitting.isEmpty && card.hasError && !card.locked && card.isOpen)
     }
 
+    @Test func alreadyAnsweredWithoutAStoredAnswerUnlocksTheCardWithAnError() async throws {
+        let q: JSONValue = .object(["id": .string("q1"), "question": .string("?"), "choices": .array([.string("x")])])
+        let (m, _, _, _) = model { t, _ in
+            if t == "AnswerQuestion" { throw HubError.server("HubException: Question already answered") }
+            return t == "GetConversation" ? page([turnJSON("a", minute: 1, question: q)]) : nil // refetch still unanswered
+        }
+        try seed(m, [turnJSON("a", minute: 1, question: q)])
+        let card = m.card(for: try #require(m.turns[0].question))
+        card.pick("x")
+        await m.submit(questionId: "q1", selected: ["x"], customText: nil)
+        #expect(m.questionErrors == ["q1"] && m.submitting.isEmpty && card.hasError && !card.locked && card.isOpen)
+    }
+
+    @Test func loadOlderFailureSetsTheErrorAndTheNextAttemptClearsIt() async throws {
+        let gets = Box<Int>()
+        let (m, _, _, _) = model { t, _ in
+            if t == "GetConversation" {
+                gets.append(1)
+                if gets.all.count == 1 { throw HubError.closed } // only the first attempt fails
+                return page([turnJSON("a", minute: 1)])
+            }
+            return nil
+        }
+        try seed(m, [turnJSON("b", minute: 2)])
+        m.store.hasMore = true
+        await m.loadOlder()
+        #expect(m.olderError != nil && m.turns.map(\.id) == ["b"] && m.hasMore)
+        await m.loadOlder()
+        #expect(m.olderError == nil && m.turns.map(\.id) == ["a", "b"])
+    }
+
+    @Test func catchUpFailureOtherThanUnknownTurnMarksNeedsResync() async throws {
+        let ok = Box<Bool>()
+        let (m, _, _, _) = model { t, _ in
+            guard t == "GetConversation" else { return nil }
+            if ok.all.isEmpty { throw HubError.server("boom") }
+            return page([turnJSON("a", minute: 1)])
+        }
+        try seed(m, [turnJSON("a", minute: 1, completed: false)])
+        await m.resync()
+        #expect(m.needsResync && m.turns.map(\.id) == ["a"] && !m.loading)
+        ok.append(true)
+        await m.resync()
+        #expect(!m.needsResync)
+    }
+
     @Test func titleAndFeedFollowTheRoute() throws {
         let (m, _, _, _) = model({ _, _ in nil }, meta: true)
         #expect(m.title == "Meta - Site")

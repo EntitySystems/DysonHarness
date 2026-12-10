@@ -13,11 +13,19 @@ struct WorkDirDrawerView: View {
     let onSwitchHost: () -> Void
     let onClose: () -> Void
 
+    /// The running open; cancelled when the panel goes away (scrim, close, any navigation) so a late result cannot navigate.
+    @State private var openTask: Task<Void, Never>?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if model.loadFailed {
+                        InlineErrorRow(message: L("common_server_error")) { Task { await model.load() } }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                    }
                     if let failed = model.failure {
                         InlineErrorRow(message: L("common_server_error")) { pick(failed) }
                             .padding(.horizontal, 16)
@@ -38,7 +46,11 @@ struct WorkDirDrawerView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color(.secondarySystemBackground).ignoresSafeArea())
-        .task { await model.load() }
+        .task(id: model.reloadKey) { await model.load() }
+        .onDisappear {
+            openTask?.cancel()
+            openTask = nil
+        }
         .region("S11")
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, onClose)
@@ -108,8 +120,11 @@ struct WorkDirDrawerView: View {
     /// The current directory just closes the drawer; another one opens its Meta root (taps while one opens are ignored).
     private func pick(_ dir: WorkDirectoryDto) {
         guard !model.isCurrent(dir) else { return onClose() }
-        Task {
-            if let meta = await model.open(dir) {
+        guard model.opening == nil else { return } // keep the running open's handle
+        openTask = Task {
+            let meta = await model.open(dir)
+            guard !Task.isCancelled else { return } // the drawer closed while it ran
+            if let meta {
                 onOpened(dir, meta)
             } else if model.opener.unsupported == dir {
                 onUnsupported(dir)

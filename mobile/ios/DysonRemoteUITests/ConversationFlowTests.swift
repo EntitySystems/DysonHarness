@@ -104,7 +104,11 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Queued"].waitForExistence(timeout: 5))
         XCTAssertTrue(el(app, "S6.f.stop").waitForExistence(timeout: 5))
         el(app, "S6.f.stop").tap()
+        // Stop ends only the running turn: the queued prompts (two canned, then ours) still run, about 6 s each, then idle.
+        XCTAssertTrue(el(app, "S6.f.stop").exists, "still busy with the queue")
+        XCTAssertTrue(app.staticTexts["Done: One more"].waitForExistence(timeout: 40), "queued prompt did not run")
         XCTAssertTrue(el(app, "S6.f.send").waitForExistence(timeout: 10))
-        XCTAssertFalse(el(app, "S6.c").exists)
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: el(app, "S6.c"))
+        wait(for: [gone], timeout: 10)
     }
 }

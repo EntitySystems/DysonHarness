@@ -39,7 +39,7 @@ struct ComposerBar: View {
 
     @ViewBuilder private var action: some View {
         if composer.showStop {
-            Button { composer.stop() } label: {
+            Button { _ = composer.stop() } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
                     .frame(width: 36, height: 36)
@@ -73,6 +73,10 @@ struct ComposerBar: View {
     @ViewBuilder private var note: some View {
         if composer.sendError {
             Text(L("conv_send_failed")).font(.caption).foregroundStyle(.red).padding(.horizontal, 12)
+        } else if composer.stopError {
+            // Stop failed: the shared server-error copy (no dedicated key); the next send or Stop clears it.
+            Text(L("common_server_error")).font(.caption).foregroundStyle(.red).padding(.horizontal, 12)
+                .accessibilityIdentifier("S6.f.stopError")
         } else if composer.attachError {
             Text(L("conv_attach_failed")).font(.caption).foregroundStyle(.red).padding(.horizontal, 12)
         } else if composer.showCharCount {

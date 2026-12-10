@@ -33,6 +33,8 @@ final class MetaOpener {
         do {
             return try await repo.openMetaSession(dir.id)
         } catch {
+            // A cancelled open (the user left S4 or closed the drawer) is not a failure: no S0.b row.
+            if Task.isCancelled || error is CancellationError { return nil }
             if (error as? HubError)?.isMissingMethod == true { unsupported = dir } else { openFailed = dir }
             return nil
         }

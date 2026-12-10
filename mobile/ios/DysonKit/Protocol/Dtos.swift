@@ -22,6 +22,14 @@ nonisolated extension KeyedDecodingContainer where Key == AnyKey {
 
 /// ISO-8601 UTC with `Z` and 0, 3 or 7 fractional digits (Foundation's parser rejects 7).
 nonisolated enum DysonDate {
+    /// One shared formatter: creating an `ISO8601DateFormatter` per call is expensive and `parse` runs per turn on every insert.
+    /// It is configured once and only read afterwards (`date(from:)` is thread-safe).
+    nonisolated(unsafe) private static let formatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     static func parse(_ s: String?) -> Date? {
         guard let s else { return nil }
         var whole = s
@@ -31,9 +39,7 @@ nonisolated enum DysonDate {
             fraction = Double("0." + digits) ?? 0
             whole = String(s[..<dot]) + s[s.index(dot, offsetBy: 1 + digits.count)...]
         }
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: whole).map { $0.addingTimeInterval(fraction) }
+        return formatter.date(from: whole).map { $0.addingTimeInterval(fraction) }
     }
 }
 

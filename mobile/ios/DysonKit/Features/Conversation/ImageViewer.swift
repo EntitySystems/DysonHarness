@@ -1,20 +1,63 @@
 import SwiftUI
 import UIKit
 
-/// Chat picture loader (S6.d2b / S6.d2c): https only, plain `URLSession.shared` (the URLs are presigned storage links, not the
-/// paired desktop, so not the pinned session), kept decoded in memory.
+/// Chat picture loader (S6.d2b / S6.d2c). The URLs are presigned storage links, not the paired desktop, so not the pinned session:
+/// an ephemeral session (no disk cache, no cookies), https only (redirects too), 30 s timeout, 20 MB cap; decoded images are kept
+/// in memory keyed by the URL without its query (the presigned signature changes on every fetch).
 enum ChatImageLoader {
+    nonisolated static let maxBytes = 20 * 1024 * 1024
     private static let cache = NSCache<NSString, UIImage>()
+    private nonisolated static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForResource = 30
+        return URLSession(configuration: c, delegate: HttpsOnlyRedirects(), delegateQueue: nil)
+    }()
+
+    /// The cache key: scheme, host and path (query and fragment dropped).
+    nonisolated static func cacheKey(_ url: URL) -> String {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        c.query = nil
+        c.fragment = nil
+        return c.string ?? url.absoluteString
+    }
 
     static func load(_ url: String?) async -> UIImage? {
-        guard let url else { return nil }
-        if let hit = cache.object(forKey: url as NSString) { return hit }
-        guard url.lowercased().hasPrefix("https://"), let u = URL(string: url),
-              let r = try? await URLSession.shared.data(from: u),
-              (r.1 as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-              let img = UIImage(data: r.0) else { return nil }
-        cache.setObject(img, forKey: url as NSString)
+        guard let url, url.lowercased().hasPrefix("https://"), let u = URL(string: url) else { return nil }
+        let key = cacheKey(u) as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let data = await fetch(u), let img = UIImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
         return img
+    }
+
+    /// Off the main actor: the byte loop of a large picture must not run on the UI thread.
+    private nonisolated static func fetch(_ u: URL) async -> Data? {
+        guard let r = try? await session.bytes(from: u),
+              let http = r.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              http.expectedContentLength <= Int64(maxBytes) else { return nil }
+        var data = Data()
+        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
+        do {
+            for try await b in r.0 {
+                data.append(b)
+                if data.count > maxBytes { return nil }
+            }
+        } catch {
+            return nil
+        }
+        return data
+    }
+}
+
+/// Follows a redirect only to another https URL.
+private nonisolated final class HttpsOnlyRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
+    ) async -> URLRequest? {
+        request.url?.scheme?.lowercased() == "https" ? request : nil
     }
 }
 
@@ -78,7 +121,11 @@ private struct ChatImageTile: View {
         .disabled(!loaded)
         .accessibilityLabel(chatImageLabel(image))
         .accessibilityIdentifier("S6.d2b.thumb")
-        .task(id: image.url) { load = await ChatImageLoader.load(image.url).map(ChatImageLoad.done) ?? .failed }
+        .task(id: image.url) {
+            let img = await ChatImageLoader.load(image.url)
+            if Task.isCancelled { return } // scrolled away: keep loading, the next appearance retries
+            load = img.map(ChatImageLoad.done) ?? .failed
+        }
     }
 }
 
@@ -166,7 +213,11 @@ private struct ZoomableChatImage: View {
             }
         }
         .onTapGesture { if scale <= 1 { onTap() } }
-        .task(id: image.url) { load = await ChatImageLoader.load(image.url).map(ChatImageLoad.done) ?? .failed }
+        .task(id: image.url) {
+            let img = await ChatImageLoader.load(image.url)
+            if Task.isCancelled { return }
+            load = img.map(ChatImageLoad.done) ?? .failed
+        }
     }
 
     private var zoom: some Gesture {

@@ -24,6 +24,8 @@ nonisolated enum NavStack {
 @Observable @MainActor
 final class WorkDirDrawerModel {
     private(set) var dirs: [WorkDirectoryDto] = []
+    /// The last `ListWorkDirectories` failed: the drawer shows an S0.b row with Retry.
+    private(set) var loadFailed = false
     let currentId: String
     let opener: MetaOpener
 
@@ -38,9 +40,18 @@ final class WorkDirDrawerModel {
     var opening: String? { opener.opening }
     var failure: WorkDirectoryDto? { opener.openFailed }
 
+    /// Changes on every (re)connect; the drawer reloads on it (`.task(id:)`). -1 while there is no repository.
+    var reloadKey: Int { supervisor.repository == nil ? -1 : supervisor.epoch }
+
     func load() async {
-        guard let repo = supervisor.repository, let list = try? await repo.listWorkDirectories() else { return }
-        dirs = sortWorkDirs(list)
+        guard let repo = supervisor.repository else { return }
+        do {
+            dirs = sortWorkDirs(try await repo.listWorkDirectories())
+            loadFailed = false
+        } catch {
+            if Task.isCancelled { return }
+            loadFailed = true
+        }
     }
 
     func isCurrent(_ dir: WorkDirectoryDto) -> Bool { dir.id == currentId }

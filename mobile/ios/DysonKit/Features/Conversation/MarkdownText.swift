@@ -47,14 +47,17 @@ struct MarkdownText: View {
         }
     }
 
-    /// About 20 / 18 / 16 pt semibold at the default size, scaling with Dynamic Type.
+    /// Dynamic Type styles, 22 / 20 / 17 pt semibold at the default size: an h3 (and deeper) is never smaller than the 17 pt body.
     private static func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: .title3.weight(.semibold)
-        case 2: .headline
-        default: .callout.weight(.semibold)
+        case 1: .title2.weight(.semibold)
+        case 2: .title3.weight(.semibold)
+        default: .headline
         }
     }
+
+    /// Link schemes that stay tappable; any other link (javascript:, file:, app schemes) renders as plain text.
+    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
 
     /// Splits `text` into blocks: blank lines end paragraphs; ``` fences open and close code blocks (an open fence runs to the end).
     static func blocks(_ text: String) -> [MarkdownBlock] {
@@ -110,7 +113,9 @@ struct MarkdownText: View {
         var out = AttributedString()
         for run in parsed.runs {
             guard run.inlinePresentationIntent?.contains(.code) == true else {
-                out.append(parsed[run.range])
+                var part = AttributedString(parsed[run.range])
+                if let link = run.link, !linkSchemes.contains(link.scheme?.lowercased() ?? "") { part.link = nil }
+                out.append(part)
                 continue
             }
             let wrapped = String(parsed[run.range].characters).reduce(into: "") { r, c in
@@ -119,6 +124,7 @@ struct MarkdownText: View {
             }
             var code = AttributedString(wrapped)
             code.mergeAttributes(run.attributes)
+            if let link = run.link, !linkSchemes.contains(link.scheme?.lowercased() ?? "") { code.link = nil }
             out.append(code)
         }
         return out

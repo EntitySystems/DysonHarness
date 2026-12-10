@@ -51,10 +51,24 @@ struct ComposerModelTests {
     @Test func draftCapAndCharCounter() {
         let (m, _, _, _) = make { _, _ in nil }
         m.composer.setDraft(String(repeating: "a", count: 25_000))
-        #expect(m.composer.draft.count == 20_000 && m.composer.showCharCount)
+        #expect(m.composer.draft.utf16.count == 20_000 && m.composer.showCharCount)
         #expect(m.composer.charCountText == "20000 / 20000")
         m.composer.setDraft(String(repeating: "a", count: 18_999))
         #expect(!m.composer.showCharCount)
+    }
+
+    /// The server and Android count UTF-16 units: an emoji is 2, so 10,001 of them are over the cap.
+    @Test func draftCapCountsUTF16Units() {
+        let (m, _, _, _) = make { _, _ in nil }
+        m.composer.setDraft(String(repeating: "\u{1F600}", count: 10_001))
+        #expect(m.composer.draft.utf16.count == 20_000 && m.composer.draft.count == 10_000)
+        #expect(m.composer.charCountText == "20000 / 20000")
+        // A pair is never cut in half: one unit of room left, the emoji does not fit.
+        m.composer.setDraft(String(repeating: "\u{1F600}", count: 9_999) + "a\u{1F600}")
+        #expect(m.composer.draft.utf16.count == 19_999 && m.composer.draft.hasSuffix("a"))
+        // 9,500 emojis are 19,000 units: the counter shows although only 9,500 characters are typed.
+        m.composer.setDraft(String(repeating: "\u{1F600}", count: 9_500))
+        #expect(m.composer.showCharCount && m.composer.charCountText == "19000 / 20000")
     }
 
     @Test func attachmentLimits() {
@@ -119,8 +133,20 @@ struct ComposerModelTests {
 
     @Test func stopCancelsThePrompt() async throws {
         let (m, calls, _, _) = make { _, _ in nil }
-        m.composer.stop()
-        #expect(await eventually { calls.all.map(\.target) == ["CancelPrompt"] })
+        await m.composer.stop()?.value
+        #expect(calls.all.map(\.target) == ["CancelPrompt"] && !m.composer.stopError)
+    }
+
+    @Test func stopFailureSetsTheErrorNoteUntilTheNextSend() async throws {
+        let (m, _, _, _) = make { t, _ in
+            if t == "CancelPrompt" { throw HubError.closed }
+            return .object(["turnId": .string("t1"), "queued": .bool(false)])
+        }
+        await m.composer.stop()?.value
+        #expect(m.composer.stopError)
+        m.composer.setDraft("x")
+        await m.composer.send()?.value
+        #expect(!m.composer.stopError)
     }
 
     @Test func modelPickerRules() async throws {
@@ -149,7 +175,11 @@ struct ComposerModelTests {
     @Test func modelPickerHidesWhenUnsupportedAndShowsErrorOnFailure() async throws {
         let (m, _, _, _) = make { _, _ in throw HubError.server("Method does not exist") }
         await m.modelPicker.load()
-        #expect(!m.modelPicker.supported && m.modelPicker.buttonLabel == nil)
+        #expect(!m.modelPicker.supported && m.modelPicker.buttonLabel == nil && !m.modelPicker.error)
+
+        let (m0, _, _, _) = make { _, _ in throw HubError.server("boom") }
+        await m0.modelPicker.load()
+        #expect(m0.modelPicker.error) // a load failure is not swallowed
 
         let fixture = try JSONDecoder().decode(JSONValue.self, from: TestFixtures.data("hub-session-model"))
         let (m2, _, _, _) = make { t, _ in

@@ -53,6 +53,23 @@ struct DrawerTests {
         #expect(opened?.id == "meta-w3" && m.opening == nil && m.failure == nil)
     }
 
+    @Test func drawerLoadFailureShowsErrorAndRetryClearsIt() async throws {
+        let bus = AppEventBus()
+        let fail = Box<Bool>()
+        let (repo, _) = makeRepo(bus: bus) { t, _ in
+            guard t == "ListWorkDirectories" else { return nil }
+            if fail.all.isEmpty { fail.append(true); throw HubError.server("boom") }
+            return .array([.object(["id": .string("w1"), "name": .string("Alpha"), "path": .string("/a"), "lastOpenedUtc": .null])])
+        }
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        let m = WorkDirDrawerModel(supervisor: sup, currentWorkDirId: "w1")
+        #expect(m.reloadKey == sup.epoch)
+        await m.load()
+        #expect(m.loadFailed && m.dirs.isEmpty)
+        await m.load()
+        #expect(!m.loadFailed && m.dirs.map(\.id) == ["w1"])
+    }
+
     @Test func failedOpenSetsFailureAndRetryWorks() async throws {
         let bus = AppEventBus()
         let fail = Box<Bool>()

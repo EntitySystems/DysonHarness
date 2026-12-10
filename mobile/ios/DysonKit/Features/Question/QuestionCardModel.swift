@@ -4,6 +4,7 @@ import Observation
 /// S7 question card state (LAYOUT S7.d). One per open card; `update(_:)` keeps it in step with the turn it lives in.
 @Observable @MainActor
 final class QuestionCardModel {
+    /// UTF-16 units, like the server's prompt cap.
     static let maxCustomChars = 20_000
 
     private(set) var question: QuestionDto
@@ -43,7 +44,7 @@ final class QuestionCardModel {
     func setCustom(_ text: String) {
         guard isOpen, !locked, question.allowCustomAnswer else { return }
         hasError = false
-        custom = String(text.prefix(Self.maxCustomChars))
+        custom = text.prefixUTF16(Self.maxCustomChars)
         if !question.multiSelect && !custom.isBlank { selected = [] }
     }
 

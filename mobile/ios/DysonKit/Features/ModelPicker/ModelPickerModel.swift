@@ -41,14 +41,18 @@ final class ModelPickerModel {
         return c.effort.map { "\(base) · \($0)" } ?? base
     }
 
-    /// Loads the state (on every (re)subscribe). An unsupported or old desktop hides the button; other failures keep what is shown.
+    /// Loads the state (on every (re)subscribe). An unsupported or old desktop hides the button; other failures keep what is
+    /// shown and set `error`.
     func load() async {
         guard let repo = repository() else { return }
         do {
             apply(try await repo.getSessionModel(sessionId))
+            if !sheetOpen { error = false }
         } catch let e as HubError where e.isModelSwitchUnsupported || e.isMissingMethod {
             reset()
-        } catch {}
+        } catch {
+            self.error = true
+        }
     }
 
     func open() {

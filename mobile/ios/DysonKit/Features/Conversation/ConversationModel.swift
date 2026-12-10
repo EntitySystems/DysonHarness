@@ -21,6 +21,11 @@ final class ConversationModel {
     /// The first load or the (re)subscribe failed: the view shows the retry state when there is nothing to show.
     private(set) var error = false
     private(set) var loadingOlder = false
+    /// The last `loadOlder` failed (the error text); cleared when the next attempt starts. The loader row can show a retry.
+    private(set) var olderError: String?
+    /// A catch-up or reload failed (other than `unknown_turn`) while turns are held: what is shown may be stale. `retry()` /
+    /// the next `resync()` clears it.
+    private(set) var needsResync = false
     /// From `SessionStatus`; nil = unknown, derive from the last turn.
     private(set) var busy: Bool?
     private(set) var queuedCount = 0
@@ -108,6 +113,7 @@ final class ConversationModel {
         // A status from before the drop is stale: fall back to the derived busy flag until the next SessionStatus.
         busy = nil
         queuedCount = 0
+        needsResync = false
         guard let repo = supervisor.repository else {
             loading = false
             error = true
@@ -132,7 +138,9 @@ final class ConversationModel {
             } catch let e as HubError where e.isUnknownTurn {
                 return await loadNewest(repo, replace: true)
             } catch {
+                if Task.isCancelled { return }
                 loading = false
+                needsResync = true
                 return
             }
         }
@@ -147,7 +155,7 @@ final class ConversationModel {
             error = false
         } catch {
             loading = false
-            if store.turns.isEmpty { self.error = true }
+            if store.turns.isEmpty { self.error = true } else { needsResync = true }
         }
     }
 
@@ -155,9 +163,13 @@ final class ConversationModel {
     func loadOlder() async {
         guard let oldest = store.turns.first, store.hasMore, !loadingOlder, let repo = supervisor.repository else { return }
         loadingOlder = true
+        olderError = nil
         defer { loadingOlder = false }
-        if let r = try? await repo.getConversation(sessionId, beforeTurnId: oldest.id, limit: Self.pageSize) {
+        do {
+            let r = try await repo.getConversation(sessionId, beforeTurnId: oldest.id, limit: Self.pageSize)
             store.prepend(older: r.turns, hasMore: r.hasMore)
+        } catch {
+            olderError = String(describing: error)
         }
     }
 
@@ -195,6 +207,8 @@ final class ConversationModel {
             guard let turnId = store.turnHolding(questionId: questionId)?.id,
                   let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) else { return failed() }
             apply(r.turns)
+            // The refetch must carry the stored answer; without it the card goes back to editable with the error line.
+            guard store.turnHolding(questionId: questionId)?.question?.answer != nil else { return failed() }
             submitting.remove(questionId)
             questionErrors.remove(questionId)
         } catch {

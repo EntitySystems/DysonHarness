@@ -120,8 +120,15 @@ public struct AppRootView: View {
             if let host = env.hosts.host(id: id) {
                 WorkDirsView(
                     host: host, supervisor: supervisor,
-                    onOpenMeta: { dir, meta in path = NavStack.metaRootStack(hostId: id, workDir: dir, sessionId: meta.id) },
-                    onUnsupported: { path.append(.sessions(hostId: id, workDir: $0)) },
+                    // A late open result only navigates while this S4 is still on top (not after Back / Switch desktop).
+                    onOpenMeta: { dir, meta in
+                        guard path.last == .workDirs(hostId: id) else { return }
+                        path = NavStack.metaRootStack(hostId: id, workDir: dir, sessionId: meta.id)
+                    },
+                    onUnsupported: { dir in
+                        guard path.last == .workDirs(hostId: id) else { return }
+                        path.append(.sessions(hostId: id, workDir: dir))
+                    },
                     onSwitchHost: { path = [] })
             }
         case .blocked(let id, let reason):
@@ -184,8 +191,15 @@ public struct AppRootView: View {
     private func drawerPanel(_ d: Drawer) -> some View {
         WorkDirDrawerView(
             model: d.model, hostName: env.hosts.host(id: d.hostId)?.name ?? "",
-            onOpened: { dir, meta in path = NavStack.metaRootStack(hostId: d.hostId, workDir: dir, sessionId: meta.id) },
-            onUnsupported: { path = NavStack.pushSessions(path, hostId: d.hostId, workDir: $0) },
+            // A late open result only navigates while this drawer is still the open one.
+            onOpened: { dir, meta in
+                guard drawer?.model === d.model else { return }
+                path = NavStack.metaRootStack(hostId: d.hostId, workDir: dir, sessionId: meta.id)
+            },
+            onUnsupported: { dir in
+                guard drawer?.model === d.model else { return }
+                path = NavStack.pushSessions(path, hostId: d.hostId, workDir: dir)
+            },
             onAllSessions: { path = NavStack.pushSessions(path, hostId: d.hostId, workDir: d.workDir) },
             onSwitchHost: { path = [] },
             onClose: closeDrawer)

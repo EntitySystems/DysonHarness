@@ -21,10 +21,12 @@ nonisolated struct ConversationStore: Equatable, Sendable {
     /// Replace by id, else insert by `startedUtc` (a new newest turn lands at the end). Idempotent. Drops the pending sends the
     /// turn reconciles: by `turnId`, or by the echoed `clientMessageId`.
     mutating func apply(_ turn: TurnDto) {
-        if let i = turns.firstIndex(where: { $0.id == turn.id }) {
+        // Searches from the end: pushes almost always touch the newest turns, so this is O(1) in practice.
+        if let i = turns.lastIndex(where: { $0.id == turn.id }) {
             turns[i] = turn
         } else if let at = DysonDate.parse(turn.startedUtc) {
-            let pos = turns.firstIndex { (DysonDate.parse($0.startedUtc) ?? .distantPast) > at } ?? turns.count
+            var pos = turns.count
+            while pos > 0, (DysonDate.parse(turns[pos - 1].startedUtc) ?? .distantPast) > at { pos -= 1 }
             turns.insert(turn, at: pos)
         } else {
             turns.append(turn)

@@ -42,4 +42,15 @@ struct ImageDownscalerTests {
         #expect(tightTotal <= budget || tight.images.count == 2) // the floor quality may still exceed a tiny budget
         #expect(looseTotal < ImageDownscaler.maxTotalBase64Chars)
     }
+
+    @Test func impossibleBudgetStopsAtTheFloorQualityAndKeepsTheImages() throws {
+        let inputs = [noisyJPEG(800)]
+        let floor = ImageDownscaler.prepare(inputs, budget: 1)
+        #expect(floor.images.count == 1 && floor.failed == 0)
+        // The floor quality is still a real JPEG, not an empty or zero-quality encode.
+        let data = try #require(Data(base64Encoded: floor.images[0].dataBase64))
+        #expect(UIImage(data: data) != nil)
+        let loose = ImageDownscaler.prepare(inputs)
+        #expect(floor.images[0].dataBase64.count < loose.images[0].dataBase64.count)
+    }
 }

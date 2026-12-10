@@ -7,7 +7,8 @@ import Security
 ///   -DysonFakeStart pairing|waiting|manual|about|workdirs|sessions|meta   open a screen at launch (the root view reads it):
 ///       sessions = S5 of work directory w1; meta = the Meta root conversation `meta-w1` (S6) of w1
 /// The fake hub (`FakeHub`) is stateful: Meta root `meta-<dirId>` with every row kind, classic `s-fix-ci` (busy, 2 queued) and
-/// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the run.
+/// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the running turn only (queued turns stay
+/// queued and the next one starts, as on the desktop).
 nonisolated struct FakeOptions: Equatable, Sendable {
     var pairing = "accept"
     var blocked: String?

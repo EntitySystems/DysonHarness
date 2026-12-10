@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 /// An attached image, already downscaled and JPEG-encoded. `thumbJPEG` is a small JPEG for the composer strip only.
@@ -51,12 +52,13 @@ nonisolated enum ImageDownscaler {
         var scaled: [UIImage] = []
         var failed = 0
         for d in inputs {
-            if let img = UIImage(data: d), img.size.width > 0, img.size.height > 0 { scaled.append(downscale(img)) } else { failed += 1 }
+            if let img = decodeScaled(d) { scaled.append(img) } else { failed += 1 }
         }
         var quality = startQuality
         var encoded: [Data] = scaled.map { jpeg($0, quality) }
-        while quality > minQuality, encoded.reduce(0, { $0 + base64Length($1.count) }) > budget {
-            quality -= 0.1
+        // Never below `minQuality`: the last step lands exactly on it.
+        while quality > minQuality + 0.001, encoded.reduce(0, { $0 + base64Length($1.count) }) > budget {
+            quality = max(minQuality, quality - 0.1)
             encoded = scaled.map { jpeg($0, quality) }
         }
         let images = zip(scaled, encoded).enumerated().map { i, pair in
@@ -80,9 +82,19 @@ nonisolated enum ImageDownscaler {
         }
     }
 
-    private static func downscale(_ img: UIImage) -> UIImage {
-        let s = scaledSize(width: Int(img.size.width), height: Int(img.size.height))
-        return render(img, to: CGSize(width: s.width, height: s.height))
+    /// Decodes straight to at most `maxEdge` with ImageIO (a 48 MP photo is never decoded at full size), EXIF orientation applied,
+    /// then flattened onto white. nil = not an image.
+    private static func decodeScaled(_ data: Data) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary), cg.width > 0, cg.height > 0 else { return nil }
+        let s = scaledSize(width: cg.width, height: cg.height)
+        return render(UIImage(cgImage: cg), to: CGSize(width: s.width, height: s.height))
     }
 
     private static func thumb(_ img: UIImage) -> UIImage {
