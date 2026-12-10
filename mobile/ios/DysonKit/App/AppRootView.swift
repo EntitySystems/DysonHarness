@@ -25,6 +25,10 @@ public struct AppRootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
+    /// Call from the App's init: builds the app environment, which installs the `UNUserNotificationCenter` delegate before
+    /// `didFinishLaunching` returns (Apple's requirement for receiving the tap that launched the app).
+    public static func prepare() { _ = AppEnvironment.current() }
+
     public init() {
         let env = AppEnvironment.current()
         let supervisor = env.makeSupervisor()
@@ -83,7 +87,7 @@ public struct AppRootView: View {
                 SettingsSheet(settings: env.settings, router: env.notifications)
             }
         }
-        // A notification tap or a `dysonremote://open` link (share extension "Open Dyson"): Android AppNav's NotificationEvent.Opened.
+        // A notification tap or a `dysonremote://open` link: Android AppNav's NotificationEvent.Opened.
         .task {
             for await e in env.bus.subscribe(Topics.notifications) { openTarget(e) }
         }
@@ -173,8 +177,10 @@ public struct AppRootView: View {
                 .id(sessionId)
                 .onAppear {
                     supervisor.connect(to: host.endpoint)
-                    env.notifier.remember(sessionId: sessionId, workDirId: workDir.id, title: title)
+                    env.notifier.remember(sessionId: sessionId, workDirId: workDir.id, title: title, isMetaRoot: isMetaRoot)
                     env.notifier.setVisibleSession(sessionId)
+                    // Questions and agent changes of the Meta root keep arriving after it leaves the screen (F37).
+                    if isMetaRoot { supervisor.keepSubscribed(sessionId) }
                 }
                 .onDisappear { env.notifier.clearVisibleSession(sessionId) }
                 // The Meta root is the stack root (LAYOUT): no Back, and hiding it also disables the swipe back to S1.
@@ -232,17 +238,21 @@ public struct AppRootView: View {
             onClose: closeDrawer)
     }
 
-    /// Android AppNav: with a session the stack becomes S4 + that conversation (Back lands on the host's S4), else the host's S4.
-    /// Only ids arrive, so the work directory is a stand-in (its name only titles a Meta root, which this route is not).
+    /// Android AppNav: a Meta root session becomes the whole stack (as when opened from S4: drawer and edge gesture), a classic
+    /// session S4 + that conversation (Back lands on the host's S4), no session the host's S4. Only ids arrive, so the work
+    /// directory is a stand-in (a Meta root without its name reads `conv_meta_title_short`).
     private func openTarget(_ e: NotificationEvent) {
-        guard case .opened(let hostId, let workDirId, let sessionId) = e, env.hosts.host(id: hostId) != nil else { return }
+        guard case .opened(let hostId, let workDirId, let sessionId, let isMetaRoot) = e, env.hosts.host(id: hostId) != nil else { return }
         sheet = nil
-        if let workDirId, let sessionId {
-            let dir = WorkDirectoryDto(id: workDirId, name: "", path: "", lastOpenedUtc: nil)
-            path = [.workDirs(hostId: hostId), .conversation(hostId: hostId, workDir: dir, sessionId: sessionId, isMetaRoot: false, title: nil)]
-        } else {
-            path = [.workDirs(hostId: hostId)]
-        }
+        drawer = nil
+        path = Self.targetStack(hostId: hostId, workDirId: workDirId, sessionId: sessionId, isMetaRoot: isMetaRoot)
+    }
+
+    static func targetStack(hostId: String, workDirId: String?, sessionId: String?, isMetaRoot: Bool) -> [Route] {
+        guard let workDirId, let sessionId else { return [.workDirs(hostId: hostId)] }
+        let dir = WorkDirectoryDto(id: workDirId, name: "", path: "", lastOpenedUtc: nil)
+        if isMetaRoot { return NavStack.metaRootStack(hostId: hostId, workDir: dir, sessionId: sessionId) }
+        return [.workDirs(hostId: hostId), .conversation(hostId: hostId, workDir: dir, sessionId: sessionId, isMetaRoot: false, title: nil)]
     }
 
     private func replaceTop(with route: Route) {

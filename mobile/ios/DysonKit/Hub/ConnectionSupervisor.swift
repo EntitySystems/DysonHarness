@@ -111,6 +111,8 @@ final class ConnectionSupervisor {
     @ObservationIgnored private var fakeMode = false
     @ObservationIgnored private var unauthorizedRounds = 0
     @ObservationIgnored private var firstUnauthorizedMs = 0
+    /// The Meta root kept subscribed while connected (`keepSubscribed`), re-subscribed on every (re)connect.
+    @ObservationIgnored private(set) var keptSession: String?
 
     init(
         bus: AppEventBus,
@@ -155,6 +157,7 @@ final class ConnectionSupervisor {
 
     /// Makes `ep` the active host. A new endpoint, or a retry after a block (re-pair), restarts the loop.
     func connect(to ep: HostEndpoint) {
+        if ep.id != hostId { keptSession = nil } // another desktop: its Meta root is not ours (the old socket closes below)
         if fakeMode { hostId = ep.id; return }
         if ep == endpoint && !blocked { return }
         stopLoop()
@@ -168,6 +171,7 @@ final class ConnectionSupervisor {
     /// The user left the host (S1 Hosts, Forget): the connection ends, no retry.
     func disconnect(reason: DisconnectReason) {
         let id = hostId
+        keptSession = nil // the socket closes, so the server drops the subscription with it
         stopLoop()
         endpoint = nil
         blocked = false
@@ -188,6 +192,22 @@ final class ConnectionSupervisor {
     func enterForeground() {
         foreground = true
         reconcile()
+    }
+
+    /// Keeps `sessionId` (the last opened Meta root) subscribed while connected, so its `TurnUpserted` / `MetaAgentsChanged`
+    /// reach `AttentionNotifier` when the conversation is off screen (the server pushes only to subscribed sessions). One at a
+    /// time: a new one replaces the old. Uses the repository's per-owner refcount, so a closing conversation's Unsubscribe does
+    /// not end it. Released on `disconnect` and on a switch to another desktop; the background close drops it on the server and
+    /// the foreground reconnect subscribes again.
+    func keepSubscribed(_ sessionId: String?) {
+        guard sessionId != keptSession else { return }
+        let old = keptSession
+        keptSession = sessionId
+        guard let repo = repository else { return }
+        Task {
+            if let old { try? await repo.unsubscribe(old, owner: self) }
+            if let sessionId { try? await repo.subscribe(sessionId, owner: self) }
+        }
     }
 
     /// "Retry now": skips the current wait; also lifts a version block so the next try can succeed after an update.
@@ -357,6 +377,7 @@ final class ConnectionSupervisor {
             epoch += 1
             repository = repo
             setState(.connected)
+            if let kept = keptSession { Task { try? await repo.subscribe(kept, owner: self) } }
         }
         for await event in client.events {
             if case .push(let target, let arguments) = event { repo.route(target: target, arguments: arguments) }

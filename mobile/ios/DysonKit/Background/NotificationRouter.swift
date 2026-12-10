@@ -18,6 +18,8 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let hostIdKey = "hostId"
     nonisolated static let workDirIdKey = "workDirId"
     nonisolated static let sessionIdKey = "sessionId"
+    /// "1" when the session is a Meta root (iOS only: the tap opens it as the stack root).
+    nonisolated static let metaRootKey = "metaRoot"
 
     private nonisolated let bus: AppEventBus
     private var fakePermission: NotificationPermission?
@@ -28,7 +30,8 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         super.init()
     }
 
-    /// Makes this router the notification center delegate (the center holds it weakly: keep the router alive).
+    /// Makes this router the notification center delegate (the center holds it weakly: keep the router alive). Runs from
+    /// `AppEnvironment.live()`, which `DysonRemoteApp.init` triggers before launch finishes, so a cold-start tap is delivered.
     /// No-op for a fake router, so UI tests never depend on system notification state.
     func install() {
         guard fakePermission == nil else { return }
@@ -97,6 +100,8 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
     /// The tap target from an attention notification's userInfo; nil without a host id (not ours).
     nonisolated static func openedEvent(_ info: [AnyHashable: Any]) -> NotificationEvent? {
         guard let hostId = info[hostIdKey] as? String else { return nil }
-        return .opened(hostId: hostId, workDirId: info[workDirIdKey] as? String, sessionId: info[sessionIdKey] as? String)
+        return .opened(
+            hostId: hostId, workDirId: info[workDirIdKey] as? String, sessionId: info[sessionIdKey] as? String,
+            isMetaRoot: info[metaRootKey] as? String == "1")
     }
 }

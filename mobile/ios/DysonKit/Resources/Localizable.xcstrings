@@ -749,6 +749,17 @@
         }
       }
     },
+    "common_done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done"
+          }
+        }
+      }
+    },
     "common_loading": {
       "extractionState": "manual",
       "localizations": {
@@ -3301,6 +3312,17 @@
         }
       }
     },
+    "share_not_paired_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Dyson Remote and pair a desktop first."
+          }
+        }
+      }
+    },
     "share_not_paired_open": {
       "extractionState": "manual",
       "localizations": {
@@ -3352,6 +3374,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sent"
+          }
+        }
+      }
+    },
+    "share_sent_hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Dyson Remote to follow the reply."
           }
         }
       }

@@ -50,9 +50,14 @@ struct AppEnvironment {
     /// Notification permission and the `UNUserNotificationCenter` delegate (installed by `live()`).
     var notifications: NotificationRouter
 
-    static func current() -> AppEnvironment {
-        FakeOptions.parse(ProcessInfo.processInfo.arguments).map(fake) ?? live()
-    }
+    /// One per process: built on first use (`AppRootView.prepare()` from the App's init, so the notification delegate is set
+    /// before launch finishes and a cold-start tap reaches it), then shared by every `AppRootView` init.
+    @MainActor private static let shared: AppEnvironment = {
+        if let o = FakeOptions.parse(ProcessInfo.processInfo.arguments) { return fake(o) }
+        return live()
+    }()
+
+    static func current() -> AppEnvironment { shared }
 
     static var bundleVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
 

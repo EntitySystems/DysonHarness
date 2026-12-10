@@ -328,5 +328,8 @@
   "workdirs_title": "Work directories",
   "conv_sent_by_ai": "Sent by AI",
   "drawer_close": "Close navigation menu",
-  "share_sent": "Sent"
+  "share_sent": "Sent",
+  "common_done": "Done",
+  "share_sent_hint": "Open Dyson Remote to follow the reply.",
+  "share_not_paired_hint": "Open Dyson Remote and pair a desktop first."
 }

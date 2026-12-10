@@ -1,20 +1,19 @@
 import SwiftUI
 
-/// S14 Share to Dyson, hosted by the share extension's `UIHostingController`. `open` hands a `dysonremote://` URL to the
-/// extension (it opens the app when the system allows it, then closes); `close` ends the extension request.
+/// S14 Share to Dyson, hosted by the share extension's `UIHostingController`. `close` ends the extension request. A share
+/// extension cannot open its app (no `extensionContext.open`, and the responder-chain workaround is an App Review risk), so the
+/// Sent and not-paired screens say to open the app and only offer Done.
 public struct ShareView: View {
     @State private var model: ShareModel
-    private let open: (URL) -> Void
     private let close: () -> Void
 
     /// The extension entry point: reads `extensionItems` into `workDir` (a fresh temp folder).
-    public init(extensionItems: [NSExtensionItem], workDir: URL, open: @escaping (URL) -> Void, close: @escaping () -> Void) {
-        self.init(model: .live(extensionItems: extensionItems, workDir: workDir), open: open, close: close)
+    public init(extensionItems: [NSExtensionItem], workDir: URL, close: @escaping () -> Void) {
+        self.init(model: .live(extensionItems: extensionItems, workDir: workDir), close: close)
     }
 
-    init(model: ShareModel, open: @escaping (URL) -> Void, close: @escaping () -> Void) {
+    init(model: ShareModel, close: @escaping () -> Void) {
         _model = State(initialValue: model)
-        self.open = open
         self.close = close
     }
 
@@ -42,30 +41,27 @@ public struct ShareView: View {
         case .loading:
             ProgressView(L("common_loading"))
         case .notPaired:
-            ContentUnavailableView {
-                Label(L("share_not_paired_title"), systemImage: "desktopcomputer")
-            } actions: {
-                Button(L("share_not_paired_open")) { open(DeepLink.appURL) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("S14.b.open")
-            }
-            .region("S14.b")
-        case .sent(let hostId, let workDirId, let sessionId):
-            ContentUnavailableView {
-                Label(L("share_sent"), systemImage: "checkmark.circle")
-            } actions: {
-                Button(L("share_not_paired_open")) {
-                    open(DeepLink.url(hostId: hostId, workDirId: workDirId, sessionId: sessionId) ?? DeepLink.appURL)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityIdentifier("S14.sent.open")
-            }
-            .region("S14.sent")
+            done(title: L("share_not_paired_title"), image: "desktopcomputer", hint: L("share_not_paired_hint"), id: "S14.b")
+        case .sent:
+            done(title: L("share_sent"), image: "checkmark.circle", hint: L("share_sent_hint"), id: "S14.sent")
         case .picking, .uploading, .error:
             form
         }
+    }
+
+    /// S14.b / Sent: a title, a hint to open the app, and Done (closes the sheet; the temp copies are already gone after a send).
+    private func done(title: String, image: String, hint: String, id: String) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: image)
+        } description: {
+            Text(hint)
+        } actions: {
+            Button(L("common_done")) { model.cancel(); close() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .accessibilityIdentifier("\(id).done")
+        }
+        .region(id)
     }
 
     private var form: some View {

@@ -19,6 +19,7 @@ final class AttentionNotifier {
     private struct SessionRef {
         var workDirId: String
         var title: String
+        var isMetaRoot: Bool
     }
 
     private let bus: AppEventBus
@@ -49,9 +50,9 @@ final class AttentionNotifier {
         if visibleSession == id { visibleSession = nil }
     }
 
-    /// What the app knows about a session it opened: its work directory (tap target) and title (notification text).
-    func remember(sessionId: String, workDirId: String, title: String?) {
-        refs[sessionId] = SessionRef(workDirId: workDirId, title: title ?? "")
+    /// What the app knows about a session it opened: its work directory and kind (tap target) and title (notification text).
+    func remember(sessionId: String, workDirId: String, title: String?, isMetaRoot: Bool = false) {
+        refs[sessionId] = SessionRef(workDirId: workDirId, title: title ?? "", isMetaRoot: isMetaRoot)
     }
 
     /// Subscribes before returning (the bus has no replay). Idempotent. The loops hold the notifier weakly and end at the next
@@ -137,6 +138,7 @@ final class AttentionNotifier {
         var info = [NotificationRouter.hostIdKey: hostId]
         info[NotificationRouter.workDirIdKey] = spec.workDirId ?? ref?.workDirId
         info[NotificationRouter.sessionIdKey] = spec.sessionId
+        if ref?.isMetaRoot == true { info[NotificationRouter.metaRootKey] = "1" }
         content.userInfo = info
         // The same key replaces the earlier notification (Android `attentionId(key)`).
         return UNNotificationRequest(identifier: "attention:\(hostId):\(spec.key)", content: content, trigger: nil)

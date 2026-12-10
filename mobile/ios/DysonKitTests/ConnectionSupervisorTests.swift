@@ -311,6 +311,50 @@ struct ConnectionSupervisorTests {
         #expect(await rig.stayStopped(connections: 1))
     }
 
+    @Test func keptMetaRootIsResubscribedOnReconnectAndReleasedOnDisconnect() async throws {
+        let rig = Rig()
+        rig.start()
+        #expect(await rig.waitFor(.connected))
+        let first = try #require(rig.servers.made.first)
+        let subs = { (s: FakeHubServer) in s.calls.filter { $0.target == "Subscribe" || $0.target == "Unsubscribe" } }
+        rig.supervisor.keepSubscribed("meta-w1")
+        #expect(await eventually { subs(first) == [.init(target: "Subscribe", arguments: [.string("meta-w1")])] })
+        // A conversation of the same session leaving the screen does not end it (per-owner refcount).
+        final class Screen {}
+        let screen = Screen()
+        let repo = try #require(rig.supervisor.repository)
+        try await repo.subscribe("meta-w1", owner: screen)
+        try await repo.unsubscribe("meta-w1", owner: screen)
+        #expect(!subs(first).contains { $0.target == "Unsubscribe" })
+        // A drop and reconnect subscribes again on the new connection.
+        first.serverClose()
+        #expect(await rig.pump { rig.supervisor.state == .connected && rig.servers.made.count == 2 })
+        let second = rig.servers.made[1]
+        #expect(await eventually { subs(second) == [.init(target: "Subscribe", arguments: [.string("meta-w1")])] })
+        // Another Meta root replaces it.
+        rig.supervisor.keepSubscribed("meta-w2")
+        #expect(await eventually { Array(subs(second).suffix(2)) == [
+            .init(target: "Unsubscribe", arguments: [.string("meta-w1")]), .init(target: "Subscribe", arguments: [.string("meta-w2")]),
+        ] })
+        // Disconnect releases it: the next connection subscribes nothing.
+        rig.supervisor.disconnect(reason: .hosts)
+        #expect(rig.supervisor.keptSession == nil)
+        rig.start()
+        #expect(await rig.waitFor(.connected))
+        let third = rig.servers.made[2]
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(subs(third).isEmpty)
+    }
+
+    @Test func switchingDesktopReleasesTheKeptMetaRoot() {
+        let s = ConnectionSupervisor.fake(hostId: "h1")
+        s.keepSubscribed("meta-w1")
+        s.connect(to: HostEndpoint(id: "h1", address: "a", port: 1, fingerprint: ""))
+        #expect(s.keptSession == "meta-w1")
+        s.connect(to: HostEndpoint(id: "h2", address: "b", port: 1, fingerprint: ""))
+        #expect(s.keptSession == nil)
+    }
+
     @Test func fakeSupervisorNeedsNoNetwork() async throws {
         let bus = AppEventBus()
         let s = ConnectionSupervisor.fake(bus: bus, hostId: "fake")

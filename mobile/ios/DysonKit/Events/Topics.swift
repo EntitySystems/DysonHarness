@@ -47,8 +47,9 @@ nonisolated enum PlansEvent: Equatable, Sendable {
 nonisolated struct AppVisibility: Equatable, Sendable { var visible: Bool }
 
 nonisolated enum NotificationEvent: Equatable, Sendable {
-    /// An attention notification was tapped; ids are nil when the app could not tell.
-    case opened(hostId: String, workDirId: String?, sessionId: String?)
+    /// An attention notification was tapped; ids are nil when the app could not tell. `isMetaRoot`: the session is a Meta root,
+    /// so it opens as the stack root (drawer, edge gesture) instead of a classic conversation above S4.
+    case opened(hostId: String, workDirId: String?, sessionId: String?, isMetaRoot: Bool = false)
 }
 
 /// Every topic name in the app, same names and buffers as Android. No topic string literals elsewhere.

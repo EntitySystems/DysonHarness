@@ -331,6 +331,9 @@
     <string name="conv_sent_by_ai">Sent by AI</string>
     <string name="drawer_close">Close navigation menu</string>
     <string name="share_sent">Sent</string>
+    <string name="common_done">Done</string>
+    <string name="share_sent_hint">Open Dyson Remote to follow the reply.</string>
+    <string name="share_not_paired_hint">Open Dyson Remote and pair a desktop first.</string>
     <plurals name="a2ui_gallery_load_remote">
         <item quantity="one">Load %d remote image</item>
         <item quantity="other">Load %d remote images</item>

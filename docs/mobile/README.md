@@ -82,7 +82,8 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 
 - Target `DysonShare` (Share Extension, `com.apple.share-services`, bundle `co.entitysystems.dysonremote.share`) embedded in the app and linking `DysonKit` (`APPLICATION_EXTENSION_API_ONLY`). It reads the known hosts from the App Group `group.co.entitysystems.dysonremote` (the app migrates the list from `UserDefaults.standard` once) and the token and pin from the shared Keychain access group, so nothing is copied.
 - Files are copied into the extension's temp folder at once and streamed (`URLSession.upload(for:fromFile:)`) through the pinned client to `POST /api/remote/uploads` (C33), then `OpenMetaSession` + `SendPromptWithUploads` (`SendPrompt` for text only). The extension never loads a file into memory (its limit is about 120 MB).
-- A share extension cannot open its app, so after a send it shows "Sent" with **Open Dyson**, which opens `dysonremote://open?host=&wd=&session=`; the app routes that URL like a notification tap.
+- A share extension cannot open its app (`extensionContext.open` is not available to it; the responder-chain workaround is an App Review risk), so after a send it shows "Sent" with the hint "Open Dyson Remote to follow the reply." and **Done**; not paired shows "Open Dyson Remote and pair a desktop first." and **Done**.
+- The app keeps its URL scheme `dysonremote://open?host=&wd=&session=[&meta=1]` and routes it like a notification tap (`meta=1` opens a Meta root as the stack root).
 
 ## App event bus (Android)
 
