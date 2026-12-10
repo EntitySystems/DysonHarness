@@ -47,6 +47,7 @@ struct ConversationView: View {
             .sheet(isPresented: Binding(get: { model.modelPicker.sheetOpen }, set: { if !$0 { model.modelPicker.dismiss() } })) {
                 ModelPickerSheet(picker: model.modelPicker)
             }
+            .modifier(FilesPresenter(files: model.files))
             .onChange(of: primaryQuestionId(feed)) { model.updatePrimary(visibleIds: visibleIds) }
             .task(id: supervisor.epoch) { await model.run() }
             .onDisappear { model.stop() }
@@ -242,7 +243,37 @@ struct ConversationView: View {
         case .turn(let t)?:
             (t.agentText?.count ?? 0) + t.bubbles.reduce(0) { $0 + $1.text.count + $1.imageCount } + (t.question == nil ? 0 : 1) + t.toolCalls
         case .pending(let p)?: p.text.count + p.images.count
+        case .actions(_, let a)?: a.count
         case nil: 0
+        }
+    }
+}
+
+/// The S6.d10 targets: S13 as a cover (unless S13.dir is up, which presents it itself), S13.dir, S13.scratch and the plan sheet.
+/// Each sheet sits on its own background view so only one presentation modifier hangs on any one view.
+private struct FilesPresenter: ViewModifier {
+    let files: FilesModel?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let f = files {
+            content
+                .fullScreenCover(isPresented: Binding(get: { f.file != nil && f.directory == nil }, set: { if !$0 { f.closeFile() } })) {
+                    FileViewer(model: f)
+                }
+                .background {
+                    Color.clear
+                        .sheet(isPresented: Binding(get: { f.directory != nil }, set: { if !$0 { f.closeDirectory() } })) { DirectorySheet(model: f) }
+                }
+                .background {
+                    Color.clear
+                        .sheet(isPresented: Binding(get: { f.scratch != nil }, set: { if !$0 { f.closeScratch() } })) { ScratchSheet(model: f) }
+                }
+                .background {
+                    Color.clear
+                        .sheet(isPresented: Binding(get: { f.plan != nil }, set: { if !$0 { f.closePlan() } })) { PlanSheet(model: f) }
+                }
+        } else {
+            content
         }
     }
 }

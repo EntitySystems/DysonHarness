@@ -152,7 +152,7 @@ public struct AppRootView: View {
             if let host = env.hosts.host(id: id) {
                 ConversationDestination(
                     supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDir.name, title: title,
-                    hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil)
+                    hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil, workDirectoryId: workDir.id)
                 .id(sessionId)
                 .onAppear { supervisor.connect(to: host.endpoint) }
                 // The Meta root is the stack root (LAYOUT): no Back, and hiding it also disables the swipe back to S1.
@@ -250,13 +250,14 @@ private struct ConversationDestination: View {
 
     init(
         supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String, title: String?,
-        hostName: String, onMenu: (() -> Void)?
+        hostName: String, onMenu: (() -> Void)?, workDirectoryId: String
     ) {
         self.supervisor = supervisor
         self.hostName = hostName
         self.onMenu = onMenu
         _model = State(initialValue: ConversationModel(
-            supervisor: supervisor, bus: bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDirName, title: title))
+            supervisor: supervisor, bus: bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDirName, title: title,
+            workDirectoryId: workDirectoryId))
     }
 
     var body: some View {

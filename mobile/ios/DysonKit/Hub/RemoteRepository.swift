@@ -104,6 +104,24 @@ final class RemoteRepository {
         try await call("SetSessionModel", [.string(sessionId), .string(slug), JSONValue.string(effort)])
     }
 
+    // MARK: Files (C29-C31, plan 476). Errors such as `file_not_found` arrive as `HubError.server`.
+
+    func getWorkFile(_ workDirectoryId: String, relativePath: String) async throws -> WorkFileDto {
+        try await call("GetWorkFile", [.string(workDirectoryId), .string(relativePath)])
+    }
+
+    func listWorkDirectoryEntries(_ workDirectoryId: String, relativePath: String) async throws -> WorkDirectoryListingDto {
+        try await call("ListWorkDirectoryEntries", [.string(workDirectoryId), .string(relativePath)])
+    }
+
+    func getScratchFile(_ workDirectoryId: String, scratchId: Int) async throws -> ScratchFileDto {
+        try await call("GetScratchFile", [.string(workDirectoryId), .int(Int64(scratchId))])
+    }
+
+    func getPlan(_ workDirectoryId: String, planId: Int) async throws -> PlanDetailDto {
+        try await call("GetPlan", [.string(workDirectoryId), .int(Int64(planId))])
+    }
+
     // MARK: Pushes
 
     /// Parses a push; nil for an unknown or malformed event (C39-C42 pushes included): those are dropped.

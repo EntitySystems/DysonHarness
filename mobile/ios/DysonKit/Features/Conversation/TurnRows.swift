@@ -35,6 +35,8 @@ struct FeedEntryRow: View {
             }
         case .pending(let p):
             PendingBubble(send: p) { _ = model.composer.retry(p.clientMessageId) }
+        case .actions(_, let a):
+            ActionGrid(actions: a, files: model.files)
         }
     }
 }

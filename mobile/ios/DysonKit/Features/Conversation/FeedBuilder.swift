@@ -24,11 +24,14 @@ nonisolated struct FeedTurn: Equatable, Sendable {
 nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
     case turn(FeedTurn)
     case pending(PendingSend)
+    /// S6.d10: the message actions of a Meta turn, right under it (`x-<turnId>`).
+    case actions(turnId: String, actions: [ActionDto])
 
     var id: String {
         switch self {
         case .turn(let t): "t-" + t.turn.id
         case .pending(let p): "p-" + p.clientMessageId
+        case .actions(let id, _): "x-" + id
         }
     }
 }
@@ -51,8 +54,11 @@ nonisolated enum Feed {
             var agent = t.assistantText
             if let a = agent, a.isBlank || a.hasPrefix(spokenPrefix) { agent = nil }
             let chip = !isMetaRoot ? t.toolCallCount : 0
-            if bubbles.isEmpty && agent == nil && t.question == nil && chip == 0 { continue }
-            out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
+            let acts = isMetaRoot ? t.actions : []
+            if !(bubbles.isEmpty && agent == nil && t.question == nil && chip == 0) {
+                out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
+            }
+            if !acts.isEmpty { out.append(.actions(turnId: t.id, actions: acts)) }
         }
         return out + pending.map { .pending($0) }
     }

@@ -63,6 +63,10 @@ final class FakeHub {
             currentSlug = text(1) ?? currentSlug
             currentEffort = text(2)
             return modelState()
+        case "GetWorkFile": return try workFile(text(1) ?? "")
+        case "ListWorkDirectoryEntries": return listing(text(1) ?? "")
+        case "GetScratchFile": return scratchFile(a.indices.contains(1) ? a[1].int ?? 0 : 0)
+        case "GetPlan": return planDetail(a.indices.contains(1) ? a[1].int ?? 0 : 0)
         default:
             throw HubError.server("not_in_fake_mode")
         }
@@ -114,6 +118,7 @@ final class FakeHub {
             return [
                 turn("mt-1", instruction: "Summarise the open plans", text: "## Plans\n\nThere are **2** open plans. Run `BeginBuildPlan` to start one.\n\n- Part 2: sessions\n- Part 3: files",
                      started: Self.at(1), completed: Self.at(2)),
+                filesActionsTurn(),
                 turn("mt-2", instruction: "", started: Self.at(3), completed: Self.at(3), comments: ["Please keep it short", "And skip the tests"]),
                 turn("mt-3", kind: "DisplayInfo", text: "Opened plan 446 for you.", started: Self.at(4), completed: Self.at(4)),
                 turn("mt-4", kind: "DisplayInfo", text: "[spoken] Opened plan 446.", started: Self.at(5), completed: Self.at(5)),
@@ -258,5 +263,76 @@ final class FakeHub {
         guard case .object(var current) = model(cur.0, cur.1, cur.2, cur.3) else { return .null }
         if let currentEffort { current["effort"] = .string(currentEffort) }
         return .object(["current": .object(current), "models": .array(all.map { model($0.0, $0.1, $0.2, $0.3) })])
+    }
+
+    // MARK: Files (plan 476)
+
+    /// S6.d10: one Meta message with every route kind plus a PC-only action.
+    private func filesActionsTurn() -> Obj {
+        func action(_ label: String, _ fn: String, _ runsOn: String) -> JSONValue {
+            .object(["label": .string(label), "func": .string(fn), "runsOn": .string(runsOn)])
+        }
+        return [
+            "id": .string("mt-x"), "kind": .string("DisplayInfo"), "assistantText": .string("Plan 464 is ready. Pick what to open."),
+            "startedUtc": .string(Self.at(2)), "completedUtc": .string(Self.at(2)), "toolCallCount": .int(0),
+            "actions": .array([
+                action("Open plan", "open_plan:464", "phone"), action("Scratch notes", "open_scratch:12", "phone"),
+                action("README", "open_file:docs/remote/README.md", "phone"), action("Photo", "open_file:photos/garden.jpg", "phone"),
+                action("Repo root", "open_folder:.", "phone"), action("Docs site", "open_url:https://example.com/docs", "phone"),
+                action("Rebuild", "rebuild_index", "pc"),
+            ]),
+        ]
+    }
+
+    private func workFile(_ path: String) throws -> JSONValue {
+        let name = path.split(separator: "/").last.map(String.init) ?? path
+        var o: Obj = ["relativePath": .string(path), "fileName": .string(name), "modifiedUtc": .string(Self.at(20))]
+        if path.hasSuffix(".md") {
+            let text = "# Dyson remote\n\nPair the phone with the desktop, then open a work directory.\n"
+            o["kind"] = .string("markdown"); o["contentType"] = .string("text/markdown")
+            o["text"] = .string(text); o["size"] = .int(Int64(text.utf8.count)); o["lineCount"] = .int(3); o["textTruncated"] = .bool(false)
+        } else if path == "photos/garden.jpg" {
+            // No media client in fake mode: the viewer shows media_error for the picture.
+            o["kind"] = .string("image"); o["contentType"] = .string("image/jpeg"); o["size"] = .int(184_320)
+            o["mediaToken"] = .string("fake-token"); o["etag"] = .string("r1-fake"); o["width"] = .int(1600); o["height"] = .int(1200)
+        } else {
+            throw HubError.server("HubException: file_not_found")
+        }
+        return .object(o)
+    }
+
+    private func listing(_ path: String) -> JSONValue {
+        func entry(_ name: String, _ rel: String, dir: Bool, size: Int? = nil) -> JSONValue {
+            var e: Obj = ["name": .string(name), "relativePath": .string(rel), "isDirectory": .bool(dir), "modifiedUtc": .string(Self.at(20))]
+            if let size { e["size"] = .int(Int64(size)) }
+            return .object(e)
+        }
+        var o: Obj = ["relativePath": .string(path), "truncated": .bool(false)]
+        switch path {
+        case "":
+            o["entries"] = .array([entry("docs", "docs", dir: true), entry("photos", "photos", dir: true), entry("README.md", "README.md", dir: false, size: 2048)])
+        case "docs":
+            o["parent"] = .string("")
+            o["entries"] = .array([entry("remote", "docs/remote", dir: true), entry("README.md", "docs/README.md", dir: false, size: 1024)])
+        default:
+            let parent = path.split(separator: "/").dropLast().joined(separator: "/")
+            o["parent"] = .string(parent)
+            o["entries"] = .array(path == "docs/remote" ? [entry("README.md", "docs/remote/README.md", dir: false, size: 512)] : [])
+        }
+        return .object(o)
+    }
+
+    private func scratchFile(_ id: Int) -> JSONValue {
+        .object([
+            "id": .int(Int64(id)), "title": .string("Build notes"), "updatedUtc": .string(Self.at(30)),
+            "markdown": .string("# Build notes\n\n- S1 server landed\n- A2 viewer next\n"),
+        ])
+    }
+
+    private func planDetail(_ id: Int) -> JSONValue {
+        .object([
+            "id": .int(Int64(id)), "title": .string("Mobile files"), "status": .string("Building"), "updatedUtc": .string(Self.at(31)),
+            "markdown": .string("# Plan\n\nBody"),
+        ])
     }
 }

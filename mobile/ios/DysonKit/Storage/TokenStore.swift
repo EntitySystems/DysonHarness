@@ -51,10 +51,18 @@ nonisolated final class TokenStore: Sendable {
         return try? JSONDecoder().decode(StoredCredentials.self, from: data)
     }
 
-    func delete(hostId: String) { SecItemDelete(query(hostId) as CFDictionary) }
+    /// Forget, revoke and 401 all end here, so the phone cache of that host's pictures goes with the token.
+    /// ponytail: wipes every host's pictures, not just `hostId`'s (the cache is a 64 MiB convenience that refills on demand).
+    func delete(hostId: String) {
+        SecItemDelete(query(hostId) as CFDictionary)
+        WorkImageCache.wipe()
+    }
 
     /// Every item of this service.
-    func deleteAll() { SecItemDelete(query(nil) as CFDictionary) }
+    func deleteAll() {
+        SecItemDelete(query(nil) as CFDictionary)
+        WorkImageCache.wipe()
+    }
 
     func hostIds() -> [String] {
         var q = query(nil)

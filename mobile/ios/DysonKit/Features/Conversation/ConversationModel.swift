@@ -35,6 +35,8 @@ final class ConversationModel {
 
     let composer: ComposerModel
     let modelPicker: ModelPickerModel
+    /// S6.d10 file, folder, scratch and plan sheets (Meta root with a known work directory only).
+    let files: FilesModel?
 
     @ObservationIgnored private let supervisor: ConnectionSupervisor
     @ObservationIgnored private let bus: AppEventBus
@@ -42,7 +44,7 @@ final class ConversationModel {
 
     init(
         supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String?, title: String?,
-        newId: @escaping () -> String = { UUID().uuidString }
+        workDirectoryId: String? = nil, newId: @escaping () -> String = { UUID().uuidString }
     ) {
         self.supervisor = supervisor
         self.bus = bus
@@ -53,6 +55,10 @@ final class ConversationModel {
         let repo: @MainActor () -> RemoteRepository? = { [weak supervisor] in supervisor?.repository }
         composer = ComposerModel(sessionId: sessionId, repository: repo, newId: newId)
         modelPicker = ModelPickerModel(sessionId: sessionId, repository: repo)
+        files = isMetaRoot ? workDirectoryId.map {
+            FilesModel(workDirectoryId: $0, hostId: { [weak supervisor] in supervisor?.hostId }, repository: repo,
+                       mediaClient: { [weak supervisor] in supervisor?.mediaClient })
+        } : nil
         composer.host = self
     }
 
