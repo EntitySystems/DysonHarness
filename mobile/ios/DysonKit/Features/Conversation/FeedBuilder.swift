@@ -19,16 +19,39 @@ nonisolated struct FeedTurn: Equatable, Sendable {
     var toolCalls: Int
 }
 
-/// One item of the feed. `id` is stable (Android keys): `t-<turnId>`, `p-<clientMessageId>`. Parts 3-6 add kinds
-/// (`a-` tail, `agent:`, `i-`, `c-`, `h-`).
+/// S6.d7: a drone the Meta root started, shown after `afterTurnId` (the newest turn when it arrived; nil = no turn yet). Live-only.
+nonisolated struct AgentChip: Equatable, Sendable, Identifiable {
+    var id: String
+    var subagentId: Int
+    var title: String?
+    var afterTurnId: String?
+}
+
+/// One item of the feed. `id` is stable (Android keys): `t-<turnId>`, `p-<clientMessageId>`, `i-<turn>-<round>`, `c-<turn>-<callId>`,
+/// `h-<turn>`, `a-<turn>` (tail of a split turn), `agent:<id>`.
 nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
+    /// A whole turn, or (split turn, tool log on) only its user bubbles.
     case turn(FeedTurn)
     case pending(PendingSend)
+    /// S6.d9i: the assistant text of one round (several texts of a round are joined).
+    case interim(turnId: String, round: Int, text: String)
+    /// S6.d9a / S6.d9b.
+    case call(turnId: String, call: ToolCallDto)
+    /// S6.d9h: `toggleable` on a completed turn that is not the newest; also carries the omitted-calls note.
+    case logHeader(turnId: String, count: Int, omitted: Int, expanded: Bool, toggleable: Bool)
+    /// S6.d3 + S6.d4 of a split turn (agent text, question card).
+    case tail(FeedTurn)
+    case chip(AgentChip)
 
     var id: String {
         switch self {
         case .turn(let t): "t-" + t.turn.id
         case .pending(let p): "p-" + p.clientMessageId
+        case .interim(let t, let r, _): "i-\(t)-\(r)"
+        case .call(let t, let c): "c-\(t)-\(c.callId)"
+        case .logHeader(let t, _, _, _, _): "h-" + t
+        case .tail(let t): "a-" + t.turn.id
+        case .chip(let c): "agent:" + c.id
         }
     }
 }
@@ -37,8 +60,23 @@ nonisolated enum Feed {
     /// Hidden DisplayInfo text (the voice summary of a Meta turn).
     static let spokenPrefix = "[spoken] "
 
+    /// Calls kept per turn by the server (`toolCalls`); the rest is the omitted note.
+    static let toolCallCap = 300
+
     /// The feed in order: turns that make a bubble (an empty turn renders nothing), then the pending sends.
-    static func entries(turns: [TurnDto], pending: [PendingSend], isMetaRoot: Bool) -> [FeedEntry] {
+    /// `showToolLog` (classic sessions and agent logs, never the Meta root): a turn with tool calls or interim texts is split into
+    /// head, per round the interim text then its calls (or only the S6.d9h header for an older completed turn not in
+    /// `expandedTurnLogs`), then the tail. An old server (no `toolCalls`) keeps the single entry with its count chip.
+    /// `chips` follow the turn they are anchored to; orphans come before the pending sends.
+    static func entries(
+        turns: [TurnDto], pending: [PendingSend], isMetaRoot: Bool,
+        chips: [AgentChip] = [], showToolLog: Bool = false, expandedTurnLogs: Set<String> = []
+    ) -> [FeedEntry] {
+        if turns.isEmpty && pending.isEmpty { return [] }
+        let ids = Set(turns.map(\.id))
+        let byTurn = Dictionary(grouping: chips.filter { $0.afterTurnId.map(ids.contains) ?? false }, by: { $0.afterTurnId ?? "" })
+        let orphans = chips.filter { !($0.afterTurnId.map(ids.contains) ?? false) }
+        let newest = turns.last?.id
         var out: [FeedEntry] = []
         for t in turns {
             var bubbles: [FeedBubble] = []
@@ -50,11 +88,34 @@ nonisolated enum Feed {
             }
             var agent = t.assistantText
             if let a = agent, a.isBlank || a.hasPrefix(spokenPrefix) { agent = nil }
-            let chip = !isMetaRoot ? t.toolCallCount : 0
-            if bubbles.isEmpty && agent == nil && t.question == nil && chip == 0 { continue }
-            out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
+            let interim = Dictionary(grouping: t.interimTexts.filter { !$0.text.isBlank }, by: \.round).mapValues { $0.map(\.text).joined(separator: "\n\n") }
+            if showToolLog && (!t.toolCalls.isEmpty || !interim.isEmpty) {
+                out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: nil, question: nil, toolCalls: 0)))
+                let count = max(t.toolCallCount, t.toolCalls.count)
+                let toggleable = count > 0 && t.completedUtc != nil && t.id != newest
+                let expanded = !toggleable || expandedTurnLogs.contains(t.id)
+                let omitted = max(t.toolCallCount - t.toolCalls.count, 0)
+                if toggleable || omitted > 0 {
+                    out.append(.logHeader(turnId: t.id, count: count, omitted: omitted, expanded: expanded, toggleable: toggleable))
+                }
+                if expanded {
+                    let calls = Dictionary(grouping: t.toolCalls, by: \.round)
+                    for round in Set(interim.keys).union(calls.keys).sorted() {
+                        if let text = interim[round] { out.append(.interim(turnId: t.id, round: round, text: text)) }
+                        for c in calls[round] ?? [] { out.append(.call(turnId: t.id, call: c)) }
+                    }
+                }
+                if agent != nil || t.question != nil {
+                    out.append(.tail(FeedTurn(turn: t, bubbles: [], agentText: agent, question: t.question, toolCalls: 0)))
+                }
+            } else {
+                let chip = !isMetaRoot ? t.toolCallCount : 0
+                if bubbles.isEmpty && agent == nil && t.question == nil && chip == 0 { continue }
+                out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
+            }
+            for c in byTurn[t.id] ?? [] { out.append(.chip(c)) }
         }
-        return out + pending.map { .pending($0) }
+        return out + orphans.map { .chip($0) } + pending.map { .pending($0) }
     }
 }
 
@@ -71,7 +132,8 @@ nonisolated extension QuestionDto {
 nonisolated func lowestVisibleOpenQuestion(visibleIds: [String], turns: [TurnDto], submitting: Set<String>) -> String? {
     var byKey: [String: String] = [:]
     for t in turns {
-        if let q = t.question, q.isOpen, !submitting.contains(q.id) { byKey["t-" + t.id] = q.id }
+        // The card sits in the single turn entry, or in the tail entry (`a-`) of a split classic turn.
+        if let q = t.question, q.isOpen, !submitting.contains(q.id) { byKey["t-" + t.id] = q.id; byKey["a-" + t.id] = q.id }
     }
     return visibleIds.compactMap { byKey[$0] }.last
 }

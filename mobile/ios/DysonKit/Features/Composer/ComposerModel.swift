@@ -16,7 +16,7 @@ protocol ComposerHost: AnyObject {
 @Observable @MainActor
 final class ComposerModel {
     /// UTF-16 units, as the server (`MaxPromptLength`) and Android count them.
-    static let maxMessageChars = 20_000
+    nonisolated static let maxMessageChars = 20_000
     static let charCountFrom = 19_000
 
     /// Capped at `maxMessageChars` UTF-16 units.

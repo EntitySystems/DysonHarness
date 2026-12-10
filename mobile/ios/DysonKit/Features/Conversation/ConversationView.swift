@@ -242,6 +242,11 @@ struct ConversationView: View {
         case .turn(let t)?:
             (t.agentText?.count ?? 0) + t.bubbles.reduce(0) { $0 + $1.text.count + $1.imageCount } + (t.question == nil ? 0 : 1) + t.toolCalls
         case .pending(let p)?: p.text.count + p.images.count
+        case .tail(let t)?: (t.agentText?.count ?? 0) + (t.question == nil ? 0 : 1)
+        case .interim(_, _, let text)?: text.count
+        case .call(_, let c)?: c.status.count + (c.resultPreview?.count ?? 0)
+        case .logHeader(_, let count, let omitted, let expanded, _)?: count + omitted + (expanded ? 1 : 0)
+        case .chip?: 1
         case nil: 0
         }
     }

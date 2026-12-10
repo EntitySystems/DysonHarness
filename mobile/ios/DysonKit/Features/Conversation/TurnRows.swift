@@ -9,7 +9,18 @@ struct FeedEntryRow: View {
 
     var body: some View {
         switch entry {
-        case .turn(let t):
+        // ponytail: Slice B replaces these placeholders (interim, call, log header, chip) with the S6.d9 views.
+        case .interim(_, _, let text):
+            Text(text).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+        case .call(_, let c):
+            Text("\(c.name) · \(ToolLog.statusLabel(c.status))").font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+        case .logHeader(_, let count, _, _, _):
+            Text("\(count)").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+        case .chip(let c):
+            Text(c.title ?? "#\(c.subagentId)").font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+        case .turn(let t), .tail(let t):
             VStack(spacing: 0) {
                 ForEach(Array(t.bubbles.enumerated()), id: \.offset) { _, b in
                     UserBubble(text: b.text, imageCount: b.imageCount, images: b.images).region("S6.d2")
