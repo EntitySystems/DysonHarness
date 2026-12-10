@@ -145,6 +145,16 @@ final class RemoteRepository {
         try await call("GetToolCall", [.string(sessionId), .string(turnId), .string(callId)])
     }
 
+    // MARK: A2UI (C35)
+
+    /// C35: `[sessionId, turnId, surfaceId, sourceComponentId, localModel]`. Errors (`unknown_surface`, `not_question_bound`,
+    /// `already answered`, `checks_failed: ...`, an old server's missing method) arrive as `HubError.server`.
+    func submitA2uiAction(
+        _ sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JSONValue
+    ) async throws -> A2uiActionResult {
+        try await call("SubmitA2uiAction", [.string(sessionId), .string(turnId), .string(surfaceId), .string(sourceComponentId), localModel])
+    }
+
     // MARK: Pushes
 
     /// Parses a push; nil for an unknown or malformed event (C39-C42 pushes included): those are dropped.

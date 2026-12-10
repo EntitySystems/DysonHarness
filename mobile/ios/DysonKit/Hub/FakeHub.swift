@@ -80,6 +80,9 @@ final class FakeHub {
             return pendingQuestions(sid)
         case "GetToolCall":
             return try toolCall(sid, turnId: text(1) ?? "", callId: text(2) ?? "")
+        case "SubmitA2uiAction":
+            try submitA2uiAction(sid, turnId: text(1) ?? "", surfaceId: text(2) ?? "", model: a.indices.contains(4) ? a[4] : .null)
+            return .object(["ok": .bool(true)])
         default:
             throw HubError.server("not_in_fake_mode")
         }
@@ -194,6 +197,8 @@ final class FakeHub {
                 turn("mt-3", kind: "DisplayInfo", text: "Opened plan 446 for you.", started: Self.at(4), completed: Self.at(4)),
                 turn("mt-4", kind: "DisplayInfo", text: "[spoken] Opened plan 446.", started: Self.at(5), completed: Self.at(5)),
                 turn("mt-5", instruction: "What is in these photos?", started: Self.at(6), completed: Self.at(7), images: 2),
+                // Before mt-6 so the newest turn (the feed's landing spot in UI tests) stays the S7 question card.
+                a2uiFormTurn(),
                 turn("mt-6", text: "I need a decision before continuing.", started: Self.at(8), completed: Self.at(9), question: branch),
             ]
         }
@@ -321,6 +326,67 @@ final class FakeHub {
         if let custom { ans["customText"] = .string(custom) }
         q["answer"] = .object(ans)
         list[i]["question"] = .object(q)
+        turns[sid] = list
+        pushTurn(sid, list[i])
+    }
+
+    // MARK: A2UI (S6.k, C35)
+
+    /// A question-bound form surface: TextField with `@checks`, ChoicePicker, Select, CheckBox inside Tabs/Card, a submit Button.
+    /// The question itself is embedded (the turn carries `questionEmbedded`, no standalone card).
+    private func a2uiFormTurn(revision: Int = 1, model: JSONValue? = nil, note: String? = nil) -> Obj {
+        func c(_ id: String, _ component: String, _ props: Obj = [:]) -> JSONValue {
+            .object(props.merging(["id": .string(id), "component": .string(component)]) { a, _ in a })
+        }
+        func path(_ p: String) -> JSONValue { .object(["@path": .string(p)]) }
+        let required: JSONValue = .array([.object([
+            "condition": .object(["@call": .string("required"), "args": .object(["value": path("/name")])]),
+            "message": .string("Enter a service name."),
+        ])])
+        func option(_ v: String, _ label: String) -> JSONValue { .object(["value": .string(v), "label": .string(label)]) }
+        let components: [JSONValue] = [
+            c("root", "Column", ["children": .array([.string("title"), .string("tabs")]), "gap": .int(2)]),
+            c("title", "Text", ["text": .string("Deploy request"), "variant": .string("h3")]),
+            c("tabs", "Tabs", ["tabs": .array([
+                .object(["title": .string("Form"), "child": .string("card")]),
+                .object(["title": .string("Summary"), "child": .string("summary")]),
+            ])]),
+            c("card", "Card", ["child": .string("form")]),
+            c("form", "Column", ["children": .array(["name", "env", "region", "notify", "go"].map { JSONValue.string($0) }), "gap": .int(3)]),
+            c("name", "TextField", ["label": .string("Service name"), "value": path("/name"), "@checks": required]),
+            c("env", "ChoicePicker", ["label": .string("Environment"), "options": .array([option("staging", "Staging"), option("production", "Production")]),
+                                      "value": path("/env")]),
+            c("region", "Select", ["label": .string("Region"), "options": .array([.string("eu-west"), .string("us-east")]), "value": path("/region")]),
+            c("notify", "CheckBox", ["label": .string("Notify the team"), "value": path("/notify")]),
+            c("go", "Button", ["child": .string("go_label"), "variant": .string("primary"), "@checks": required,
+                               "action": .object(["event": .object(["name": .string("submit")])])]),
+            c("go_label", "Text", ["text": .string("Deploy")]),
+            c("summary", "Text", ["text": .object(["@call": .string("formatString"), "args": .object([
+                "value": .string("Deploy ${/name} to ${/env} (${/region})")])])]),
+        ]
+        let dataModel = model ?? .object(["name": .string(""), "env": .array([.string("staging")]), "region": .string("eu-west"), "notify": .bool(true)])
+        return [
+            "id": .string("mt-7"), "kind": .string("DisplayInfo"), "assistantText": .string(note ?? "Fill in the deploy request."),
+            "startedUtc": .string(Self.at(7)), "completedUtc": .string(Self.at(7)), "toolCallCount": .int(0), "questionEmbedded": .bool(true),
+            "a2ui": .object([
+                "surfaceId": .string("deploy_form"), "questionId": .string("fq-form"), "revision": .int(Int64(revision)),
+                "components": .array(components), "dataModel": dataModel,
+            ]),
+        ]
+    }
+
+    private var a2uiAnswered = false
+
+    /// C35: validates like the desktop (`checks_failed`, `already answered`), then answers and republishes the surface.
+    private func submitA2uiAction(_ sid: String, turnId: String, surfaceId: String, model: JSONValue) throws {
+        guard turnId == "mt-7", surfaceId == "deploy_form" else { throw HubError.server("HubException: unknown_surface") }
+        if a2uiAnswered { throw HubError.server("HubException: question already answered") }
+        let name = model["name"]?.string ?? ""
+        if name.isBlank { throw HubError.server("HubException: checks_failed: Enter a service name.") }
+        a2uiAnswered = true
+        _ = list(sid)
+        guard var list = turns[sid], let i = list.firstIndex(where: { $0["id"]?.string == turnId }) else { return }
+        list[i] = a2uiFormTurn(revision: 2, model: model, note: "Deploying \(name).")
         turns[sid] = list
         pushTurn(sid, list[i])
     }

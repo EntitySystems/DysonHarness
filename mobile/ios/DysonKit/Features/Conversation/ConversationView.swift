@@ -281,6 +281,7 @@ struct ConversationView: View {
         case .call(_, let c)?: c.status.count + (c.resultPreview?.count ?? 0)
         case .logHeader(_, let count, let omitted, let expanded, _)?: count + omitted + (expanded ? 1 : 0)
         case .chip?: 1
+        case .surface(_, let s)?: (s["revision"]?.int ?? 0) + (s["components"]?.array?.count ?? 0)
         case nil: 0
         }
     }

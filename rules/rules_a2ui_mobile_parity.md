@@ -3,7 +3,7 @@
 Every desktop A2UI catalog component, kit function and built-in func prefix has a native renderer in the Android app and in the iOS app. Extends [rules_mobile_parity.md](rules_mobile_parity.md). Plan 462.
 
 - Scope: every key of `DysonA2uiCatalog.Components` (101 today), every key of `DysonA2uiCatalog.KitFunctions`, every built-in func prefix of `DysonBuiltInConversationActions` (`open_plan:`, `open_scratch:`, `open_file:`, `open_folder:`, `open_url:`) and every icon name of `A2uiIcons`.
-- Android implements all of them. iOS may stay `todo` in the PARITY.md "A2UI component matrix" until its iOS part lands (plans 477/478); it may not be silently absent.
+- Android implements all of them. iOS has Layout, Text, Inputs and Overlay (plan 477); the rest may stay `todo` in the PARITY.md "A2UI component matrix" until Part 6 lands (plan 478); it may not be silently absent.
 - Adding a component, function, func prefix or icon to the desktop catalog or renderer lands, in the same change:
   - the `mobile/contract-fixtures/v1/a2ui-catalog.json` update;
   - a minimal valid example in `a2ui-component-examples.json` (surface with root id `root`);
@@ -19,6 +19,6 @@ Every desktop A2UI catalog component, kit function and built-in func prefix has 
   - `Every_example_validates`;
   - `Binding_cases_match_engine`;
   - `Chart_cases_match_engine`.
-  Android: `A2uiRegistryTest.registry_covers_catalog_fixture`, `A2uiCatalogSmokeTest`, `ProtocolFixturesTest.everyFixtureFileDecodes`. iOS XCTest twin: todo (PARITY.md).
+  Android: `A2uiRegistryTest.registry_covers_catalog_fixture`, `A2uiCatalogSmokeTest`, `ProtocolFixturesTest.everyFixtureFileDecodes`. iOS (`mobile/ios/DysonKitTests/A2ui/`): `A2uiCatalogTests`, `A2uiBindingCasesTests`, `A2uiExamplesSmokeTests` (plan 477; the chart-cases twin lands with plan 478).
 - Fixtures are generated from the C# engine once and checked in; never hand-edit expected values.
 - Skill: [skills/dyson-a2ui/SKILL.md](../skills/dyson-a2ui/SKILL.md) has a "Mobile" note with the known limits.

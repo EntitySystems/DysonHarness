@@ -69,5 +69,7 @@ powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile $p
 | — | Part 2 install on the iPhone (S4–S7, S11) | deferred: phone locked overnight; the user runs the device checks |
 | 2026-12-10 | Tests (Part 3, plan 475) | 284 pass on iOS 18.4 and 27.0 after the bug-review fixes (255 DysonKit + 29 UI: adds 6 Meta panel flow tests) |
 | — | Part 3 install on the iPhone (S10, agent logs, tool log, comments) | deferred: phone locked overnight; the plan/chat Comment edit-menu path needs a manual check on the device |
+| 2026-12-10 | Tests (Part 5, plan 477) | 452 pass on iOS 18.4 and 27.0 (403 DysonKit + 49 UI; 483 runs with parameters). Adds the A2UI guard tests `A2uiCatalogTests`, `A2uiBindingCasesTests` and `A2uiExamplesSmokeTests`, plus the surface, layout/overlay and text/inputs tests |
+| — | Part 5 install on the iPhone (A2UI form surface, Tabs/Accordion vs Android) | deferred: phone locked overnight; the user runs the device checks |
 | — | Live hub upgrade (401 / pin mismatch over `URLSessionWebSocketTask`), real Bonjour, local-network denied card | not run yet: needs a desktop with remote access on the iPhone's network |
 | — | ATS without `NSAllowsLocalNetworking` (connect by raw IP on the iPhone) | not run yet: needs a paired desktop on the device; the key stays |

@@ -28,7 +28,7 @@ nonisolated struct AgentChip: Equatable, Sendable, Identifiable {
 }
 
 /// One item of the feed. `id` is stable (Android keys): `t-<turnId>`, `p-<clientMessageId>`, `i-<turn>-<round>`, `c-<turn>-<callId>`,
-/// `h-<turn>`, `a-<turn>` (tail of a split turn), `agent:<id>`.
+/// `h-<turn>`, `a-<turn>` (tail of a split turn), `k-<turn>` (A2UI surface), `agent:<id>`.
 nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
     /// A whole turn, or (split turn, tool log on) only its user bubbles.
     case turn(FeedTurn)
@@ -43,6 +43,8 @@ nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
     case logHeader(turnId: String, count: Int, omitted: Int, expanded: Bool, toggleable: Bool)
     /// S6.d3 + S6.d4 of a split turn (agent text, question card).
     case tail(FeedTurn)
+    /// S6.k (C34): the turn's A2UI surface, raw, after the turn's own items and before its actions.
+    case surface(turnId: String, surface: JSONValue)
     case chip(AgentChip)
 
     var id: String {
@@ -54,6 +56,7 @@ nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
         case .call(let t, let c): "c-\(t)-\(c.callId)"
         case .logHeader(let t, _, _, _, _): "h-" + t
         case .tail(let t): "a-" + t.turn.id
+        case .surface(let t, _): "k-" + t
         case .chip(let c): "agent:" + c.id
         }
     }
@@ -117,11 +120,40 @@ nonisolated enum Feed {
                     out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
                 }
             }
+            // S6.k: the surface follows the turn's own items (a snapshot without `a2ui` drops it).
+            if let s = t.a2ui { out.append(.surface(turnId: t.id, surface: s)) }
             // S6.d10: the message actions of a Meta turn sit right under it, before any agent chip.
             if isMetaRoot && !t.actions.isEmpty { out.append(.actions(turnId: t.id, actions: t.actions)) }
             for c in byTurn[t.id] ?? [] { out.append(.chip(c)) }
         }
         return out + orphans.map { .chip($0) } + pending.map { .pending($0) }
+    }
+}
+
+/// A2UI: what the feed knows about the question a surface is bound to (C34 `questionId`). Bound = the surface names a question;
+/// answered = that question is in `turns` with an answer. A question not in `turns` (an embedded turn omits it) counts as open; the
+/// server rejects a stale action (`already answered`) and the model then refetches.
+nonisolated func a2uiBinding(surface: JSONValue, turns: [TurnDto]) -> (questionBound: Bool, answered: Bool) {
+    guard let id = surface["questionId"]?.string else { return (false, false) }
+    return (true, turns.contains { $0.question?.id == id && $0.question?.isOpen == false })
+}
+
+/// The S6.k2 text of a failed `SubmitA2uiAction`; nil = refetch the turn instead (answered elsewhere first). An old server (no method)
+/// gives `a2ui_feature_unavailable`; a server message (`checks_failed: ...`, `not_question_bound`) is the text after `HubException:`.
+nonisolated func a2uiActionErrorText(_ error: Error) -> String? {
+    guard let e = error as? HubError else { return L("common_server_error") }
+    switch e {
+    case .server(let m):
+        if m.localizedCaseInsensitiveContains("already answered") { return nil }
+        if e.isMissingMethod { return L("a2ui_feature_unavailable") }
+        var text = (m.range(of: "HubException:", options: .backwards).map { String(m[$0.upperBound...]) } ?? m)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix(".") { text.removeLast() }
+        return text.isEmpty ? L("common_server_error") : text
+    case .closed:
+        return L("share_error_offline")
+    default:
+        return L("common_server_error")
     }
 }
 

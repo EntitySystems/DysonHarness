@@ -26,7 +26,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
-$tgz = Join-Path $env:TEMP 'dyson-ios.tgz'
+$tgz = Join-Path $env:TEMP "$MacDir.tgz" # one archive per -MacDir, so parallel agents do not overwrite each other's
 
 & {
     Push-Location $root

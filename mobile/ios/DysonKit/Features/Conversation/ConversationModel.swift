@@ -36,6 +36,9 @@ final class ConversationModel {
     /// Question ids whose `AnswerQuestion` is in flight / whose last answer failed.
     private(set) var submitting: Set<String> = []
     private(set) var questionErrors: Set<String> = []
+    /// A2UI: turn ids whose `SubmitA2uiAction` is in flight, and the last action error per turn id (S6.k2 text).
+    private(set) var a2uiBusy: Set<String> = []
+    private(set) var a2uiErrors: [String: String] = [:]
 
     /// S6.d7: drones the Meta root started while this screen was alive (live-only, newest last).
     private(set) var chips: [AgentChip] = []
@@ -268,6 +271,56 @@ final class ConversationModel {
         } catch {
             failed()
         }
+    }
+
+    // MARK: A2UI (S6.k, C35)
+
+    /// A2UI button action. One in flight per turn. Accepted or "already answered": refetch that turn so the answered state shows, then
+    /// clear; any other failure keeps the error for the S6.k2 strip.
+    func submitA2uiAction(turnId: String, surfaceId: String, sourceComponentId: String, localModel: JSONValue) async {
+        guard !a2uiBusy.contains(turnId) else { return }
+        a2uiBusy.insert(turnId)
+        a2uiErrors[turnId] = nil
+        func failed(_ text: String) {
+            a2uiBusy.remove(turnId)
+            a2uiErrors[turnId] = text
+        }
+        guard let repo = supervisor.repository else { return failed(L("share_error_offline")) }
+        do {
+            _ = try await repo.submitA2uiAction(
+                sessionId, turnId: turnId, surfaceId: surfaceId, sourceComponentId: sourceComponentId, localModel: localModel)
+        } catch {
+            if let text = a2uiActionErrorText(error) { return failed(text) }
+        }
+        if let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) { apply(r.turns) }
+        a2uiBusy.remove(turnId)
+        a2uiErrors[turnId] = nil
+    }
+
+    /// The render context of the surface of `turnId`. Funcs open only on the Meta root (FuncRouter, then the files sheets or
+    /// `openURL`); an agent log is read-only (no actions, no answers).
+    func a2uiContext(turnId: String, surface: JSONValue, openURL: @escaping @MainActor (URL) -> Void) -> A2uiContext {
+        let binding = a2uiBinding(surface: surface, turns: store.turns)
+        var ctx = A2uiContext(
+            questionBound: binding.questionBound, answered: binding.answered, busy: a2uiBusy.contains(turnId), error: a2uiErrors[turnId])
+        ctx.submittingQuestions = submitting
+        ctx.errorQuestions = questionErrors
+        ctx.questionCard = { [weak self] q in self?.card(for: q) ?? QuestionCardModel(question: q) }
+        if isMetaRoot {
+            ctx.onFunc = { [weak self] fn in
+                guard let route = FuncRouter.route(fn) else { return }
+                if case .openUrl(let u) = route { openURL(u) } else { self?.files?.open(route) }
+            }
+        }
+        guard !readOnly else { return ctx }
+        let surfaceId = A2uiBinding.asString(surface["surfaceId"]) ?? ""
+        ctx.onAction = { [weak self] source, model in
+            Task { await self?.submitA2uiAction(turnId: turnId, surfaceId: surfaceId, sourceComponentId: source, localModel: model) }
+        }
+        ctx.onAnswer = { [weak self] questionId, selected, custom in
+            Task { await self?.submit(questionId: questionId, selected: selected, customText: custom) }
+        }
+        return ctx
     }
 
     /// Demotes the composer's Send while an unanswered card is the primary action of the visible feed.

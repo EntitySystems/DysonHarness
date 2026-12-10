@@ -62,7 +62,24 @@ struct FeedEntryRow: View {
             PendingBubble(send: p) { _ = model.composer.retry(p.clientMessageId) }
         case .actions(_, let a):
             ActionGrid(actions: a, files: model.files)
+        case .surface(let turnId, let s):
+            SurfaceRow(turnId: turnId, surface: s, model: model)
         }
+    }
+}
+
+/// S6.k: one A2UI surface of a turn, with the context the conversation model builds for it.
+private struct SurfaceRow: View {
+    let turnId: String
+    let surface: JSONValue
+    let model: ConversationModel
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let open = openURL
+        A2uiSurface(dto: surface, turnId: turnId, ctx: model.a2uiContext(turnId: turnId, surface: surface) { open($0) })
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
     }
 }
 
