@@ -103,7 +103,11 @@ public sealed class OpenAiCodexManagedInferenceProvider(
             : Result<ManagedConnectionComplete, string>.AsValue(new ManagedConnectionComplete("ok", true, done.Value));
     }
 
-    /// <summary>Sync chat slugs: live <c>GET /models</c> through the handler (no query), else the bundled table.</summary>
+    /// <summary>
+    /// Sync chat slugs from the live <c>GET /models?client_version=…</c> through the handler. A failed query is an error
+    /// (no stale fallback). The repository merge keeps enabled/default/effort/context for slugs that stay, adds new
+    /// ones, and drops slugs the backend no longer lists.
+    /// </summary>
     public async Task<Result<ManagedConnectionVerify, string>> VerifyConnectionAsync(
         IProgress<CliProxyDownloadProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -118,10 +122,10 @@ public sealed class OpenAiCodexManagedInferenceProvider(
             return Result<ManagedConnectionVerify, string>.AsError(token.Error);
 
         var live = await FetchLiveModelsAsync(handle.Value, cancellationToken).ConfigureAwait(false);
-        var list = live.IsSuccess ? live.Value : OpenAiCodexModelCatalog.Bundled;
-        var note = live.IsSuccess ? "live list" : "bundled list";
+        if (live.IsError)
+            return Result<ManagedConnectionVerify, string>.AsError(live.Error);
 
-        var specs = list.Select(OpenAiCodexModelCatalog.ToSlugSpec).ToList();
+        var specs = live.Value.Select(OpenAiCodexModelCatalog.ToSlugSpec).ToList();
         var upsert = await UpsertAsync(handle.Value, specs, cancellationToken).ConfigureAwait(false);
         if (upsert.IsError)
             return Result<ManagedConnectionVerify, string>.AsError(upsert.Error);
@@ -130,7 +134,7 @@ public sealed class OpenAiCodexManagedInferenceProvider(
             upsert.Value,
             specs.Count,
             specs.Select(s => s.Slug).ToList(),
-            note));
+            "live list"));
     }
 
     /// <summary>
@@ -296,18 +300,17 @@ public sealed class OpenAiCodexManagedInferenceProvider(
     {
         try
         {
-            using var request = new HttpRequestMessage(
-                HttpMethod.Get,
-                OpenAiCodexClientProfile.InferenceBaseUrl + "/models");
+            using var request = new HttpRequestMessage(HttpMethod.Get, OpenAiCodexClientProfile.ModelsUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", handle);
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                var snippet = text.Length > 300 ? text[..300] + "…" : text;
                 return Result<IReadOnlyList<OpenAiCodexModelInfo>, string>.AsError(
-                    $"ChatGPT Codex /models returned {(int)response.StatusCode}.");
+                    $"ChatGPT Codex /models returned {(int)response.StatusCode}: {snippet}");
             }
 
-            var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             return OpenAiCodexModelCatalog.ParseLiveModels(text);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

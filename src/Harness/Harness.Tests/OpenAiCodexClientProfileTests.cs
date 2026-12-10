@@ -76,7 +76,7 @@ public class OpenAiCodexClientProfileTests
     [Fact]
     public void Default_effort_prefers_medium_then_high_then_the_middle()
     {
-        Assert.Equal("medium", OpenAiCodexModelCatalog.DefaultEffort(OpenAiCodexModelCatalog.Find("gpt-5.5")!));
+        Assert.Equal("medium", OpenAiCodexModelCatalog.DefaultEffort(new OpenAiCodexModelInfo("x", "x", ["low", "medium", "high"])));
         Assert.Equal("high", OpenAiCodexModelCatalog.DefaultEffort(new OpenAiCodexModelInfo("x", "x", ["low", "high"])));
         Assert.Equal("low", OpenAiCodexModelCatalog.DefaultEffort(new OpenAiCodexModelInfo("x", "x", ["low"])));
         Assert.Null(OpenAiCodexModelCatalog.DefaultEffort(new OpenAiCodexModelInfo("x", "x", ["none"])));

@@ -44,6 +44,12 @@ public static class OpenAiCodexClientProfile
     public const string InferenceBaseUrl = "https://chatgpt.com/backend-api/codex";
     public const string InferenceHost = "chatgpt.com";
 
+    /// <summary>
+    /// <c>GET {InferenceBaseUrl}/models?client_version=…</c>. The query is required (400 without it) and the version
+    /// should match <see cref="DefaultUserAgent"/>'s codex-tui version.
+    /// </summary>
+    public const string ModelsUrl = InferenceBaseUrl + "/models?client_version=0.154.0";
+
     /// <summary>Go const <c>codexUserAgent</c>.</summary>
     public const string DefaultUserAgent =
         "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
