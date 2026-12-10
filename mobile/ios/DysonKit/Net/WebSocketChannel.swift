@@ -15,6 +15,7 @@ nonisolated enum WebSocketError: Error, Equatable, Sendable {
 nonisolated protocol WebSocketChannel: Sendable {
     /// Opens the socket (the upgrade carries the bearer token). Throws `WebSocketError`.
     func connect() async throws
+    /// Must return or throw once `close()` has been called (the hub client awaits it inside calls).
     func send(_ data: Data) async throws
     /// The next WebSocket message (text or binary as bytes). Throws `WebSocketError.closed` when the socket ends.
     func receive() async throws -> Data

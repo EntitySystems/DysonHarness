@@ -93,13 +93,18 @@ struct HostsModelTests {
         #expect(env.hosts.host(id: "h")?.fingerprint == fpA)
     }
 
-    @Test func discoveredHostWithAnotherPinIsIdentityChanged() async {
+    @Test func discoveredHostWithAnotherPinIsIdentityChangedOnlyWhenPaired() async {
         let env = makeTestEnv()
         env.hosts.savePendingPin(id: "h", name: "H", address: "a", port: 1, fingerprint: fpA, api: 1) // pinned, never paired
         let model = HostsModel(env: env, supervisor: env.makeSupervisor())
-        #expect(await model.open(discovered("h", fp: fpB)) == .blocked(hostId: "h", reason: .identityChanged))
-        #expect(env.hosts.host(id: "h")?.fingerprint == fpA && env.hosts.host(id: "h")?.address == "a")
-        #expect(await model.open(discovered("h", fp: fpA)) == .pairing(hostId: "h"))
+        // An abandoned pin is replaced.
+        #expect(await model.open(discovered("h", fp: fpB)) == .pairing(hostId: "h"))
+        #expect(env.hosts.host(id: "h")?.fingerprint == fpB)
+        // A paired host's pin is not.
+        env.hosts.markPaired(id: "h", deviceId: "d", deviceName: "n")
+        #expect(await model.open(discovered("h", fp: fpA)) == .blocked(hostId: "h", reason: .identityChanged))
+        #expect(env.hosts.host(id: "h")?.fingerprint == fpB)
+        #expect(await model.open(discovered("h", fp: fpB)) == .pairing(hostId: "h"))
     }
 
     @Test func manualEntryWithAnotherPinIsIdentityChanged() async {
@@ -115,7 +120,8 @@ struct HostsModelTests {
         let h = env.hosts.host(id: "h")
         #expect(h?.fingerprint == fpA && h?.address == "a" && h?.isPaired == true)
 
-        env.hosts.remove(id: "h")
+        env.hosts.remove(id: "h") // Forget, or an unpaired pin: replaced
+        env.hosts.savePendingPin(id: "h", name: "H", address: "a", port: 1, fingerprint: fpA, api: 1)
         #expect(model.confirm() == .pairing(hostId: "h"))
         #expect(env.hosts.host(id: "h")?.fingerprint == fpB)
     }

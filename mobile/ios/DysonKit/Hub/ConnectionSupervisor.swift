@@ -2,7 +2,8 @@ import Foundation
 import Network
 import Observation
 
-/// Where the supervisor reads and wipes the bearer token. A wipe keeps the pin (back to "pinned, not paired").
+/// Where the supervisor reads and wipes the bearer token. A wipe deletes the token and the device, and keeps the host known
+/// (still listed as paired) with its pin, so it pairs again over the same pin.
 nonisolated protocol CredentialsStore: Sendable {
     func load(hostId: String) -> StoredCredentials?
     func wipe(hostId: String)
@@ -12,6 +13,7 @@ nonisolated struct LiveCredentials: CredentialsStore {
     let tokens: TokenStore
     let hosts: KnownHostsStore
     func load(hostId: String) -> StoredCredentials? { tokens.load(hostId: hostId) }
+    /// Token deleted; the known host keeps its pin and `pairedUtc` (`clearPairing`).
     func wipe(hostId: String) {
         tokens.delete(hostId: hostId)
         hosts.clearPairing(id: hostId)
@@ -77,8 +79,10 @@ final class ConnectionSupervisor {
     static let unreachableReason = "unreachable"
     /// `GetServerInfo` must answer within this, or the connection is closed and the loop backs off.
     static let serverInfoTimeoutMs = 10_000
-    /// Upgrade 401s in a row whose `GET /me` is inconclusive before the loop blocks on `unauthorized` (the token is kept).
+    /// Upgrade 401s in a row whose `GET /me` is inconclusive before the loop blocks on `unauthorized` (the token is kept),
+    /// and the least time since the first of them.
     static let maxUnauthorizedRounds = 3
+    static let minUnauthorizedMs = 60_000
 
     private(set) var state: ConnState = .idle
     /// Increments on every successful (re)connect, before `state` becomes `connected`; screens resync when it changes.
@@ -106,6 +110,7 @@ final class ConnectionSupervisor {
     @ObservationIgnored private var currentClient: HubClient?
     @ObservationIgnored private var fakeMode = false
     @ObservationIgnored private var unauthorizedRounds = 0
+    @ObservationIgnored private var firstUnauthorizedMs = 0
 
     init(
         bus: AppEventBus,
@@ -312,6 +317,7 @@ final class ConnectionSupervisor {
             try await client.connect()
         } catch {
             guard gen == generation, !Task.isCancelled else { return .stop }
+            if case .upgradeRejected(401, _)? = error as? WebSocketError {} else { unauthorizedRounds = 0 } // "in a row"
             switch error as? WebSocketError {
             case .pinMismatch?: block(gen, .identityChanged); return .stop
             case .upgradeRejected(401, _)?: return await classifyUnauthorized(ep, creds, gen: gen)
@@ -326,7 +332,7 @@ final class ConnectionSupervisor {
         var dropped = false
         // A server that never answers `GetServerInfo` must not hold the loop: closing fails the call as `closed` (a backoff).
         let watchdog = Task { [clock] in
-            guard (try? await clock.sleep(ms: Self.serverInfoTimeoutMs)) != nil else { return }
+            guard (try? await clock.sleep(ms: Self.serverInfoTimeoutMs)) != nil, !Task.isCancelled else { return }
             await client.close()
         }
         do {
@@ -359,7 +365,7 @@ final class ConnectionSupervisor {
 
     /// Upgrade 401: `GET /me` tells `revoked` / `invalid_token` (wipe the token, keep the pin) from a network failure (retry).
     /// Any other answer (401 with another or no title, 403, 404...) retries, then blocks without wiping after
-    /// `maxUnauthorizedRounds` upgrade 401s in a row.
+    /// `maxUnauthorizedRounds` upgrade 401s in a row spanning at least `minUnauthorizedMs`.
     private func classifyUnauthorized(_ ep: HostEndpoint, _ creds: StoredCredentials, gen: Int) async -> Attempt {
         let result = await me(ep, creds.token)
         guard gen == generation, !Task.isCancelled else { return .stop }
@@ -377,7 +383,10 @@ final class ConnectionSupervisor {
             return .unreachable
         default:
             unauthorizedRounds += 1
-            guard unauthorizedRounds >= Self.maxUnauthorizedRounds else { return .unreachable }
+            if unauthorizedRounds == 1 { firstUnauthorizedMs = clock.nowMs() }
+            guard unauthorizedRounds >= Self.maxUnauthorizedRounds, clock.nowMs() - firstUnauthorizedMs >= Self.minUnauthorizedMs else {
+                return .unreachable
+            }
             block(gen, .unauthorized)
             return .stop
         }

@@ -91,13 +91,16 @@ struct KnownHostsStoreTests {
         #expect(h.fingerprint == fp.lowercased() && h.name == "PC3" && h.isPaired)
     }
 
-    @Test func pinnedHostKeepsItsPinUntilRemoved() throws {
+    @Test func unpairedPinIsReplacedPairedPinOnlyByRemove() throws {
         let (s, d, suite) = try make()
         defer { d.removePersistentDomain(forName: suite) }
-        let a = String(repeating: "a", count: 64), c = String(repeating: "c", count: 64)
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64), c = String(repeating: "c", count: 64)
         s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: a, api: 1)
+        s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: b, api: 1) // abandoned pin
+        #expect(s.host(id: "h")?.fingerprint == b)
+        s.markPaired(id: "h", deviceId: "d", deviceName: "n")
         s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: c, api: 1)
-        #expect(s.host(id: "h")?.fingerprint == a)
+        #expect(s.host(id: "h")?.fingerprint == b)
         s.remove(id: "h") // Forget / S8.b forget and pair
         s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: c, api: 1)
         #expect(s.host(id: "h")?.fingerprint == c)

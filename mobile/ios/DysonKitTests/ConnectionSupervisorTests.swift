@@ -148,19 +148,30 @@ struct ConnectionSupervisorTests {
         let rig = Rig(me: me, fallback: { FakeHubServer(connectError: .upgradeRejected(status: 401, retryAfterS: nil)) })
         rig.start()
         #expect(await rig.pump { rig.supervisor.state == .unauthorized })
-        #expect(rig.servers.made.count == ConnectionSupervisor.maxUnauthorizedRounds && rig.meCalls.all.count == 3)
-        #expect(rig.creds.wiped.isEmpty)
-        #expect(await rig.stayStopped(connections: 3))
+        // 3 rounds are not enough: it blocks on the first round at least 60 s after the first (backoff x 0.5).
+        #expect(rig.servers.times == [0, 500, 1500, 3500, 7500, 15500, 30500, 45500, 60500])
+        #expect(rig.meCalls.all.count == 9 && rig.creds.wiped.isEmpty)
+        #expect(await rig.stayStopped(connections: 9))
     }
 
-    @Test func upgrade401RoundsResetOnConnect() async throws {
+    /// A connect, or any connect error other than an upgrade 401, starts the count over.
+    @Test(arguments: [true, false])
+    func upgrade401RoundsResetOnConnectOrOtherError(connects: Bool) async throws {
         let unauthorized: @Sendable () -> FakeHubServer = { FakeHubServer(connectError: .upgradeRejected(status: 401, retryAfterS: nil)) }
-        let rig = Rig([unauthorized(), unauthorized(), FakeHubServer()], me: .unauthorized(problem: nil), fallback: unauthorized)
+        let third = connects ? FakeHubServer() : FakeHubServer(connectError: .unreachable)
+        let rig = Rig([unauthorized(), unauthorized(), third], me: .unauthorized(problem: nil), fallback: unauthorized)
         rig.start()
-        #expect(await rig.pump { rig.supervisor.state == .connected })
-        try #require(rig.servers.made.last).serverClose()
+        if connects {
+            #expect(await rig.pump { rig.supervisor.state == .connected })
+            try #require(rig.servers.made.last).serverClose()
+        }
         #expect(await rig.pump { rig.supervisor.state == .unauthorized })
-        #expect(rig.servers.made.count == 6 && rig.creds.wiped.isEmpty) // 2, a connect, then 3 more
+        // Counted again from the 4th connection: without the reset it would block at the first try 60 s after the 1st one.
+        let times = rig.servers.times
+        #expect(times.count > 4 && times[times.count - 1] - times[3] >= ConnectionSupervisor.minUnauthorizedMs)
+        #expect(times[times.count - 2] - times[3] < ConnectionSupervisor.minUnauthorizedMs)
+        if !connects { #expect(times == [0, 500, 1500, 3500, 7500, 15500, 30500, 45500, 60500, 75500]) }
+        #expect(rig.creds.wiped.isEmpty)
     }
 
     @Test func upgrade401WithMeUnreachableKeepsBackingOff() async {

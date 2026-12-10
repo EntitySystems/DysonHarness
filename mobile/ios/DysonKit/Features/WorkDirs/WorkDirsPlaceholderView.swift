@@ -80,6 +80,8 @@ struct WorkDirsPlaceholderView: View {
         do {
             dirs = try await repository.listWorkDirectories().sorted { ($0.lastOpenedUtc ?? "") > ($1.lastOpenedUtc ?? "") }
             failed = false
+        } catch is CancellationError {
+            // refresh or task replaced: not a server error
         } catch {
             failed = true
         }

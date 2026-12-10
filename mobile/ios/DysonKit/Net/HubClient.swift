@@ -103,12 +103,18 @@ actor HubClient {
             throw HubError.decoding
         }
         let (result, slot) = AsyncThrowingStream<JSONValue?, any Error>.makeStream()
+        slot.onTermination = { [weak self] _ in Task { await self?.drop(id) } } // a cancelled caller frees its slot
         pending[id] = slot
         await transmit(frame) // in call order; a failed send shuts down, which fails `slot`
-        // ponytail: a cancelled caller gets `closed`; its entry stays until the completion or the connection close.
         for try await value in result { return value }
+        if Task.isCancelled { throw CancellationError() } // the stream ends early when the caller is cancelled
         throw HubError.closed
     }
+
+    /// Pending calls (tests).
+    var pendingCount: Int { pending.count }
+
+    private func drop(_ id: String) { pending.removeValue(forKey: id) }
 
     func invoke<T: Decodable & Sendable>(_ target: String, _ arguments: [JSONValue] = [], as type: T.Type = T.self) async throws -> T {
         guard let value = try await invokeRaw(target, arguments) else { throw HubError.decoding }

@@ -101,6 +101,23 @@ struct HubClientTests {
         await #expect(throws: HubError.closed) { try await client.invokeRaw("X") }
     }
 
+    @Test func cancelledCallThrowsCancellationAndFreesItsSlot() async throws {
+        let (client, _, server) = makeClient(FakeHubServer(answers: ["Slow": .silent]))
+        try await client.connect()
+        let call = Task { try await client.invokeRaw("Slow") }
+        #expect(await eventually { server.calls.count == 1 })
+        call.cancel()
+        let result = await call.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        var cleared = false
+        for _ in 0..<200 where !cleared {
+            cleared = await client.pendingCount == 0
+            if !cleared { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        #expect(cleared)
+        await client.close()
+    }
+
     @Test func socketDropEndsStream() async throws {
         let (client, _, server) = makeClient()
         try await client.connect()

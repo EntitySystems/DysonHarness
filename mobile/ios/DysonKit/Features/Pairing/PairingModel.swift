@@ -48,7 +48,7 @@ final class PairingModel {
         }
         listener?.cancel()
         feed?.finish()
-        if let old = client { Task { await old.cancel() } }
+        let old = client
         let (stream, continuation) = AsyncStream.makeStream(of: PairingStateMachine.State.self)
         feed = continuation
         let client = env.makePairingClient(host: host, deviceName: name, clock: clock) { continuation.yield($0) }
@@ -60,6 +60,7 @@ final class PairingModel {
                 self?.apply(s)
             }
         }
+        await old?.cancel() // its ticket is deleted before the new one is created (no too_many_pending race)
         await client.start()
     }
 
