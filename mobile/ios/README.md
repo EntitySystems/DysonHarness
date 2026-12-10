@@ -60,4 +60,7 @@ powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile $p
 | 2026-12-09 | Mac | macOS 27.0.1, Xcode 27.0 (27A266a), simulators iOS 18.4–27.0 |
 | 2026-12-09 | iPhone 11 (`00008030-000968191AF8C02E`) | iOS 26.5.2, Developer Mode on, paired over the cable |
 | 2026-12-09 | Signed device build | succeeded (team HCDTA26Z5A) |
+| 2026-12-10 | Tests (Part 1) | 125 pass on iOS 18.4 and 27.0 (110 DysonKit + 10 model + 7 UI). A 27.0 run once crashed two UI tests (signal term/kill, simulator flake); the rerun was green |
+| 2026-12-10 | Install + launch on the iPhone | installed and launched (`-Action install -PasswordFile …`) |
+| — | Live hub upgrade (401 / pin mismatch over `URLSessionWebSocketTask`), real Bonjour, local-network denied card | not run yet: needs a desktop with remote access on the iPhone's network |
 | — | ATS without `NSAllowsLocalNetworking` (connect by raw IP on the iPhone) | not run yet: needs a paired desktop on the device; the key stays |
