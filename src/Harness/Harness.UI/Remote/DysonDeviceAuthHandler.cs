@@ -50,6 +50,11 @@ public sealed class DysonDeviceAuthHandler : AuthenticationHandler<Authenticatio
     public const string SchemeName = "DysonDevice";
     private const string FailureKey = "dyson.remote.auth.failure";
     private const string RateLimited = "rate_limited";
+    private const string Unauthorized = "unauthorized";
+    private const string DeviceIdClaim = "deviceId";
+    private const string NameClaim = "name";
+    private const string PlatformClaim = "platform";
+    private const string CreatedUtcClaim = "createdUtc";
 
     private readonly DysonRemoteAccessService _access;
     private readonly DysonFailedBearerLimiter _limiter;
@@ -88,18 +93,38 @@ public sealed class DysonDeviceAuthHandler : AuthenticationHandler<Authenticatio
             return AuthenticateResult.Fail(code);
         }
 
-        var device = identity.Value;
+        return AuthenticateResult.Success(new AuthenticationTicket(ToPrincipal(identity.Value), SchemeName));
+    }
+
+    /// <summary>The one place a paired device becomes claims; <see cref="ReadCaller"/> is the inverse.</summary>
+    internal static ClaimsPrincipal ToPrincipal(DysonRemoteDeviceIdentity device)
+    {
         var deviceId = device.DeviceId.ToString("D");
         var claims = new[]
         {
-            new Claim("deviceId", deviceId),
-            new Claim("name", device.Name),
-            new Claim("platform", device.Platform),
-            new Claim("createdUtc", DateTime.SpecifyKind(device.CreatedUtc, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)),
+            new Claim(DeviceIdClaim, deviceId),
+            new Claim(NameClaim, device.Name),
+            new Claim(PlatformClaim, device.Platform),
+            new Claim(CreatedUtcClaim, DateTime.SpecifyKind(device.CreatedUtc, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)),
             new Claim(ClaimTypes.NameIdentifier, deviceId),
         };
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName));
-        return AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName));
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName));
+    }
+
+    /// <summary>The calling device from an authenticated principal; <c>unauthorized</c> when the device claim is missing or unusable.</summary>
+    public static Result<DysonRemoteDeviceIdentity, string> ReadCaller(ClaimsPrincipal? user)
+    {
+        if (!Guid.TryParse(user?.FindFirst(DeviceIdClaim)?.Value, out var deviceId))
+            return Result<DysonRemoteDeviceIdentity, string>.AsError(Unauthorized);
+        var created = DateTime.TryParse(
+            user?.FindFirst(CreatedUtcClaim)?.Value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var c)
+            ? c
+            : default;
+        return Result<DysonRemoteDeviceIdentity, string>.AsValue(new DysonRemoteDeviceIdentity(
+            deviceId,
+            user?.FindFirst(NameClaim)?.Value ?? "",
+            user?.FindFirst(PlatformClaim)?.Value ?? "",
+            DateTime.SpecifyKind(created, DateTimeKind.Utc)));
     }
 
     protected override async Task HandleChallengeAsync(AuthenticationProperties properties)

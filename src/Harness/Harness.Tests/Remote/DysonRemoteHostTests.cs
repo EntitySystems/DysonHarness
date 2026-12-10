@@ -583,7 +583,7 @@ public partial class DysonRemoteHostTests
         var open = new List<HubClient>();
         try
         {
-            for (var i = 0; i < DysonRemoteHubConnections.MaxConnectionsPerDevice; i++)
+            for (var i = 0; i < DysonRemoteConnections.MaxConnectionsPerDevice; i++)
             {
                 var hub = await HubClient.ConnectAsync(host, token);
                 open.Add(hub);

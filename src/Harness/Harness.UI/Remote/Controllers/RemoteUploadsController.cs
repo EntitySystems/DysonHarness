@@ -19,8 +19,10 @@ public sealed class RemoteUploadsController(DysonRemoteUploadStaging staging) : 
     [HttpPost]
     public async Task<ActionResult<RemoteUploadDto>> Post([FromQuery] string? fileName)
     {
-        if (!Guid.TryParse(User.FindFirst("deviceId")?.Value, out var deviceId))
+        var caller = DysonDeviceAuthHandler.ReadCaller(User);
+        if (caller.IsError)
             return Unauthorized();
+        var deviceId = caller.Value.DeviceId;
 
         // Kestrel enforces [RequestSizeLimit] by throwing BadHttpRequestException (an IOException) from the body read;
         // staging reports any IOException as upload_failed, so the wrapper remembers it and we answer 413 instead of 500.

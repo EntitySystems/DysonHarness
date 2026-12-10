@@ -6,7 +6,7 @@ namespace Harness.UI.Remote;
 
 /// <summary>
 /// <c>/hubs/remote</c> (contract v1). Hubs are transient: all per-connection state lives in the singleton
-/// <see cref="DysonRemoteHubConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
+/// <see cref="DysonRemoteConnections"/>. A failed <c>Result</c> becomes a <see cref="HubException"/>, whose
 /// message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
 /// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
 /// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c>, <c>PlansChanged(workDirectoryId, PlanDto[])</c> and
@@ -15,17 +15,25 @@ namespace Harness.UI.Remote;
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
     DysonRemoteSessionFacade facade,
-    DysonRemoteHubConnections connections,
-    DysonRemoteServerInfo info) : Hub
+    DysonRemoteConnections connections,
+    DysonRemoteServerInfo info,
+    IHubContext<DysonRemoteHub> hubContext) : Hub
 {
+    private const string CallerKey = "dyson.remote.caller";
+
     public override Task OnConnectedAsync()
     {
         // Over the per-device cap (or no usable device claim): drop the connection right after the handshake.
-        if (!Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var deviceId)
-            || !connections.TryAdd(deviceId, Context))
+        var caller = DysonDeviceAuthHandler.ReadCaller(Context.User);
+        if (caller.IsError)
         {
             Context.Abort();
+            return Task.CompletedTask;
         }
+
+        Context.Items[CallerKey] = caller.Value;
+        if (!connections.TryAdd(new DysonSignalRRemotePeer(hubContext, Context, caller.Value)))
+            Context.Abort();
 
         return Task.CompletedTask;
     }
@@ -151,15 +159,15 @@ public sealed class DysonRemoteHub(
         string? clientMessageId,
         Guid[] uploadIds)
     {
-        if (!Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var deviceId))
-            throw new HubException("A valid device token is required.");
         return Unwrap(await facade.SendPromptWithUploadsAsync(
-            deviceId, sessionId, text, clientMessageId, uploadIds, Context.ConnectionAborted));
+            CallerDeviceId(), sessionId, text, clientMessageId, uploadIds, Context.ConnectionAborted));
     }
 
     // OnConnectedAsync already aborted a connection without a usable claim, so this never sees an empty id in practice.
     private Guid CallerDeviceId() =>
-        Guid.TryParse(Context.User?.FindFirst("deviceId")?.Value, out var id) ? id : throw new HubException("unauthorized");
+        Context.Items.TryGetValue(CallerKey, out var caller) && caller is DysonRemoteDeviceIdentity identity
+            ? identity.DeviceId
+            : throw new HubException("unauthorized");
 
     // The hub is the transport boundary: this is where Result errors turn into the exception SignalR reports.
     private static T Unwrap<T>(Result<T, string> result) =>
@@ -172,247 +180,29 @@ public sealed class DysonRemoteHub(
     }
 }
 
-/// <summary>
-/// Singleton (per remote app) connection registry: connections per device (max 3), subscription leases per
-/// connection (max 10), ordered pushes, and revocation (<c>Revoked()</c> then abort). Subscribes once to
-/// <see cref="DysonRemoteAccessChangedEvent"/> and drops that subscription on dispose.
-/// ponytail: ceiling = in-memory, single process; upgrade path = a shared store if the hub is ever scaled out.
-/// </summary>
-public sealed class DysonRemoteHubConnections : IDisposable
+/// <summary>SignalR adapter of <see cref="IDysonRemotePeer"/>: pushes through the hub context, aborts through the caller context.</summary>
+internal sealed class DysonSignalRRemotePeer(
+    IHubContext<DysonRemoteHub> hub,
+    HubCallerContext context,
+    DysonRemoteDeviceIdentity caller) : IDysonRemotePeer
 {
-    public const int MaxConnectionsPerDevice = 3;
-    public const int MaxSubscriptionsPerConnection = 10;
+    public string ConnectionId => context.ConnectionId;
 
-    // The transport flushes asynchronously; aborting right after the write could drop Revoked().
-    private const int RevokeFlushDelayMs = 100;
-    private const int RevokeSendTimeoutMs = 1000;
+    public DysonRemoteDeviceIdentity Caller => caller;
 
-    private readonly IHubContext<DysonRemoteHub> _hub;
-    private readonly IDisposable? _busSubscription;
-    private readonly object _gate = new();
-    private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
-    // Revocation is permanent: remembering ids closes the race where a token validated just before the revoke
-    // event registers its connection just after it. ponytail: grows by one Guid per revoked device per process.
-    private readonly HashSet<Guid> _revoked = [];
-    private bool _disposed;
-
-    public DysonRemoteHubConnections(IHubContext<DysonRemoteHub> hub, DysonMessageBus? bus = null)
+    public async Task<VoidResult<string>> SendAsync(string method, object?[] args)
     {
-        _hub = hub ?? throw new ArgumentNullException(nameof(hub));
-        if (bus is null)
-            return;
-
-        var subscribed = bus.Subscribe<DysonRemoteAccessChangedEvent>(
-            DysonBusScopes.Subject(DysonSubjects.Local),
-            e => OnAccessChanged(e));
-        // Without this subscription a revoked device would keep its open connection: fail loudly.
-        if (subscribed.IsError)
-            throw new InvalidOperationException("Remote hub could not subscribe to revocations: " + subscribed.Error);
-        _busSubscription = subscribed.Value;
-    }
-
-    /// <summary>Registers a connection. False when the device already has <see cref="MaxConnectionsPerDevice"/>.</summary>
-    public bool TryAdd(Guid deviceId, HubCallerContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        lock (_gate)
-        {
-            if (_disposed || _revoked.Contains(deviceId)
-                || _entries.Values.Count(e => e.DeviceId == deviceId) >= MaxConnectionsPerDevice)
-                return false;
-            _entries[context.ConnectionId] = new Entry(context.ConnectionId, deviceId, context);
-            return true;
-        }
-    }
-
-    /// <summary>Forgets the connection and disposes its subscription leases.</summary>
-    public void Remove(string connectionId)
-    {
-        IDisposable[] leases;
-        lock (_gate)
-        {
-            if (!_entries.Remove(connectionId, out var entry))
-                return;
-            leases = [.. entry.Subscriptions.Values];
-            entry.Subscriptions.Clear();
-        }
-
-        DisposeAll(leases);
-    }
-
-    /// <summary>Idempotent per session; at most <see cref="MaxSubscriptionsPerConnection"/> per connection.</summary>
-    public async Task<VoidResult<string>> SubscribeAsync(
-        string connectionId,
-        Guid sessionId,
-        DysonRemoteSessionFacade facade,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(facade);
-        Guid deviceId;
-
-        Entry? entry;
-        lock (_gate)
-        {
-            if (!_entries.TryGetValue(connectionId, out entry))
-                return VoidResult<string>.AsError(ClosedError);
-            deviceId = entry.DeviceId;
-            if (entry.Subscriptions.ContainsKey(sessionId))
-                return VoidResult<string>.Success;
-            if (entry.Subscriptions.Count >= MaxSubscriptionsPerConnection)
-                return VoidResult<string>.AsError($"At most {MaxSubscriptionsPerConnection} subscriptions per connection.");
-        }
-
-        // Callbacks run on engine threads: queue the send, never wait for it.
-        var leased = await facade.SubscribeSessionAsync(
-            sessionId,
-            (id, turn) => _ = Send(entry, "TurnUpserted", id, turn),
-            (id, status) => _ = Send(entry, "SessionStatus", id, status),
-            cancellationToken,
-            deviceId).ConfigureAwait(false);
-        if (leased.IsError)
-            return VoidResult<string>.AsError(leased.Error);
-
-        // Meta roots also get the agents/plans panel feed (no-op lease otherwise); one combined lease per session.
-        var panel = await facade.SubscribeMetaPanelAsync(
-            sessionId,
-            (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
-            (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
-            cancellationToken,
-            (workDirectoryId, files) => _ = Send(entry, "ScratchChanged", workDirectoryId, files)).ConfigureAwait(false);
-        // A panel failure only means no panel feed: the conversation subscription still stands.
-        var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
-        bool closed;
-        lock (_gate)
-        {
-            closed = !_entries.ContainsKey(connectionId);
-            if (!closed && entry.Subscriptions.TryAdd(sessionId, combined))
-                return VoidResult<string>.Success;
-        }
-
-        // Connection went away while subscribing, or a duplicate won the race: release the extra lease.
-        combined.Dispose();
-        return closed ? VoidResult<string>.AsError(ClosedError) : VoidResult<string>.Success;
-    }
-
-    public void Unsubscribe(string connectionId, Guid sessionId)
-    {
-        IDisposable? lease = null;
-        lock (_gate)
-        {
-            if (_entries.TryGetValue(connectionId, out var entry))
-                entry.Subscriptions.Remove(sessionId, out lease);
-        }
-
-        lease?.Dispose();
-    }
-
-    public void Dispose()
-    {
-        _busSubscription?.Dispose();
-        IDisposable[] leases;
-        lock (_gate)
-        {
-            _disposed = true;
-            leases = [.. _entries.Values.SelectMany(e => e.Subscriptions.Values)];
-            _entries.Clear();
-        }
-
-        DisposeAll(leases);
-    }
-
-    private const string ClosedError = "Connection is closed.";
-
-    private void OnAccessChanged(DysonRemoteAccessChangedEvent change)
-    {
-        if (change.RevokedDeviceIds is not { Count: > 0 } revoked)
-            return;
-
-        Entry[] targets;
-        lock (_gate)
-        {
-            _revoked.UnionWith(revoked);
-            targets = [.. _entries.Values.Where(e => revoked.Contains(e.DeviceId))];
-        }
-
-        // Runs on the publisher thread: never block it.
-        foreach (var target in targets)
-            _ = RevokeAsync(target);
-    }
-
-    private async Task RevokeAsync(Entry entry)
-    {
+        // Transport boundary: a gone connection throws in SignalR, here it becomes an error result.
         try
         {
-            // A stalled earlier send must not keep a revoked connection open: bound the wait, then always abort.
-            await Task.WhenAny(Send(entry, "Revoked"), Task.Delay(RevokeSendTimeoutMs)).ConfigureAwait(false);
-            await Task.Delay(RevokeFlushDelayMs).ConfigureAwait(false);
+            await hub.Clients.Client(ConnectionId).SendCoreAsync(method, args).ConfigureAwait(false);
+            return VoidResult<string>.Success;
         }
-        finally
+        catch (Exception ex)
         {
-            entry.Context.Abort();
+            return VoidResult<string>.AsError(ex.Message, ex);
         }
     }
 
-    /// <summary>Per-connection FIFO so snapshots of one turn cannot overtake each other.</summary>
-    private Task Send(Entry entry, string method, params object?[] args)
-    {
-        lock (entry)
-            return entry.Tail = SendAfter(entry.Tail, entry.ConnectionId, method, args);
-    }
-
-    private async Task SendAfter(Task previous, string connectionId, string method, object?[] args)
-    {
-        await previous.ConfigureAwait(false);
-        try
-        {
-            await _hub.Clients.Client(connectionId).SendCoreAsync(method, args).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // Connection gone: the client re-syncs with Subscribe + GetConversation(sinceTurnId) on reconnect.
-        }
-    }
-
-    private static void DisposeAll(IDisposable[] leases)
-    {
-        foreach (var lease in leases)
-            lease.Dispose();
-    }
-
-    private sealed class CombinedLease(IDisposable session, IDisposable panel) : IDisposable
-    {
-        public void Dispose()
-        {
-            try
-            {
-                session.Dispose();
-            }
-            finally
-            {
-                panel.Dispose();
-            }
-        }
-    }
-
-    private sealed class NoPanelLease : IDisposable
-    {
-        public static readonly NoPanelLease Instance = new();
-
-        public void Dispose()
-        {
-        }
-    }
-
-    private sealed class Entry(string connectionId, Guid deviceId, HubCallerContext context)
-    {
-        public string ConnectionId { get; } = connectionId;
-        public Guid DeviceId { get; } = deviceId;
-        public HubCallerContext Context { get; } = context;
-
-        /// <summary>Guarded by <see cref="DysonRemoteHubConnections._gate"/>.</summary>
-        public Dictionary<Guid, IDisposable> Subscriptions { get; } = [];
-
-        /// <summary>Guarded by <c>lock (entry)</c>.</summary>
-        public Task Tail { get; set; } = Task.CompletedTask;
-    }
+    public void Abort() => context.Abort();
 }
