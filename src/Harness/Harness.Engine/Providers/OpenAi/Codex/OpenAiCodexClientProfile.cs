@@ -48,11 +48,14 @@ public static class OpenAiCodexClientProfile
     /// <c>GET {InferenceBaseUrl}/models?client_version=…</c>. The query is required (400 without it) and the version
     /// should match <see cref="DefaultUserAgent"/>'s codex-tui version.
     /// </summary>
-    public const string ModelsUrl = InferenceBaseUrl + "/models?client_version=0.154.0";
+    public const string ModelsUrl = InferenceBaseUrl + "/models?client_version=" + CodexVersion;
 
     /// <summary>Go const <c>codexUserAgent</c>.</summary>
     public const string DefaultUserAgent =
-        "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
+        "codex-tui/" + CodexVersion + " (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; " + CodexVersion + ")";
+
+    /// <summary>Codex CLI version the identity headers and the <c>client_version</c> query claim.</summary>
+    public const string CodexVersion = "0.154.0";
 
     /// <summary>Go const <c>codexOriginator</c>. Header name is <c>Originator</c>.</summary>
     public const string Originator = "codex-tui";
