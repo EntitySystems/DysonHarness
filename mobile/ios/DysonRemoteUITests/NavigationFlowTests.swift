@@ -140,6 +140,73 @@ final class NavigationFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).exists) // Back to S5
     }
 
+    // MARK: F54 edge drag, F60 settings cog
+
+    @MainActor
+    private func edgeDrag(_ app: XCUIApplication, fromX x: CGFloat) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: x, dy: 0))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 180, dy: 0)))
+    }
+
+    @MainActor
+    func testEdgeDragOpensDrawerOnMetaRoot() {
+        let app = launch(["-DysonFakeStart", "meta"])
+        XCTAssertTrue(el(app, "S6").waitForExistence(timeout: 10))
+        edgeDrag(app, fromX: 10)
+        XCTAssertTrue(el(app, "S11").waitForExistence(timeout: 5))
+        XCTAssertEqual(el(app, "S11.scrim").label, "Close navigation menu")
+    }
+
+    @MainActor
+    func testEdgeDragOutsideBandDoesNotOpenDrawer() {
+        let app = launch(["-DysonFakeStart", "meta"])
+        XCTAssertTrue(el(app, "S6").waitForExistence(timeout: 10))
+        edgeDrag(app, fromX: 120)
+        XCTAssertFalse(el(app, "S11").waitForExistence(timeout: 2))
+    }
+
+    @MainActor
+    func testClassicConversationKeepsBackSwipe() {
+        let app = launch(["-DysonFakeStart", "sessions"])
+        let classic = app.buttons.matching(identifier: "S5.row").element(boundBy: 2)
+        XCTAssertTrue(classic.waitForExistence(timeout: 10))
+        classic.tap()
+        XCTAssertTrue(el(app, "S6").waitForExistence(timeout: 10))
+        // The F54 band is not attached here: a drag in it never opens the drawer, and Back still returns to S5.
+        edgeDrag(app, fromX: 10)
+        XCTAssertFalse(el(app, "S11").waitForExistence(timeout: 2))
+        // The system back swipe may already have popped to S5; otherwise tap Back.
+        if el(app, "S6").exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        XCTAssertTrue(el(app, "S5").waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testDrawerCogOpensSettingsSheet() {
+        let app = launch(["-DysonFakeStart", "meta"])
+        openDrawer(app)
+        let cog = el(app, "S11.a.settings")
+        XCTAssertTrue(cog.waitForExistence(timeout: 5))
+        XCTAssertEqual(cog.label, "Settings")
+        cog.tap()
+        XCTAssertTrue(el(app, "S12").waitForExistence(timeout: 5))
+        XCTAssertFalse(el(app, "S11").exists)
+        assertOrder(app, ["S12.a", "S12.c", "S12.c1", "S12.c2"])
+        el(app, "S12.a.close").tap()
+        XCTAssertTrue(el(app, "S12").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(el(app, "S6").exists)
+    }
+
+    @MainActor
+    func testHostsOverflowOpensSettingsSheet() {
+        let app = launch()
+        let overflow = el(app, "S1.a.overflow")
+        XCTAssertTrue(overflow.waitForExistence(timeout: 10))
+        overflow.tap()
+        el(app, "S1.a.settings").tap()
+        XCTAssertTrue(el(app, "S12").waitForExistence(timeout: 5))
+        XCTAssertTrue(el(app, "S12.c2").exists)
+    }
+
     @MainActor
     func testDrawerSwitchDesktopGoesToHosts() {
         let app = launch(["-DysonFakeStart", "meta"])

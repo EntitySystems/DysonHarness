@@ -69,6 +69,20 @@ After a merge into `dev-bleeding-edge`, install and relaunch the app on the user
 - Device: `-Action install -PasswordFile <WriteSecureDataToFile mac_ssh_password>`; keep the iPhone unlocked. After a merge: [rules/rules_ios_restart.md](../../rules/rules_ios_restart.md).
 - CI: `.github/workflows/mobile-ios.yml`, PRs to `master` / `release-preview` and manual dispatch only (macOS minutes), unit tests on the `macos-26` image's newest iPhone simulator.
 - Discovery and the Local Network prompt only work on a physical iPhone (the simulator has no Bonjour and does not enforce the permission).
+- Parallel agents on the Mac: `-MacDir <folder under ~>` and `-SimName <simulator>` keep their trees, DerivedData and simulators apart.
+
+### Connection, notifications, settings (iOS, plan 479)
+
+- **No background connection** (user decision 2026-12-09): iOS cannot keep the hub alive in the background and there is no push relay or APNs server, so the hub closes cleanly on scene background (no `beginBackgroundTask`, no `UIBackgroundModes`, no `BGAppRefreshTask`) and reconnects and resyncs on foreground. F35 / F36 are `n/a`; S12 shows only the notification rows.
+- **Notifications (F37, F41)**: `AttentionNotifier` is a bus subscriber (`app`, `connection`, `hub/{hostId}`) that feeds `AttentionRules.decide` (a port of Android's) and posts local notifications with `meta_notify.caf` while the app runs and you are not on that conversation. `NotificationRouter` (the `UNUserNotificationCenter` delegate) shows them in the foreground and publishes a tap as `NotificationEvent.opened` on `notifications`; `AppRootView` resets the stack to that conversation. Permission is asked once after the first connect (S4.d card first, since iOS has no rationale signal); S12.c1 is the way back.
+- **Settings (F34, F60)**: `SettingsSheet` (S12) from the S1 overflow or the S11 header cog; rows apply immediately (`SettingsStore`, UserDefaults).
+- **Edge drawer (F54)**: `EdgeDrawerGesture`, a simultaneous pan that opens S11 from the 32 x 200 pt leading band of the Meta root only; the Meta root is the stack root, so no interactive pop competes; other screens keep the system back swipe.
+
+### Share to Dyson (F47, iOS)
+
+- Target `DysonShare` (Share Extension, `com.apple.share-services`, bundle `co.entitysystems.dysonremote.share`) embedded in the app and linking `DysonKit` (`APPLICATION_EXTENSION_API_ONLY`). It reads the known hosts from the App Group `group.co.entitysystems.dysonremote` (the app migrates the list from `UserDefaults.standard` once) and the token and pin from the shared Keychain access group, so nothing is copied.
+- Files are copied into the extension's temp folder at once and streamed (`URLSession.upload(for:fromFile:)`) through the pinned client to `POST /api/remote/uploads` (C33), then `OpenMetaSession` + `SendPromptWithUploads` (`SendPrompt` for text only). The extension never loads a file into memory (its limit is about 120 MB).
+- A share extension cannot open its app, so after a send it shows "Sent" with **Open Dyson**, which opens `dysonremote://open?host=&wd=&session=`; the app routes that URL like a notification tap.
 
 ## App event bus (Android)
 

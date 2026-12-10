@@ -8,12 +8,14 @@ Built in 7 parts: 397 (foundation: this skeleton, protocol, pinning, discovery, 
 
 ```
 project.yml          XcodeGen spec (the .xcodeproj is generated, git-ignored)
-App/                 DysonRemote app target: entry point, Info.plist, entitlements, privacy manifest, AppIcon/AccentColor
+App/                 DysonRemote app target: entry point, Info.plist (URL scheme dysonremote), entitlements (App Group, Keychain group), privacy manifest, AppIcon/AccentColor, Sounds/meta_notify.caf
+DysonShare/          Share Extension (S14): ShareViewController hosts DysonKit's ShareView
 DysonKit/            framework with all logic and views (shared with the Part 7 share extension)
   Protocol/          DTOs, JSONValue, hub framing/messages, TXT, fingerprint, backoff, pairing state machine
   Net/               PinnedSessionDelegate, HttpClient, WebSocketChannel, HubClient
   Discovery/         NWBrowser host browser, manual probe, local-network status
-  Storage/           TokenStore (Keychain), KnownHostsStore (UserDefaults)
+  Storage/           TokenStore (Keychain, shared access group), KnownHostsStore (App Group UserDefaults), SettingsStore
+  Background/        AttentionRules, AttentionNotifier, NotificationRouter (local notifications while the app runs)
   Pairing/ Hub/      PairingClient; RemoteRepository, ConnectionSupervisor
   Events/            AppEventBus + Topics (same topic names as Android)
   App/ Features/ UI/ environment, navigation, screens, theme, strings helper `L(key)`
@@ -29,7 +31,7 @@ Strings: `DysonKit/Resources/Localizable.xcstrings` is generated from `mobile/st
 
 ## Build, test, install (from Windows)
 
-The Mac mini (`ssh dyson-mac`, Xcode 27) builds everything. `ios-mac.ps1` tars `mobile/ios`, `mobile/contract-fixtures`, `mobile/strings` and `mobile/LAYOUT.md`, copies them to `~/dyson-ios/src` on the Mac and runs `mac-build.sh` there (DerivedData in `~/dyson-ios/dd`). Only one agent at a time may use the Mac.
+The Mac mini (`ssh dyson-mac`, Xcode 27) builds everything. `ios-mac.ps1` tars `mobile/ios`, `mobile/contract-fixtures`, `mobile/strings` and `mobile/LAYOUT.md`, copies them to `~/dyson-ios/src` on the Mac and runs `mac-build.sh` there (DerivedData in `~/dyson-ios/dd`). Agents working in parallel each pass their own `-MacDir <folder under ~>` (tree, DerivedData and shots live there) and `-SimName <simulator>`; only one agent at a time may use the iPhone.
 
 ```powershell
 powershell -File mobile/ios/scripts/ios-mac.ps1 -Action doctor                    # Xcode, simulators, iPhone, signing identities

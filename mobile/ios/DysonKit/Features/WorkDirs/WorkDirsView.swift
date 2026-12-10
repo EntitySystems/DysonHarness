@@ -8,9 +8,16 @@ func relativeTime(_ utc: String?) -> String? {
 
 /// S4 Work directories (F15, F31). Navigation is the caller's: `onOpenMeta` resets the stack to the directory's Meta root,
 /// `onUnsupported` (a desktop without `OpenMetaSession`) pushes S5, `onSwitchHost` goes back to S1.
+///
+/// S4.d (F37): once connected, while `notifPromptShown` is false and the system has never asked, the rationale card shows.
+/// iOS has no "a rationale applies" signal and allows a single system prompt, so the card always comes before that one prompt
+/// (Android may open the system dialog directly). Either action sets `notifPromptShown`; Allow then asks. Already decided
+/// (on or off) just sets `notifPromptShown`. Fake mode reports `.on` (no card, never a system alert) unless `-DysonFakeNotif ask`.
 struct WorkDirsView: View {
     let host: KnownHost
     let supervisor: ConnectionSupervisor
+    let settings: SettingsStore
+    let notifications: NotificationRouter
     let onOpenMeta: (WorkDirectoryDto, SessionDto) -> Void
     let onUnsupported: (WorkDirectoryDto) -> Void
     let onSwitchHost: () -> Void
@@ -18,14 +25,21 @@ struct WorkDirsView: View {
     @State private var model: WorkDirsModel
     /// The running open; cancelled when S4 goes away so a late result cannot navigate on a host the user already left.
     @State private var openTask: Task<Void, Never>?
+    /// S4.d is showing.
+    @State private var notifCard = false
+    /// The S4.d check ran on this screen (a reconnect does not check again).
+    @State private var notifChecked = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(
-        host: KnownHost, supervisor: ConnectionSupervisor, onOpenMeta: @escaping (WorkDirectoryDto, SessionDto) -> Void,
+        host: KnownHost, supervisor: ConnectionSupervisor, settings: SettingsStore, notifications: NotificationRouter,
+        onOpenMeta: @escaping (WorkDirectoryDto, SessionDto) -> Void,
         onUnsupported: @escaping (WorkDirectoryDto) -> Void, onSwitchHost: @escaping () -> Void
     ) {
         self.host = host
         self.supervisor = supervisor
+        self.settings = settings
+        self.notifications = notifications
         self.onOpenMeta = onOpenMeta
         self.onUnsupported = onUnsupported
         self.onSwitchHost = onSwitchHost
@@ -48,7 +62,10 @@ struct WorkDirsView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            ConnectionBanner(state: supervisor.state, hostName: host.name, onRetry: supervisor.retryNow)
+            VStack(spacing: 0) {
+                ConnectionBanner(state: supervisor.state, hostName: host.name, onRetry: supervisor.retryNow)
+                if notifCard { notifRationaleCard }
+            }
         }
         .navigationTitle(host.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -73,6 +90,7 @@ struct WorkDirsView: View {
             openTask = nil
         }
         .task(id: supervisor.repository == nil ? -1 : supervisor.epoch) { await model.run() }
+        .task(id: supervisor.state == .connected) { await checkNotifPrompt() }
         .onChange(of: supervisor.state) { _, state in
             // No visible header (parity with Android): VoiceOver hears that the host is reachable again.
             if state == .connected { AccessibilityNotification.Announcement(L("workdirs_connected", host.name)).post() }
@@ -127,6 +145,48 @@ struct WorkDirsView: View {
         .tint(.primary) // row text keeps the label colours; the accent is for actions
         .accessibilityValue(opening ? L("common_loading") : "")
         .accessibilityIdentifier("S4.c.row")
+    }
+
+    /// S4.d: an inline card, no snackbar.
+    private var notifRationaleCard: some View {
+        let buttons = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+        return VStack(alignment: .leading, spacing: 12) {
+            Label(L("notif_rationale"), systemImage: "bell.badge")
+                .fixedSize(horizontal: false, vertical: true)
+            buttons {
+                Button(L("notif_not_now")) {
+                    notifCard = false
+                    settings.notifPromptShown = true
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("S4.d.later")
+                Button(L("notif_allow")) {
+                    notifCard = false
+                    Task { await notifications.requestAuthorizationOnce(settings: settings) }
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("S4.d.allow")
+            }
+            .controlSize(.large)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 600)
+        .region("S4.d")
+    }
+
+    private func checkNotifPrompt() async {
+        guard supervisor.state == .connected, !notifChecked, !settings.notifPromptShown else { return }
+        notifChecked = true
+        if await notifications.permission() == .notDetermined {
+            notifCard = !settings.notifPromptShown
+        } else {
+            settings.notifPromptShown = true
+        }
     }
 
     /// Row tap and the S0.b Retry. Taps while another directory opens are ignored by the model.

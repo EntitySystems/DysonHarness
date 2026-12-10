@@ -3,7 +3,7 @@
 # Called by scripts/ios-mac.ps1 after it ships the tree to ~/dyson-ios/src. setup/device/install read the
 # login keychain password from stdin (never from argv, never echoed).
 #   test     simulator build + unit/UI tests, no signing. SIM_OS (default 18.4) / SIM_NAME (default: first iPhone on that OS).
-#   shot     simulator build, launch with SHOT_ARGS (default -DysonFakeMode), screenshot to ~/dyson-ios/shots/$SHOT_NAME.png
+#   shot     simulator build, launch with SHOT_ARGS (default -DysonFakeMode), screenshot to <work dir>/shots/$SHOT_NAME.png
 #   device   signed Debug build for the iPhone (automatic signing, provisioning updates allowed)
 #   install  device + install over the existing app (keeps data and Keychain) + launch
 set -euo pipefail
@@ -14,7 +14,9 @@ shift || true
 UDID=${DEVICE_UDID:-00008030-000968191AF8C02E}
 TEAM=${DEVELOPMENT_TEAM:-HCDTA26Z5A}
 BUNDLE_ID=co.entitysystems.dysonremote
-DD=~/dyson-ios/dd
+# The work folder (ios-mac.ps1 -MacDir) is four levels above this script: <dir>/src/mobile/ios/scripts.
+WORK=$(cd "$(dirname "$0")/../../../.." && pwd)
+DD=$WORK/dd
 KEYCHAIN=~/Library/Keychains/login.keychain-db
 SIM_SIGNING="CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER="
 
@@ -102,8 +104,8 @@ case "$ACTION" in
     # shellcheck disable=SC2086
     xcrun simctl launch --terminate-running-process "$SIM_ID" "$BUNDLE_ID" ${SHOT_ARGS:--DysonFakeMode}
     sleep "${SHOT_DELAY:-4}"
-    mkdir -p ~/dyson-ios/shots
-    xcrun simctl io "$SIM_ID" screenshot ~/dyson-ios/shots/"${SHOT_NAME:-shot}".png
+    mkdir -p "$WORK/shots"
+    xcrun simctl io "$SIM_ID" screenshot "$WORK/shots/${SHOT_NAME:-shot}.png"
     ;;
   device)
     unlock_keychain

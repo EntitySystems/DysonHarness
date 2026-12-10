@@ -87,6 +87,15 @@ final class RemoteRepository {
         ])
     }
 
+    /// C33: `[sessionId, text|null, clientMessageId|null, [uploadId]]` (uploads staged with `POST /api/remote/uploads`).
+    func sendPromptWithUploads(
+        _ sessionId: String, text: String?, clientMessageId: String?, uploadIds: [String]
+    ) async throws -> SendPromptResult {
+        try await call("SendPromptWithUploads", [
+            .string(sessionId), JSONValue.string(text), JSONValue.string(clientMessageId), .array(uploadIds.map { JSONValue.string($0) }),
+        ])
+    }
+
     func cancelPrompt(_ sessionId: String) async throws { try await callVoid("CancelPrompt", [.string(sessionId)]) }
 
     func answerQuestion(_ sessionId: String, questionId: String, selected: [String], customText: String?) async throws {
@@ -165,6 +174,10 @@ nonisolated extension HubError {
     }
     var isModelSwitchUnsupported: Bool {
         if case .server(let m) = self { m.contains("model_switch_unsupported") } else { false }
+    }
+    /// C33: a staged upload id expired, was evicted or belongs to another device; the files must go up again.
+    var isUploadNotFound: Bool {
+        if case .server(let m) = self { m.contains("upload_not_found") } else { false }
     }
     /// `AnswerQuestion` lost the race against the desktop or another phone.
     var isAlreadyAnswered: Bool {

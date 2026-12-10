@@ -6,6 +6,8 @@ import Security
 ///   -DysonFakeBlocked revoked|identity        start on S4 of a paired host whose connection is blocked (S8.a / S8.b)
 ///   -DysonFakeStart pairing|waiting|manual|about|workdirs|sessions|meta   open a screen at launch (the root view reads it):
 ///       sessions = S5 of work directory w1; meta = the Meta root conversation `meta-w1` (S6) of w1
+///   -DysonFakeNotif ask   the notification permission reads "never asked" (S4.d shows; Allow turns it on without a system
+///       alert). Default: on (no S4.d). Fake mode never touches UNUserNotificationCenter.
 /// The fake hub (`FakeHub`) is stateful: Meta root `meta-<dirId>` with every row kind, classic `s-fix-ci` (busy, 2 queued) and
 /// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the running turn only (queued turns stay
 /// queued and the next one starts, as on the desktop).
@@ -13,6 +15,7 @@ nonisolated struct FakeOptions: Equatable, Sendable {
     var pairing = "accept"
     var blocked: String?
     var start: String?
+    var notif: String?
 
     static func parse(_ args: [String]) -> FakeOptions? {
         guard args.contains("-DysonFakeMode") else { return nil }
@@ -21,7 +24,9 @@ nonisolated struct FakeOptions: Equatable, Sendable {
             return args[i + 1]
         }
         let start = value("-DysonFakeStart")
-        return FakeOptions(pairing: start == "waiting" ? "pending" : value("-DysonFakePairing") ?? "accept", blocked: value("-DysonFakeBlocked"), start: start)
+        return FakeOptions(
+            pairing: start == "waiting" ? "pending" : value("-DysonFakePairing") ?? "accept", blocked: value("-DysonFakeBlocked"), start: start,
+            notif: value("-DysonFakeNotif"))
     }
 }
 
@@ -38,6 +43,12 @@ struct AppEnvironment {
     var appVersion: String
     var fake: FakeOptions?
     var makeSupervisor: @MainActor () -> ConnectionSupervisor
+    /// S12 settings (F34, F37).
+    var settings: SettingsStore
+    /// Attention notifications (F37); started by `live()`. The root view feeds it `setVisibleSession` / `remember`.
+    var notifier: AttentionNotifier
+    /// Notification permission and the `UNUserNotificationCenter` delegate (installed by `live()`).
+    var notifications: NotificationRouter
 
     static func current() -> AppEnvironment {
         FakeOptions.parse(ProcessInfo.processInfo.arguments).map(fake) ?? live()
@@ -48,6 +59,11 @@ struct AppEnvironment {
     static func live() -> AppEnvironment {
         let tokens = TokenStore(), hosts = KnownHostsStore(), bus = AppEventBus(), browser = HostBrowser()
         tokens.purgeOnFirstLaunch()
+        let settings = SettingsStore()
+        let notifier = AttentionNotifier(bus: bus, settings: settings)
+        let notifications = NotificationRouter(bus: bus)
+        notifier.start()
+        notifications.install()
         return AppEnvironment(
             tokens: tokens, hosts: hosts, bus: bus,
             discover: { browser.discover() },
@@ -55,7 +71,8 @@ struct AppEnvironment {
             probe: { await ManualHostProbe().probe(address: $0, port: $1) },
             http: { HttpClient(endpoint: $0) },
             appVersion: bundleVersion, fake: nil,
-            makeSupervisor: { ConnectionSupervisor(bus: bus, credentials: LiveCredentials(tokens: tokens, hosts: hosts)) })
+            makeSupervisor: { ConnectionSupervisor(bus: bus, credentials: LiveCredentials(tokens: tokens, hosts: hosts)) },
+            settings: settings, notifier: notifier, notifications: notifications)
     }
 
     /// A pairing client for `host`; the token is saved (Keychain + known host marked paired) before `accepted`.
@@ -82,6 +99,10 @@ struct AppEnvironment {
         UserDefaults.standard.removePersistentDomain(forName: fakeSuite)
         let hosts = KnownHostsStore(defaults: UserDefaults(suiteName: fakeSuite) ?? .standard)
         let bus = AppEventBus()
+        // Deterministic for UI tests: fresh settings, a notifier that never posts (and is not started), no system permission calls.
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: fakeSuite) ?? .standard)
+        let notifier = AttentionNotifier(bus: bus, settings: settings, post: { _ in })
+        let notifications = NotificationRouter(bus: bus, fakePermission: o.notif == "ask" ? .notDetermined : .on)
         let officeFp = String(repeating: "3f9a", count: 16), studioFp = String(repeating: "c41e", count: 16)
 
         // A paired desktop (no token unless blocked: S1 shows it offline) and two on the network.
@@ -119,7 +140,8 @@ struct AppEnvironment {
             appVersion: bundleVersion, fake: o,
             makeSupervisor: {
                 .fake(bus: bus, hostId: "office", state: blockedState, repository: .fake(hostId: "office", bus: bus, workDirectories: dirs))
-            })
+            },
+            settings: settings, notifier: notifier, notifications: notifications)
     }
 }
 

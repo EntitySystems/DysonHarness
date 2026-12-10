@@ -502,6 +502,22 @@ nonisolated struct ImageUploadDto: Codable, Equatable, Sendable {
     var dataBase64: String
 }
 
+// MARK: Share uploads (C33)
+
+/// `201` body of `POST /api/remote/uploads`.
+nonisolated struct UploadDto: Decodable, Equatable, Sendable {
+    var uploadId: String
+    var fileName: String
+    var size: Int
+}
+
+nonisolated extension UploadDto {
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: AnyKey.self)
+        uploadId = try c.req("uploadId"); fileName = c.val("fileName", ""); size = c.val("size", 0)
+    }
+}
+
 // MARK: A2UI (C35-C37)
 
 nonisolated struct A2uiActionResult: Decodable, Equatable, Sendable {

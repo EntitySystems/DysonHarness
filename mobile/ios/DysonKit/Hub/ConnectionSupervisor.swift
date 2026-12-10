@@ -176,7 +176,9 @@ final class ConnectionSupervisor {
         setState(.idle)
     }
 
-    /// scenePhase `.background`: closes the connection (Part 7 adds a background keep-alive).
+    /// scenePhase `.background`: closes the hub cleanly. No keep-alive: no `beginBackgroundTask`, no background modes (iOS has
+    /// no background connection, no relay / APNs; user decision 2026-12-09, F35 / F36 n/a). `enterForeground` reconnects at once
+    /// and the new `epoch` makes screens resync.
     func enterBackground() {
         foreground = false
         reconcile()

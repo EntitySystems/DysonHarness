@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// S11 Work directory drawer panel (F31). The scrim, width and slide live in `AppRootView`; this is the panel content:
-/// S11.a header, S11.b directories (current one selected and checked), S11.c All sessions, S11.d Switch desktop.
-/// Every choice closes the drawer (the caller's callbacks do it).
+/// S11.a header (with the S11.a.settings cog, F60), S11.b directories (current one selected and checked), S11.c All sessions,
+/// S11.d Switch desktop. Every choice closes the drawer (the caller's callbacks do it; `onSettings` closes it, then opens S12).
 struct WorkDirDrawerView: View {
     let model: WorkDirDrawerModel
     let hostName: String
@@ -11,6 +11,7 @@ struct WorkDirDrawerView: View {
     let onUnsupported: (WorkDirectoryDto) -> Void
     let onAllSessions: () -> Void
     let onSwitchHost: () -> Void
+    let onSettings: () -> Void
     let onClose: () -> Void
 
     /// The running open; cancelled when the panel goes away (scrim, close, any navigation) so a late result cannot navigate.
@@ -58,14 +59,27 @@ struct WorkDirDrawerView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(hostName)
-                .font(.title2.weight(.semibold))
-                .lineLimit(2)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 8) {
+                Text(hostName)
+                    .font(.title2.weight(.semibold))
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onSettings) {
+                    Image(systemName: "gearshape")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .tint(.primary)
+                .accessibilityLabel(L("settings_title"))
+                .accessibilityIdentifier("S11.a.settings")
+            }
             Text(L("workdirs_title")).font(.subheadline).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 28)
+        .padding(.leading, 28)
+        .padding(.trailing, 12)
         .padding(.top, 20)
         .padding(.bottom, 16)
         .region("S11.a")

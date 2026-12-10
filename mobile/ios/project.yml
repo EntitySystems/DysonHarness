@@ -26,6 +26,8 @@ targets:
       - path: App
     dependencies:
       - target: DysonKit
+      # Embedded into DysonRemote.app/PlugIns (XcodeGen's default for an app-extension dependency).
+      - target: DysonShare
     settings:
       base:
         PRODUCT_NAME: DysonRemote
@@ -47,6 +49,27 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         SKIP_INSTALL: YES
+        # Linked by the share extension: no extension-unavailable API in DysonKit.
+        APPLICATION_EXTENSION_API_ONLY: YES
+  DysonShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DysonShare
+    dependencies:
+      # Linked only: the app embeds DysonKit.framework, the extension finds it via @executable_path/../../Frameworks.
+      - target: DysonKit
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: DysonShare
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.share
+        INFOPLIST_FILE: DysonShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DysonShare/DysonShare.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
   DysonKitTests:
     type: bundle.unit-test
     platform: iOS

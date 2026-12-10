@@ -326,5 +326,7 @@
   "workdirs_empty_title": "No work directories",
   "workdirs_switch_host": "Switch desktop",
   "workdirs_title": "Work directories",
-  "conv_sent_by_ai": "Sent by AI"
+  "conv_sent_by_ai": "Sent by AI",
+  "drawer_close": "Close navigation menu",
+  "share_sent": "Sent"
 }

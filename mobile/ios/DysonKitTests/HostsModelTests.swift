@@ -11,6 +11,7 @@ func makeTestEnv(
     let suite = "test.\(UUID().uuidString)"
     let tokens = TokenStore(service: suite)
     let bus = AppEventBus()
+    let settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
     return AppEnvironment(
         tokens: tokens, hosts: KnownHostsStore(defaults: UserDefaults(suiteName: suite)!), bus: bus,
         discover: { AsyncStream { $0.finish() } },
@@ -18,7 +19,9 @@ func makeTestEnv(
         probe: { _, _ in .unreachable },
         http: { HttpClient(address: $0.address, port: $0.port, transport: transport) },
         appVersion: "1.0", fake: nil,
-        makeSupervisor: { ConnectionSupervisor.fake(bus: bus, hostId: nil, state: .idle) })
+        makeSupervisor: { ConnectionSupervisor.fake(bus: bus, hostId: nil, state: .idle) },
+        settings: settings, notifier: AttentionNotifier(bus: bus, settings: settings, post: { _ in }),
+        notifications: NotificationRouter(bus: bus, fakePermission: .on))
 }
 
 @MainActor

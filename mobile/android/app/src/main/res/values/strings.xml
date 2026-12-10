@@ -329,6 +329,8 @@
     <string name="workdirs_switch_host">Switch desktop</string>
     <string name="workdirs_title">Work directories</string>
     <string name="conv_sent_by_ai">Sent by AI</string>
+    <string name="drawer_close">Close navigation menu</string>
+    <string name="share_sent">Sent</string>
     <plurals name="a2ui_gallery_load_remote">
         <item quantity="one">Load %d remote image</item>
         <item quantity="other">Load %d remote images</item>

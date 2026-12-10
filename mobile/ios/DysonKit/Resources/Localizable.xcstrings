@@ -1112,6 +1112,17 @@
         }
       }
     },
+    "drawer_close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close navigation menu"
+          }
+        }
+      }
+    },
     "drawer_current": {
       "extractionState": "manual",
       "localizations": {
@@ -3330,6 +3341,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sending…"
+          }
+        }
+      }
+    },
+    "share_sent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sent"
           }
         }
       }

@@ -19,14 +19,34 @@ nonisolated struct KnownHost: Codable, Equatable, Sendable, Identifiable {
     var endpoint: HostEndpoint { HostEndpoint(id: id, address: address, port: port, fingerprint: fingerprint) }
 }
 
-/// UserDefaults-backed host list (injectable suite for tests). Read-modify-write is serialized by a lock.
+/// UserDefaults-backed host list (injectable suite for tests). Read-modify-write is serialized by a lock. The default store is
+/// the App Group suite, shared with the share extension (S14).
 nonisolated final class KnownHostsStore: @unchecked Sendable { // UserDefaults is thread-safe
     static let key = "knownHosts.v1"
+    static let appGroup = "group.co.entitysystems.dysonremote"
 
     private let defaults: UserDefaults
     private let lock = OSAllocatedUnfairLock()
 
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    init(defaults: UserDefaults = KnownHostsStore.appGroupDefaults()) { self.defaults = defaults }
+
+    /// The App Group suite after the one-time migration from `.standard`. Without the group (`UserDefaults(suiteName:)` nil) it
+    /// is `.standard`. An unsigned simulator build gets a process-local suite of that name, which is fine for tests.
+    static func appGroupDefaults() -> UserDefaults {
+        guard let group = UserDefaults(suiteName: appGroup) else { return .standard }
+        migrate(from: .standard, to: group)
+        return group
+    }
+
+    /// Copies the pre-App-Group host list once: only while the group has no list at all (an emptied list is `[]`, so it never
+    /// re-runs after Forget). The old value is kept on purpose so a downgraded build still finds its hosts; this build never
+    /// reads it again. In the extension `.standard` is the extension's own (empty) suite, so only the app migrates.
+    @discardableResult
+    static func migrate(from old: UserDefaults, to group: UserDefaults) -> Bool {
+        guard group.object(forKey: key) == nil, let data = old.data(forKey: key) else { return false }
+        group.set(data, forKey: key)
+        return true
+    }
 
     func all() -> [KnownHost] {
         guard let data = defaults.data(forKey: Self.key) else { return [] }

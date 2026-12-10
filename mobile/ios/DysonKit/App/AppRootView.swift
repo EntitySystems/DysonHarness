@@ -11,7 +11,7 @@ public struct AppRootView: View {
     }
 
     private enum Sheet: String, Identifiable {
-        case manual, about
+        case manual, about, settings
         var id: String { rawValue }
     }
 
@@ -41,6 +41,7 @@ public struct AppRootView: View {
         case "meta": path = NavStack.metaRootStack(hostId: "office", workDir: Self.fakeW1, sessionId: "meta-w1")
         case "manual": sheet = .manual
         case "about": sheet = .about
+        case "settings": sheet = .settings
         default:
             // Cold start: the most recently paired host that still has a token opens on S4 (S1 stays below it).
             let paired = env.hosts.all().filter(\.isPaired).sorted { ($0.pairedUtc ?? "") > ($1.pairedUtc ?? "") }
@@ -56,7 +57,9 @@ public struct AppRootView: View {
     public var body: some View {
         ZStack(alignment: .leading) {
             NavigationStack(path: $path) {
-                HostsView(model: hosts, onOpen: { path.append($0) }, onEnterAddress: { sheet = .manual }, onAbout: { sheet = .about })
+                HostsView(
+                    model: hosts, onOpen: { path.append($0) }, onEnterAddress: { sheet = .manual }, onAbout: { sheet = .about },
+                    onSettings: { sheet = .settings })
                     .navigationDestination(for: Route.self, destination: destination)
             }
             if let drawer {
@@ -76,7 +79,16 @@ public struct AppRootView: View {
                 }
             case .about:
                 AboutSheet(appVersion: env.appVersion)
+            case .settings:
+                SettingsSheet(settings: env.settings, router: env.notifications)
             }
+        }
+        // A notification tap or a `dysonremote://open` link (share extension "Open Dyson"): Android AppNav's NotificationEvent.Opened.
+        .task {
+            for await e in env.bus.subscribe(Topics.notifications) { openTarget(e) }
+        }
+        .onOpenURL { url in
+            if let e = DeepLink.parse(url) { env.bus.publish(Topics.notifications, e) }
         }
         .onChange(of: supervisor.state, initial: true) { _, state in
             // Revoked, identity changed or api mismatch replaces everything above S1.
@@ -97,9 +109,15 @@ public struct AppRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .background: supervisor.enterBackground()
-            case .active: supervisor.enterForeground()
-            default: break
+            case .background:
+                env.bus.publish(Topics.app, AppVisibility(visible: false))
+                supervisor.enterBackground()
+            case .active:
+                env.bus.publish(Topics.app, AppVisibility(visible: true))
+                supervisor.enterForeground()
+            case .inactive:
+                env.bus.publish(Topics.app, AppVisibility(visible: false))
+            @unknown default: break
             }
         }
         .tint(DysonTheme.accent)
@@ -119,7 +137,7 @@ public struct AppRootView: View {
         case .workDirs(let id):
             if let host = env.hosts.host(id: id) {
                 WorkDirsView(
-                    host: host, supervisor: supervisor,
+                    host: host, supervisor: supervisor, settings: env.settings, notifications: env.notifications,
                     // A late open result only navigates while this S4 is still on top (not after Back / Switch desktop).
                     onOpenMeta: { dir, meta in
                         guard path.last == .workDirs(hostId: id) else { return }
@@ -154,7 +172,12 @@ public struct AppRootView: View {
                     supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDir.name, title: title,
                     hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil)
                 .id(sessionId)
-                .onAppear { supervisor.connect(to: host.endpoint) }
+                .onAppear {
+                    supervisor.connect(to: host.endpoint)
+                    env.notifier.remember(sessionId: sessionId, workDirId: workDir.id, title: title)
+                    env.notifier.setVisibleSession(sessionId)
+                }
+                .onDisappear { env.notifier.clearVisibleSession(sessionId) }
                 // The Meta root is the stack root (LAYOUT): no Back, and hiding it also disables the swipe back to S1.
                 .navigationBarBackButtonHidden(isMetaRoot)
             }
@@ -181,7 +204,7 @@ public struct AppRootView: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: closeDrawer)
             .accessibilityElement()
-            .accessibilityLabel(L("common_close")) // ponytail: Android says "Close navigation menu"; no shared key yet
+            .accessibilityLabel(L("drawer_close"))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { closeDrawer() }
             .accessibilityIdentifier("S11.scrim")
@@ -202,7 +225,24 @@ public struct AppRootView: View {
             },
             onAllSessions: { path = NavStack.pushSessions(path, hostId: d.hostId, workDir: d.workDir) },
             onSwitchHost: { path = [] },
+            onSettings: {
+                closeDrawer()
+                sheet = .settings
+            },
             onClose: closeDrawer)
+    }
+
+    /// Android AppNav: with a session the stack becomes S4 + that conversation (Back lands on the host's S4), else the host's S4.
+    /// Only ids arrive, so the work directory is a stand-in (its name only titles a Meta root, which this route is not).
+    private func openTarget(_ e: NotificationEvent) {
+        guard case .opened(let hostId, let workDirId, let sessionId) = e, env.hosts.host(id: hostId) != nil else { return }
+        sheet = nil
+        if let workDirId, let sessionId {
+            let dir = WorkDirectoryDto(id: workDirId, name: "", path: "", lastOpenedUtc: nil)
+            path = [.workDirs(hostId: hostId), .conversation(hostId: hostId, workDir: dir, sessionId: sessionId, isMetaRoot: false, title: nil)]
+        } else {
+            path = [.workDirs(hostId: hostId)]
+        }
     }
 
     private func replaceTop(with route: Route) {
@@ -247,6 +287,8 @@ private struct ConversationDestination: View {
     let hostName: String
     let onMenu: (() -> Void)?
     @State private var model: ConversationModel
+    @State private var size = CGSize.zero
+    @Environment(\.layoutDirection) private var layoutDirection
 
     init(
         supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String, title: String?,
@@ -261,5 +303,8 @@ private struct ConversationDestination: View {
 
     var body: some View {
         ConversationView(model: model, supervisor: supervisor, hostName: hostName, onMenu: onMenu)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            // F54: the Meta root (onMenu set) opens the drawer from a leading-edge drag; other screens keep the back swipe.
+            .gesture(EdgeDrawerGesture(size: size, rtl: layoutDirection == .rightToLeft, enabled: onMenu != nil) { onMenu?() })
     }
 }

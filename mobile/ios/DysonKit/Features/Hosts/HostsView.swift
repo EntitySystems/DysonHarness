@@ -7,6 +7,8 @@ struct HostsView: View {
     let onOpen: (Route) -> Void
     let onEnterAddress: () -> Void
     let onAbout: () -> Void
+    /// Opens the S12 sheet (F34).
+    let onSettings: () -> Void
 
     @State private var forgetting: KnownHost?
     @Environment(\.openURL) private var openURL
@@ -38,6 +40,8 @@ struct HostsView: View {
                 }
                 .accessibilityIdentifier("S1.a.enter")
                 Menu {
+                    Button(L("hosts_settings"), systemImage: "gearshape", action: onSettings)
+                        .accessibilityIdentifier("S1.a.settings")
                     Button(L("hosts_about"), systemImage: "info.circle", action: onAbout)
                         .accessibilityIdentifier("S1.a.about")
                 } label: {
