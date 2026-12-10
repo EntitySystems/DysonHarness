@@ -37,9 +37,13 @@ class A2uiSurfaceState(initialModel: JsonObject) {
     var dirty: Boolean by mutableStateOf(false)
         private set
 
-    /** Writes [value] at the absolute JSON [pointer] (A2uiBinding.write rules). Returns false when the write was rejected. */
-    fun write(pointer: String, value: JsonElement?): Boolean {
-        val result = A2uiBinding.write(model, pointer, value) as? A2uiWriteResult.Ok ?: return false
+    /**
+     * Writes [value] at the absolute JSON [pointer] (A2uiBinding.write rules). [couple]: the C34c single-select question coupling
+     * ([A2uiBinding.questionCoupling]). Returns false when the write was rejected.
+     */
+    fun write(pointer: String, value: JsonElement?, couple: Boolean = false): Boolean {
+        val r = if (couple) A2uiBinding.questionCoupling(model, pointer, value, multiSelect = false, hasCustom = true) else A2uiBinding.write(model, pointer, value)
+        val result = r as? A2uiWriteResult.Ok ?: return false
         model = result.model
         dirty = true
         return true
@@ -195,7 +199,7 @@ class A2uiNode internal constructor(
     fun writeBinding(binding: JsonElement?, value: JsonElement?): Boolean {
         if (value == null || readOnly) return false
         val path = A2uiBinding.asString((binding as? JsonObject)?.get("@path")) ?: return false
-        return host.state.write(A2uiBinding.absolute(path, scope), value)
+        return host.state.write(A2uiBinding.absolute(path, scope), value, couple = ctx.questionBound && host.data.singleSelectCustom)
     }
 
     /** String convenience for text fields. */

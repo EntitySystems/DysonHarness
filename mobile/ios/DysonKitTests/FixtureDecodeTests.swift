@@ -43,6 +43,7 @@ struct FixtureDecodeTests {
             for p in pairs { _ = try #require(p.array)[1].decoded(TurnDto.self) }
         },
         "hub-event-turn-upserted-actions": idAnd(TurnDto.self), "hub-event-turn-upserted-tool-calls": idAnd(TurnDto.self),
+        "hub-event-turn-upserted-question-card": idAnd(TurnDto.self), "hub-event-turn-upserted-question-card-answered": idAnd(TurnDto.self),
         "hub-meta-agents": one(MetaAgentsDto.self), "hub-pending-questions": one([PendingQuestionDto].self),
         "hub-pipeline-card": one(PipelineCardDto.self), "hub-plan": one(PlanDetailDto.self), "hub-plans": one([PlanDto].self),
         "hub-scratch-file": one(ScratchFileDto.self), "hub-scratch-files": one([ScratchFileSummaryDto].self),

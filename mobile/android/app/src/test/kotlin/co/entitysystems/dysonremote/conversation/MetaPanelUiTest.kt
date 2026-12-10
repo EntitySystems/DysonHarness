@@ -129,7 +129,7 @@ class MetaPanelUiTest {
         ConversationScreen(
             title = title, state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
             onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-            onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, meta = meta,
+            onRetrySend = {}, onLoadOlder = {}, meta = meta,
         )
     }
 
@@ -266,7 +266,7 @@ class MetaPanelUiTest {
             ConversationScreen(
                 title = "#3", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, readOnly = true,
+                onRetrySend = {}, onLoadOlder = {}, readOnly = true,
             )
         }
         compose.onAllNodesWithTag("S6.f").assertCountEquals(0)
@@ -282,7 +282,7 @@ class MetaPanelUiTest {
             ConversationScreen(
                 title = "Meta - X", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onMenu = { menu++ },
+                onRetrySend = {}, onLoadOlder = {}, onMenu = { menu++ },
             )
         }
         compose.onAllNodesWithContentDescription("Back").assertCountEquals(0)

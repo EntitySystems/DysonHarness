@@ -121,8 +121,7 @@ struct ConversationView: View {
     }
 
     private func feedView(_ feed: [FeedEntry]) -> some View {
-        let primary = primaryQuestionId(feed)
-        return ScrollView {
+        ScrollView {
             VStack(spacing: 0) {
                 if model.needsResync {
                     // A catch-up after a reconnect failed: the feed may miss turns until a resync succeeds.
@@ -142,7 +141,7 @@ struct ConversationView: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(feed) { e in
-                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary, panel: panel, onOpenAgent: onOpenAgent).id(e.id)
+                        FeedEntryRow(entry: e, model: model, panel: panel, onOpenAgent: onOpenAgent).id(e.id)
                     }
                 }
                 .scrollTargetLayout()
@@ -245,7 +244,7 @@ struct ConversationView: View {
     }
 
     private func primaryQuestionId(_ feed: [FeedEntry]) -> String? {
-        lowestVisibleOpenQuestion(visibleIds: visibleIds, turns: model.turns, submitting: model.submitting)
+        lowestVisibleOpenQuestion(visibleIds: visibleIds, turns: model.turns, busyTurns: model.a2uiBusy)
     }
 
     private func scrollToEnd(animated: Bool) {

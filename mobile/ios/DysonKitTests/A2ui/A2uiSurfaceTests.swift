@@ -19,8 +19,9 @@ struct A2uiSurfaceTests {
 
     @Test func parsesEmbeddedQuestionsAndSurvivesGarbage() throws {
         let s = A2uiSurfaceData.parse(try #require(try fixtureTurn("hub-event-turn-upserted-a2ui-question").a2ui))
-        guard case .present(let q)? = s.embedded["7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"] else { Issue.record("not present"); return }
+        guard case .present(let q, let card)? = s.embedded["7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"] else { Issue.record("not present"); return }
         #expect(q.choices == ["staging", "production"])
+        #expect(card?["surfaceId"]?.string == "dyson_question_7c8d9e0f1a2b4c3d8e4f5a6b7c8d9e0f" && card?["questionId"]?.string == q.id)
         #expect(s.embedded["8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a"] == .withdrawn)
         let junk = A2uiSurfaceData.parse(.object(["components": .array([.int(1), .object(["component": .string("Text")])]),
                                                   "dataModel": .array([]), "revision": .string("x"), "lastError": .string("  ")]))
@@ -43,6 +44,52 @@ struct A2uiSurfaceTests {
         #expect(A2uiSurfaceData.parse(.object(o)).stateKey != a.stateKey)
         o["surfaceId"] = .string("deploy_status"); o["components"] = .array([])
         #expect(A2uiSurfaceData.parse(.object(o)).stateKey == a.stateKey) // same revision: local edits survive a re-render
+    }
+
+    /// C34c: the derived card couples its inputs (single-select only); an agent form without the card's shape does not.
+    @Test func derivedCardCouplesSingleSelectInputs() throws {
+        let card = try #require(try fixtureTurn("hub-event-turn-upserted-question-card").a2ui)
+        let data = A2uiSurfaceData.parse(card)
+        #expect(data.singleSelectQuestion && data.questionId == "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e")
+        #expect(data.components["submit"] != nil)
+        let host = A2uiHost(data: data, state: A2uiSurfaceState(model: data.dataModel), turnId: "t", ctx: .preview, renderers: [:])
+        let choices = A2uiNode(id: "choices", props: try #require(data.components["choices"]), scope: "", depth: 1, inline: false, host: host)
+        let custom = A2uiNode(id: "custom", props: try #require(data.components["custom"]), scope: "", depth: 1, inline: false, host: host)
+        #expect(choices.write("value", .array([.string("eu-west")])))
+        #expect(custom.write("value", .string("ap-south")))
+        #expect(host.state.model["selected"] == .array([]) && host.state.model["custom"] == .string("ap-south"))
+        #expect(choices.write("value", .array([.string("us-east")])))
+        #expect(host.state.model["custom"] == .string("") && host.state.model["selected"] == .array([.string("us-east")]))
+        // Multi-select or no question binding: no coupling.
+        guard case .object(var o) = card, case .array(var comps)? = o["components"] else { return }
+        comps = comps.map { c in
+            guard case .object(var p) = c, p["id"] == .string("choices") else { return c }
+            p["variant"] = .string("multipleSelection")
+            return .object(p)
+        }
+        o["components"] = .array(comps)
+        #expect(!A2uiSurfaceData.parse(.object(o)).singleSelectQuestion)
+        #expect(!A2uiSurfaceData.parse(try #require(try fixtureTurn("hub-event-turn-upserted-a2ui").a2ui)).singleSelectQuestion)
+        // The answered card: no Submit, the pick filled, a new revision (local state resets).
+        let answered = A2uiSurfaceData.parse(try #require(try fixtureTurn("hub-event-turn-upserted-question-card-answered").a2ui))
+        #expect(answered.components["submit"] == nil && answered.dataModel["selected"] == .array([.string("eu-west")]))
+        #expect(answered.stateKey != data.stateKey)
+    }
+
+    /// QuestionSlot: the card's context is bound to its question and sends C35 under the card's surface id.
+    @Test func questionSlotCardContextRoutesToTheCardSurface() throws {
+        let card: JSONValue = .object(["surfaceId": .string("dyson_question_abc"), "questionId": .string("q")])
+        var sent: [String] = []
+        var host = A2uiContext.inert
+        host.error = "layout error"
+        host.busy = true
+        host.onCardAction = { sid, src, _ in sent.append(sid + "/" + src) }
+        let c = A2uiQuestionSlot.cardContext(host, card: card, answered: false)
+        #expect(c.questionBound && !c.answered && c.busy && c.error == nil)
+        c.onAction?("submit", .object([:]))
+        #expect(sent == ["dyson_question_abc/submit"])
+        #expect(A2uiQuestionSlot.cardContext(host, card: card, answered: true).answered)
+        #expect(A2uiQuestionSlot.cardContext(.inert, card: card, answered: false).onAction == nil) // an agent log: read-only
     }
 
     @Test func errorStripText() {
@@ -153,6 +200,12 @@ struct A2uiSurfaceTests {
         fail.append("HubException: question already answered")
         await m.submitA2uiAction(turnId: "t1", surfaceId: "f", sourceComponentId: "go", localModel: .object([:]))
         #expect(m.a2uiErrors.isEmpty && calls.all.last?.target == "GetConversation")
+        // A QuestionSlot card acts under its own surface id through the same C35 path.
+        let before = calls.all.count
+        ctx.onCardAction?("dyson_question_abc", "submit", .object(["selected": .array([.string("a")])]))
+        #expect(await eventually { calls.all.count > before })
+        #expect(calls.all[before].target == "SubmitA2uiAction" && calls.all[before].args[1] == .string("t1")
+                && calls.all[before].args[2] == .string("dyson_question_abc") && calls.all[before].args[3] == .string("submit"))
     }
 }
 

@@ -8,12 +8,14 @@ nonisolated struct FeedBubble: Equatable, Sendable {
     var isComment: Bool
 }
 
-/// What one turn shows: user bubbles, the agent message, the question card and (classic sessions) the tool-count chip.
+/// What one turn shows: user bubbles, the agent message, the question fallback note and (classic sessions) the tool-count chip.
 nonisolated struct FeedTurn: Equatable, Sendable {
     var turn: TurnDto
     var bubbles: [FeedBubble]
     /// `assistantText` (markdown decision is the view's: `kind`); nil when blank or hidden.
     var agentText: String?
+    /// C34c: set only for a question turn without `a2ui` (an old server): the S6.d4 fallback note. A question with `a2ui` is drawn
+    /// by its surface (S6.k) only.
     var question: QuestionDto?
     /// `conv_tool_calls` chip count; 0 = no chip.
     var toolCalls: Int
@@ -41,7 +43,7 @@ nonisolated enum FeedEntry: Equatable, Sendable, Identifiable {
     case call(turnId: String, call: ToolCallDto)
     /// S6.d9h: `toggleable` on a completed turn that is not the newest; also carries the omitted-calls note.
     case logHeader(turnId: String, count: Int, omitted: Int, expanded: Bool, toggleable: Bool)
-    /// S6.d3 + S6.d4 of a split turn (agent text, question card).
+    /// S6.d3 + S6.d4 of a split turn (agent text, question fallback note).
     case tail(FeedTurn)
     /// S6.k (C34): the turn's A2UI surface, raw, after the turn's own items and before its actions.
     case surface(turnId: String, surface: JSONValue)
@@ -94,6 +96,8 @@ nonisolated enum Feed {
             }
             var agent = t.assistantText
             if let a = agent, a.isBlank || a.hasPrefix(spokenPrefix) { agent = nil }
+            // C34c: the question is drawn through `a2ui`; without one (an old server) only the fallback note shows.
+            let fallback = t.a2ui == nil ? t.question : nil
             let interim = Dictionary(grouping: t.interimTexts.filter { !$0.text.isBlank }, by: \.round).mapValues { $0.map(\.text).joined(separator: "\n\n") }
             if showToolLog && (!t.toolCalls.isEmpty || !interim.isEmpty) {
                 out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: nil, question: nil, toolCalls: 0)))
@@ -111,13 +115,13 @@ nonisolated enum Feed {
                         for c in calls[round] ?? [] { out.append(.call(turnId: t.id, call: c)) }
                     }
                 }
-                if agent != nil || t.question != nil {
-                    out.append(.tail(FeedTurn(turn: t, bubbles: [], agentText: agent, question: t.question, toolCalls: 0)))
+                if agent != nil || fallback != nil {
+                    out.append(.tail(FeedTurn(turn: t, bubbles: [], agentText: agent, question: fallback, toolCalls: 0)))
                 }
             } else {
                 let chip = !isMetaRoot ? t.toolCallCount : 0
-                if !(bubbles.isEmpty && agent == nil && t.question == nil && chip == 0) {
-                    out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: t.question, toolCalls: chip)))
+                if !(bubbles.isEmpty && agent == nil && fallback == nil && chip == 0) {
+                    out.append(.turn(FeedTurn(turn: t, bubbles: bubbles, agentText: agent, question: fallback, toolCalls: chip)))
                 }
             }
             // S6.k: the surface follows the turn's own items (a snapshot without `a2ui` drops it).
@@ -166,13 +170,13 @@ nonisolated extension QuestionDto {
     var isOpen: Bool { answer == nil }
 }
 
-/// The lowest open (unanswered, not submitting) question card among the visible feed items, by question id; nil if none.
-/// The primary-action rule: only that card's Submit is the prominent button (and the composer Send is demoted meanwhile).
-nonisolated func lowestVisibleOpenQuestion(visibleIds: [String], turns: [TurnDto], submitting: Set<String>) -> String? {
+/// The lowest open (unanswered, action not in flight) question card among the visible feed items, by question id; nil if none.
+/// The card is the turn's A2UI surface (`k-<turnId>`) bound to the turn's question (C34c). `busyTurns`: turn ids whose action is
+/// in flight. The primary-action rule: while one shows, the composer Send is demoted.
+nonisolated func lowestVisibleOpenQuestion(visibleIds: [String], turns: [TurnDto], busyTurns: Set<String>) -> String? {
     var byKey: [String: String] = [:]
     for t in turns {
-        // The card sits in the single turn entry, or in the tail entry (`a-`) of a split classic turn.
-        if let q = t.question, q.isOpen, !submitting.contains(q.id) { byKey["t-" + t.id] = q.id; byKey["a-" + t.id] = q.id }
+        if let q = t.question, q.isOpen, t.a2ui?["questionId"]?.string == q.id, !busyTurns.contains(t.id) { byKey["k-" + t.id] = q.id }
     }
     return visibleIds.compactMap { byKey[$0] }.last
 }

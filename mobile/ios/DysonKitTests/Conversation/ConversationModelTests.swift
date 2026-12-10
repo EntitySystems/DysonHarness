@@ -92,55 +92,51 @@ struct ConversationModelTests {
         #expect(m.turns.map(\.id) == ["a", "b"] && !m.hasMore)
     }
 
-    @Test func answerShowsAtOnceAndBlankCustomIsNil() async throws {
-        let q: JSONValue = .object(["id": .string("q1"), "question": .string("?"), "choices": .array([.string("x")]), "allowCustomAnswer": .bool(true)])
-        let (m, calls, _, _) = model { _, _ in nil }
-        try seed(m, [turnJSON("a", minute: 1, question: q)])
-        let card = m.card(for: try #require(m.turns[0].question))
-        card.pick("x")
-        await m.submit(questionId: "q1", selected: ["x"], customText: "  ")
-        #expect(calls.all.last?.args == [.string("s"), .string("q1"), .array([.string("x")]), .null])
-        #expect(m.turns[0].question?.answer?.selected == ["x"] && m.submitting.isEmpty && !card.isOpen)
+    /// C34c: the turn's derived question card answers through C35 (`SubmitA2uiAction` under `dyson_question_<N>`), then the turn is
+    /// refetched; the card reads answered at once, and the server's answered copy replaces it.
+    @Test func questionCardAnswersThroughSubmitA2uiAction() async throws {
+        let open = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-question-card")[1]
+        let answered = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-question-card-answered")[1]
+        let (m, calls, _, _) = model({ t, _ in t == "GetConversation" ? page([answered]) : t == "SubmitA2uiAction" ? .object(["ok": .bool(true)]) : nil }, meta: true)
+        try seed(m, [open])
+        let t = m.turns[0]
+        let surface = try #require(t.a2ui)
+        let sid = try #require(surface["surfaceId"]?.string)
+        let ctx = m.a2uiContext(turnId: t.id, surface: surface) { _ in }
+        #expect(ctx.questionBound && !ctx.answered && ctx.onAction != nil)
+        let local: JSONValue = .object(["selected": .array([.string("eu-west")]), "custom": .string("")])
+        await m.submitA2uiAction(turnId: t.id, surfaceId: sid, sourceComponentId: "submit", localModel: local)
+        let submit = try #require(calls.all.first { $0.target == "SubmitA2uiAction" })
+        #expect(submit.args == [.string("s"), .string(t.id), .string(sid), .string("submit"), local])
+        let qid = try #require(t.question?.id)
+        #expect(calls.all.last?.target == "GetConversation" && m.a2uiAnswered.contains(qid))
+        #expect(m.turns[0].question?.answer?.selected == ["eu-west"] && m.turns[0].a2ui?["components"]?.array?.count == 5)
+        #expect(m.a2uiContext(turnId: t.id, surface: try #require(m.turns[0].a2ui)) { _ in }.answered)
     }
 
-    @Test func alreadyAnsweredRefetchesThatTurnWithoutAnError() async throws {
-        let q: JSONValue = .object(["id": .string("q1"), "question": .string("?"), "choices": .array([.string("x")])])
-        var answeredObj = q.object ?? [:]
-        answeredObj["answer"] = .object(["selected": .array([.string("x")]), "answeredUtc": .string("2026-12-06T08:05:00Z")])
-        let answered = answeredObj
-        let (m, calls, _, _) = model { t, _ in
-            if t == "AnswerQuestion" { throw HubError.server("HubException: Question already answered") }
-            return t == "GetConversation" ? page([turnJSON("a", minute: 1, question: .object(answered))]) : nil
-        }
-        try seed(m, [turnJSON("a", minute: 1, question: q)])
-        let card = m.card(for: try #require(m.turns[0].question))
-        card.pick("x")
-        await m.submit(questionId: "q1", selected: ["x"], customText: nil)
-        #expect(calls.all.last?.args == [.string("s"), .null, .string("a"), .null])
-        #expect(m.questionErrors.isEmpty && m.submitting.isEmpty && !card.hasError && !card.locked && !card.isOpen)
+    /// A QuestionSlot card answers under its own surface id on the host turn; its question (not the layout's) is marked answered.
+    @Test func questionSlotCardMarksItsOwnQuestionAnswered() async throws {
+        let pair = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-a2ui-question")
+        let (m, calls, _, _) = model({ t, _ in t == "SubmitA2uiAction" ? .object(["ok": .bool(true)]) : t == "GetConversation" ? page([]) : nil }, meta: true)
+        try seed(m, [pair[1]])
+        let t = m.turns[0]
+        let surface = try #require(t.a2ui)
+        let ctx = m.a2uiContext(turnId: t.id, surface: surface) { _ in }
+        let cardId = "dyson_question_7c8d9e0f1a2b4c3d8e4f5a6b7c8d9e0f"
+        ctx.onCardAction?(cardId, "submit", .object(["selected": .array([.string("staging")])]))
+        #expect(await eventually { calls.all.contains { $0.target == "GetConversation" } && m.a2uiBusy.isEmpty })
+        let submit = try #require(calls.all.first { $0.target == "SubmitA2uiAction" })
+        #expect(submit.args[1] == .string(t.id) && submit.args[2] == .string(cardId))
+        #expect(m.a2uiAnswered == ["7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"])
     }
 
-    @Test func failedAnswerUnlocksWithAnError() async throws {
-        let q: JSONValue = .object(["id": .string("q1"), "question": .string("?"), "choices": .array([.string("x")])])
-        let (m, _, _, _) = model { _, _ in throw HubError.closed }
-        try seed(m, [turnJSON("a", minute: 1, question: q)])
-        let card = m.card(for: try #require(m.turns[0].question))
-        card.pick("x")
-        await m.submit(questionId: "q1", selected: ["x"], customText: nil)
-        #expect(m.questionErrors == ["q1"] && m.submitting.isEmpty && card.hasError && !card.locked && card.isOpen)
-    }
-
-    @Test func alreadyAnsweredWithoutAStoredAnswerUnlocksTheCardWithAnError() async throws {
-        let q: JSONValue = .object(["id": .string("q1"), "question": .string("?"), "choices": .array([.string("x")])])
-        let (m, _, _, _) = model { t, _ in
-            if t == "AnswerQuestion" { throw HubError.server("HubException: Question already answered") }
-            return t == "GetConversation" ? page([turnJSON("a", minute: 1, question: q)]) : nil // refetch still unanswered
-        }
-        try seed(m, [turnJSON("a", minute: 1, question: q)])
-        let card = m.card(for: try #require(m.turns[0].question))
-        card.pick("x")
-        await m.submit(questionId: "q1", selected: ["x"], customText: nil)
-        #expect(m.questionErrors == ["q1"] && m.submitting.isEmpty && card.hasError && !card.locked && card.isOpen)
+    @Test func agentLogContextHasNoActions() throws {
+        let bus = AppEventBus()
+        let (repo, _) = makeRepo(bus: bus) { _, _ in nil }
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        let m = ConversationModel(supervisor: sup, bus: bus, sessionId: "s", isMetaRoot: false, workDirName: nil, title: nil, readOnly: true)
+        let ctx = m.a2uiContext(turnId: "t", surface: .object(["surfaceId": .string("f"), "questionId": .string("q")])) { _ in }
+        #expect(ctx.onAction == nil && ctx.onCardAction == nil)
     }
 
     @Test func loadOlderFailureSetsTheErrorAndTheNextAttemptClearsIt() async throws {

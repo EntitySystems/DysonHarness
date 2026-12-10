@@ -34,9 +34,6 @@ final class ConversationModel {
     /// From `SessionStatus`; nil = unknown, derive from the last turn.
     private(set) var busy: Bool?
     private(set) var queuedCount = 0
-    /// Question ids whose `AnswerQuestion` is in flight / whose last answer failed.
-    private(set) var submitting: Set<String> = []
-    private(set) var questionErrors: Set<String> = []
     /// A2UI: turn ids whose `SubmitA2uiAction` is in flight, and the last action error per turn id (S6.k2 text).
     private(set) var a2uiBusy: Set<String> = []
     private(set) var a2uiErrors: [String: String] = [:]
@@ -62,7 +59,6 @@ final class ConversationModel {
 
     @ObservationIgnored private let supervisor: ConnectionSupervisor
     @ObservationIgnored private let bus: AppEventBus
-    @ObservationIgnored private var cards: [String: QuestionCardModel] = [:]
 
     init(
         supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String?, title: String?,
@@ -180,7 +176,6 @@ final class ConversationModel {
             if old?["surfaceId"] != t.a2ui?["surfaceId"] || old?["revision"] != t.a2ui?["revision"] { a2uiErrors[t.id] = nil }
         }
         store.apply(turns)
-        for t in turns { if let q = t.question { cards[q.id]?.update(q) } }
         toolLog.turnsChanged(turns)
     }
 
@@ -228,7 +223,6 @@ final class ConversationModel {
         do {
             let r = try await repo.getConversation(sessionId, limit: Self.pageSize)
             if replace { store.replace(with: r.turns, hasMore: r.hasMore) } else { store.apply(r.turns); store.hasMore = r.hasMore }
-            for t in r.turns { if let q = t.question { cards[q.id]?.update(q) } }
             toolLog.turnsChanged(r.turns)
             loading = false
             error = false
@@ -254,52 +248,10 @@ final class ConversationModel {
         }
     }
 
-    // MARK: Questions (S7)
-
-    /// The card state of `q` (created on first use, kept while the conversation lives).
-    func card(for q: QuestionDto) -> QuestionCardModel {
-        if let c = cards[q.id] { return c }
-        let c = QuestionCardModel(question: q)
-        cards[q.id] = c
-        return c
-    }
-
-    /// Submit: shown as answered at once; "already answered" refetches that turn; any other failure unlocks with an error.
-    func submit(questionId: String, selected: [String], customText: String?) async {
-        guard !submitting.contains(questionId) else { return }
-        let custom = customText.flatMap { $0.isBlank ? nil : $0 }
-        submitting.insert(questionId)
-        questionErrors.remove(questionId)
-        cards[questionId]?.lock()
-        func failed() {
-            submitting.remove(questionId)
-            questionErrors.insert(questionId)
-            cards[questionId]?.fail()
-        }
-        guard let repo = supervisor.repository else { return failed() }
-        do {
-            try await repo.answerQuestion(sessionId, questionId: questionId, selected: selected, customText: custom)
-            let answer = QuestionAnswerDto(selected: selected, customText: custom, answeredUtc: ISO8601DateFormatter().string(from: Date()))
-            store.setAnswer(answer, questionId: questionId)
-            if let q = store.turnHolding(questionId: questionId)?.question { cards[questionId]?.update(q) }
-            submitting.remove(questionId)
-        } catch let e as HubError where e.isAlreadyAnswered {
-            // Answered elsewhere first (desktop or another phone): show the stored answer instead of an error.
-            guard let turnId = store.turnHolding(questionId: questionId)?.id,
-                  let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) else { return failed() }
-            apply(r.turns)
-            // The refetch must carry the stored answer; without it the card goes back to editable with the error line.
-            guard store.turnHolding(questionId: questionId)?.question?.answer != nil else { return failed() }
-            submitting.remove(questionId)
-            questionErrors.remove(questionId)
-        } catch {
-            failed()
-        }
-    }
-
     // MARK: A2UI (S6.k, C35)
 
-    /// A2UI button action. One in flight per turn. Accepted or "already answered": refetch that turn so the answered state shows, then
+    /// A2UI button action: an agent surface, the turn's question card (C34c) or a QuestionSlot card (`surfaceId` `dyson_question_<N>`
+    /// from `embeddedQuestions[].card`). One in flight per turn. Accepted or "already answered": refetch that turn so the answered state shows, then
     /// clear; any other failure keeps the error for the S6.k2 strip.
     func submitA2uiAction(turnId: String, surfaceId: String, sourceComponentId: String, localModel: JSONValue) async {
         guard !a2uiBusy.contains(turnId) else { return }
@@ -316,7 +268,11 @@ final class ConversationModel {
         } catch {
             if let text = a2uiActionErrorText(error) { return failed(text) }
         }
-        if let q = store.turns.last(where: { $0.id == turnId })?.a2ui?["questionId"]?.string { a2uiAnswered.insert(q) }
+        // The question of the surface that acted: the turn's own, or the embedded card's (not the layout's).
+        let a2ui = store.turns.last(where: { $0.id == turnId })?.a2ui
+        let acted = a2ui?["surfaceId"]?.string == surfaceId
+            ? a2ui : a2ui?["embeddedQuestions"]?.array?.first(where: { $0["card"]?["surfaceId"]?.string == surfaceId })?["card"]
+        if let q = acted?["questionId"]?.string { a2uiAnswered.insert(q) }
         if let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) { apply(r.turns) }
         a2uiBusy.remove(turnId)
         a2uiErrors[turnId] = nil
@@ -328,10 +284,7 @@ final class ConversationModel {
         let binding = a2uiBinding(surface: surface, turns: store.turns, answeredHere: a2uiAnswered)
         var ctx = A2uiContext(
             questionBound: binding.questionBound, answered: binding.answered, busy: a2uiBusy.contains(turnId), error: a2uiErrors[turnId])
-        ctx.submittingQuestions = submitting
-        ctx.errorQuestions = questionErrors
         ctx.live = a2uiLive.contains(turnId)
-        ctx.questionCard = { [weak self] q in self?.card(for: q) ?? QuestionCardModel(question: q) }
         let sid = sessionId
         let supervisor = self.supervisor
         ctx.pipelineCard = { [weak supervisor] componentId in
@@ -361,8 +314,8 @@ final class ConversationModel {
         ctx.onAction = { [weak self] source, model in
             Task { await self?.submitA2uiAction(turnId: turnId, surfaceId: surfaceId, sourceComponentId: source, localModel: model) }
         }
-        ctx.onAnswer = { [weak self] questionId, selected, custom in
-            Task { await self?.submit(questionId: questionId, selected: selected, customText: custom) }
+        ctx.onCardAction = { [weak self] cardSurfaceId, source, model in
+            Task { await self?.submitA2uiAction(turnId: turnId, surfaceId: cardSurfaceId, sourceComponentId: source, localModel: model) }
         }
         return ctx
     }
@@ -377,7 +330,7 @@ final class ConversationModel {
 
     /// Demotes the composer's Send while an unanswered card is the primary action of the visible feed.
     func updatePrimary(visibleIds: [String]) {
-        let id = lowestVisibleOpenQuestion(visibleIds: visibleIds, turns: store.turns, submitting: submitting)
+        let id = lowestVisibleOpenQuestion(visibleIds: visibleIds, turns: store.turns, busyTurns: a2uiBusy)
         composer.sendDemoted = id != nil
     }
 }

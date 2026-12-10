@@ -15,9 +15,12 @@ import co.entitysystems.dysonremote.protocol.QuestionDto
 import co.entitysystems.dysonremote.protocol.WorkDirectoryListingDto
 import kotlinx.serialization.json.JsonObject
 
-/** A QuestionSlot's target, from the surface's `embeddedQuestions` (C34): the open/answered question, or one the server says is withdrawn. */
+/**
+ * A QuestionSlot's target, from the surface's `embeddedQuestions` (C34): the open/answered question with its host-derived A2UI
+ * [card] (C34c; null from an old server), or one the server says is withdrawn.
+ */
 sealed interface A2uiEmbeddedQuestion {
-    data class Present(val question: QuestionDto) : A2uiEmbeddedQuestion
+    data class Present(val question: QuestionDto, val card: JsonObject? = null) : A2uiEmbeddedQuestion
     data object Withdrawn : A2uiEmbeddedQuestion
 }
 
@@ -55,8 +58,8 @@ interface A2uiMediaHooks {
  *   data model; the host adds turn and surface ids. Null = actions unavailable.
  * @property onFunc a built-in func key (`open_plan:7`, `open_url:https://...`) from ActionButton, Link, EntityCard. The caller routes it
  *   through `files/FuncRouter`; renderers pass agent strings here and nowhere else (never into an Intent).
- * @property onAnswer an embedded QuestionSlot's Submit: answers question [questionId] (the existing `AnswerQuestion` path).
- * @property submittingQuestions ids of embedded questions whose answer is in flight; [errorQuestions] those whose last answer failed.
+ * @property onCardAction C35 for an embedded QuestionSlot card (C34c): its surface id, the source component id and its local model.
+ *   The host sends it with this turn's id; the card shares this turn's [busy] and [error].
  * @property media image and player hooks (plan 464). [listDirectory] reads one folder of the work directory (C31 equivalent).
  * @property pipelineCard C36: one snapshot of a PipelineRun component; the PipelineRun renderer polls it while active and on screen.
  * @property agents the C21 agent tree of the Meta session (SubagentTasks derives its rows from it); [onOpenAgent] opens an agent's log by [AgentNodeDto.id].
@@ -71,9 +74,7 @@ data class A2uiContext(
     val error: String? = null,
     val onAction: ((sourceComponentId: String, localModel: JsonObject) -> Unit)? = null,
     val onFunc: (func: String) -> Unit = {},
-    val onAnswer: (questionId: String, selected: List<String>, customText: String?) -> Unit = { _, _, _ -> },
-    val submittingQuestions: Set<String> = emptySet(),
-    val errorQuestions: Set<String> = emptySet(),
+    val onCardAction: (surfaceId: String, sourceComponentId: String, localModel: JsonObject) -> Unit = { _, _, _ -> },
     val media: A2uiMediaHooks = A2uiMediaHooks.Inert,
     val listDirectory: suspend (relativePath: String) -> HubResult<WorkDirectoryListingDto> = { HubResult.NotConnected },
     val pipelineCard: suspend (componentId: String) -> HubResult<PipelineCardDto> = { HubResult.NotConnected },

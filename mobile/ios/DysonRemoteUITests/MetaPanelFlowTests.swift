@@ -99,7 +99,7 @@ final class MetaPanelFlowTests: XCTestCase {
         chat.tap()
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: el(app, "S10"))
         wait(for: [gone], timeout: 5)
-        XCTAssertTrue(el(app, "S7").waitForExistence(timeout: 5), "question not in view")
+        XCTAssertTrue(el(app, "a2ui:ChoicePicker").waitForExistence(timeout: 5), "question not in view")
     }
 
     @MainActor

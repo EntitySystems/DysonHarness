@@ -4,7 +4,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import co.entitysystems.dysonremote.a2ui.A2uiContext
 import co.entitysystems.dysonremote.a2ui.A2uiTestSupport
@@ -39,6 +49,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -123,6 +134,20 @@ class A2uiFeedModelTest {
         val entries = feedEntries(state(*turns.toTypedArray()), emptyList(), showToolLog = false)
         assertEquals(listOf(turns[0].id), entries.filterIsInstance<FeedEntry.Surface>().map { it.turn.id })
         assertTrue(turns[1].questionEmbedded && turns[1].question == null)
+    }
+
+    @Test
+    fun aQuestionTurnWithItsCardHasOnlyTheSurfaceAndOneWithoutACardKeepsTheNoteTail() {
+        val q = QuestionDto("q1", "Pick", listOf("A"))
+        val calls = listOf(co.entitysystems.dysonremote.protocol.ToolCallDto(callId = "c1", name = "ReadFile", round = 0, status = "Completed"))
+        val carded = a2uiTurn("a", surface("q1"), question = q).copy(assistantText = null)
+        assertEquals(listOf("t-a", "k-a"), feedEntries(state(carded), emptyList(), showToolLog = false).map { it.key })
+        // A split turn: the card is the surface item, so no tail item is left for the question.
+        val split = carded.copy(toolCalls = calls, toolCallCount = 1)
+        assertEquals(listOf("t-a", "c-a-c1", "k-a"), feedEntries(state(split), emptyList(), showToolLog = true).map { it.key })
+        // An old server (no card): the tail keeps the note.
+        val oldServer = split.copy(a2ui = null)
+        assertEquals(listOf("t-a", "c-a-c1", "a-a"), feedEntries(state(oldServer), emptyList(), showToolLog = true).map { it.key })
     }
 }
 
@@ -264,7 +289,7 @@ class ConversationA2uiUiTest {
     private fun Screen(state: ConversationUiState, ctx: ((TurnDto) -> A2uiContext)?) = ConversationScreen(
         title = "Session", state = state, banner = BannerState.Hidden, connected = true,
         onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-        onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, a2uiContext = ctx,
+        onRetrySend = {}, onLoadOlder = {}, a2uiContext = ctx,
     )
 
     private fun badgeTurn() = a2uiTurn("a", A2uiTestSupport.exampleSurface("Badge"))
@@ -290,5 +315,38 @@ class ConversationA2uiUiTest {
         setUi(ConversationUiState(loading = false, turns = listOf(a2uiTurn("a", embedded = true))), { A2uiContext.Inert })
         compose.waitForIdle()
         compose.onNodeWithTag("S6.d4").assertDoesNotExist()
+    }
+
+    private fun questionCardTurn() =
+        DysonJson.decodeFromString<TurnDto>(DysonJson.parseToJsonElement(Fixtures.text("hub-event-turn-upserted-question-card.json")).jsonArray[1].toString())
+
+    @Test
+    fun aQuestionTurnIsDrawnOnceByItsA2uiCard() {
+        setUi(ConversationUiState(loading = false, turns = listOf(questionCardTurn())), { A2uiContext.Preview })
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S6.k").assertCountEquals(1)
+        compose.onNodeWithTag("S6.d4").assertDoesNotExist()
+        compose.onNodeWithTag("a2ui:ChoicePicker").assertExists()
+        compose.onNodeWithTag("a2ui:Button").assertExists()
+    }
+
+    @Test
+    fun aQuestionTurnFromAnOldServerShowsTheNote() {
+        setUi(ConversationUiState(loading = false, turns = listOf(questionCardTurn().copy(a2ui = null))), { A2uiContext.Preview })
+        compose.waitForIdle()
+        compose.onNodeWithTag("S6.d4").assertExists()
+        compose.onNodeWithText("Answer this question in Questions").assertExists()
+    }
+
+    @Test
+    fun typingOtherClearsThePickAndPickingClearsOther() {
+        setUi(ConversationUiState(loading = false, turns = listOf(questionCardTurn())), { A2uiContext.Preview })
+        compose.waitForIdle()
+        compose.onNodeWithText("eu-west").performClick()
+        compose.onNode(hasText("eu-west") and isSelectable()).assertIsSelected()
+        compose.onNodeWithTag("a2ui:TextField.input").performTextInput("x")
+        compose.onNode(hasText("eu-west") and isSelectable()).assertIsNotSelected()
+        compose.onNodeWithText("us-east").performClick()
+        compose.onNodeWithTag("a2ui:TextField.input").assert(hasText("x").not())
     }
 }

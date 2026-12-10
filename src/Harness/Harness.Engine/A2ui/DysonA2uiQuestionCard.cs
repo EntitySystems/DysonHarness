@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace DysonHarness;
@@ -97,7 +99,9 @@ public static class DysonA2uiQuestionCard
         var applied = DysonA2uiSurfaces.Apply(null, question.Id, parsed.Value);
         if (applied.IsError)
             return Result<DysonA2uiSurface, DysonA2uiError>.AsError(applied.Error);
-        return Result<DysonA2uiSurface, DysonA2uiError>.AsValue(applied.Value!);
+        // Deterministic, changes with RenderKey (answered, replaced): phones reset their local model on a new revision.
+        var revision = 1 + (BitConverter.ToInt32(SHA256.HashData(Encoding.UTF8.GetBytes(RenderKey(question))), 0) & 0x3FFFFFFF);
+        return Result<DysonA2uiSurface, DysonA2uiError>.AsValue(applied.Value! with { Revision = revision });
     }
 
     /// <summary>Changes when the card is replaced or answered, so the view rebuilds with a fresh local model.</summary>

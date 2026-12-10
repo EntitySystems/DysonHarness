@@ -13,7 +13,6 @@ import co.entitysystems.dysonremote.protocol.PipelineCardDto
 import co.entitysystems.dysonremote.protocol.CurrentModelDto
 import co.entitysystems.dysonremote.protocol.ImageUploadDto
 import co.entitysystems.dysonremote.protocol.ModelOptionDto
-import co.entitysystems.dysonremote.protocol.QuestionAnswerDto
 import co.entitysystems.dysonremote.protocol.SendPromptResult
 import co.entitysystems.dysonremote.protocol.SessionModelDto
 import co.entitysystems.dysonremote.protocol.ToolCallDetailDto
@@ -184,10 +183,6 @@ data class ConversationUiState(
     val pending: List<PendingSend> = emptyList(),
     val draft: String = "",
     val sendError: Boolean = false,
-    /** Question ids whose AnswerQuestion is in flight. */
-    val submitting: Set<String> = emptySet(),
-    /** Question ids whose last AnswerQuestion failed. */
-    val questionErrors: Set<String> = emptySet(),
     /** C23: images picked for the next prompt (already downscaled and encoded). */
     val attachments: List<PreparedImage> = emptyList(),
     /** An image could not be read, or more than [MAX_IMAGES] were picked. */
@@ -500,28 +495,7 @@ class ConversationViewModel(
         viewModelScope.launch { hub.cancelPrompt(sessionId) }
     }
 
-    fun onAnswer(questionId: String, selected: List<String>, customText: String?) {
-        if (questionId in _state.value.submitting) return
-        val custom = customText?.takeIf { it.isNotBlank() }
-        _state.update { it.copy(submitting = it.submitting + questionId, questionErrors = it.questionErrors - questionId) }
-        viewModelScope.launch {
-            when (val r = hub.answerQuestion(sessionId, questionId, selected, custom)) {
-                is HubResult.Ok -> _state.update { s ->
-                    // Shown as answered at once; the next TurnUpserted carries the server's copy.
-                    val answer = QuestionAnswerDto(selected, custom, now().toString())
-                    s.copy(
-                        turns = s.turns.map { t -> if (t.question?.id == questionId) t.copy(question = t.question.copy(answer = answer)) else t },
-                        submitting = s.submitting - questionId,
-                    )
-                }
-                // Answered elsewhere first (desktop or another phone): show the stored answer instead of an error.
-                is HubResult.Failed -> if (r.message.contains("already answered", ignoreCase = true)) refetchAnswered(questionId) else questionFailed(questionId)
-                HubResult.NotConnected -> questionFailed(questionId)
-            }
-        }
-    }
-
-    /** A2UI button action. One in flight per turn; the answered state arrives as a TurnUpserted (and a catch-up refetch). */
+    /** A2UI button action (C35; also a C34c question card: [surfaceId] `dyson_question_<N>`, answered elsewhere = `already answered` refetch). One in flight per turn; the answered state arrives as a TurnUpserted (and a catch-up refetch). */
     fun onA2uiAction(turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject) {
         if (turnId in _state.value.a2uiBusy) return
         _state.update { it.copy(a2uiBusy = it.a2uiBusy + turnId, a2uiErrors = it.a2uiErrors - turnId) }
@@ -549,21 +523,6 @@ class ConversationViewModel(
     }
 
     suspend fun pipelineCard(turnId: String, componentId: String): HubResult<PipelineCardDto> = hub.getPipelineCard(sessionId, turnId, componentId)
-
-    private fun questionFailed(questionId: String) =
-        _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors + questionId) }
-
-    /** Reloads the turn that holds [questionId] so the card renders the stored answer read-only. */
-    private suspend fun refetchAnswered(questionId: String) {
-        val turnId = _state.value.turns.firstOrNull { it.question?.id == questionId }?.id
-        val r = if (turnId == null) null else hub.getConversation(sessionId, null, turnId, null)
-        if (r is HubResult.Ok) {
-            applyTurns(r.value.turns)
-            _state.update { it.copy(submitting = it.submitting - questionId, questionErrors = it.questionErrors - questionId) }
-        } else {
-            questionFailed(questionId)
-        }
-    }
 
     // Model + effort (C24)
 

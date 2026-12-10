@@ -132,6 +132,8 @@ class ProtocolFixturesTest {
         "hub-event-turn-upserted-a2ui.json" to { s -> upserted(s) },
         "hub-event-turn-upserted-a2ui-question.json" to { s -> upserted(s) },
         "hub-event-turn-upserted-a2ui-deleted.json" to { s -> upserted(s) },
+        "hub-event-turn-upserted-question-card.json" to { s -> upserted(s) },
+        "hub-event-turn-upserted-question-card-answered.json" to { s -> upserted(s) },
         "hub-conversation-a2ui.json" to { s -> DysonJson.decodeFromString<ConversationDto>(s) },
         "hub-pipeline-card.json" to { s -> DysonJson.decodeFromString<PipelineCardDto>(s) },
         "hub-submit-a2ui-action-args.json" to { s ->
@@ -164,6 +166,19 @@ class ProtocolFixturesTest {
         val q = upserted(Fixtures.text("hub-event-turn-upserted-a2ui-question.json")).second
         assertEquals("layout", (checkNotNull(q.a2ui)["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertEquals(2, q.a2ui!!["embeddedQuestions"]!!.jsonArray.size)
+        assertNotNull(q.a2ui!!["embeddedQuestions"]!!.jsonArray[0].jsonObject["card"])
+
+        // C34c: a root Meta question turn carries its derived A2UI card next to the question and actions.
+        val open = upserted(Fixtures.text("hub-event-turn-upserted-question-card.json")).second
+        val card = checkNotNull(open.a2ui)
+        val qid = checkNotNull(open.question).id
+        assertEquals("dyson_question_" + qid.replace("-", ""), (card["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertEquals(qid, (card["questionId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertTrue(open.actions.isNotEmpty())
+        assertTrue("submit" in card.toString())
+        val answered = upserted(Fixtures.text("hub-event-turn-upserted-question-card-answered.json")).second
+        assertNotNull(answered.question!!.answer)
+        assertTrue("\"submit\"" !in answered.a2ui.toString())
 
         val turns = DysonJson.decodeFromString<ConversationDto>(Fixtures.text("hub-conversation-a2ui.json")).turns
         assertEquals(2, turns.size)

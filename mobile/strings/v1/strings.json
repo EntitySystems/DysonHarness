@@ -87,6 +87,7 @@
   "conv_meta_title": "Meta - {1}",
   "conv_meta_title_short": "Meta",
   "conv_new_messages": "New messages",
+  "conv_question_answer_in_panel": "Answer this question in Questions",
   "conv_queued": "{1} queued",
   "conv_queued_bubble": "Queued",
   "conv_send": "Send",

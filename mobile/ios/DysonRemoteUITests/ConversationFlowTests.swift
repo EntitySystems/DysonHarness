@@ -41,7 +41,9 @@ final class ConversationFlowTests: XCTestCase {
     func testMetaTranscript() {
         let app = meta()
         // The feed opens at its end: the newest rows first, then scroll up for the older ones (the stack is lazy).
-        XCTAssertTrue(el(app, "S7").waitForExistence(timeout: 5), "question card missing")
+        // C34c: the question card is an A2UI surface (S6.k), never the native S7 card.
+        XCTAssertTrue(el(app, "a2ui:ChoicePicker").waitForExistence(timeout: 5), "question card missing")
+        XCTAssertFalse(el(app, "S7").exists)
         XCTAssertTrue(el(app, "S6.d2a").exists, "image chip missing")
         let feed = el(app, "S6.d")
         let comment = app.staticTexts["Please keep it short"]
@@ -78,9 +80,13 @@ final class ConversationFlowTests: XCTestCase {
         let master = app.buttons["master"]
         XCTAssertTrue(master.waitForExistence(timeout: 5))
         master.tap()
-        el(app, "S7.e").tap()
-        XCTAssertTrue(app.staticTexts["Answered"].waitForExistence(timeout: 10))
-        XCTAssertFalse(el(app, "S7.e").exists)
+        // The derived card's Submit, by label: the deploy form's Deploy shares the a2ui:Button.btn id and query order is not feed order.
+        let submit = app.buttons.matching(NSPredicate(format: "identifier == 'a2ui:Button.btn' AND label == 'Submit answer'")).firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 5))
+        submit.tap()
+        // Answered: the derived card is rebuilt without its Submit.
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: submit)
+        wait(for: [gone], timeout: 10)
     }
 
     @MainActor

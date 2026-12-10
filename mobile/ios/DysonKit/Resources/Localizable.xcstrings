@@ -1024,6 +1024,17 @@
         }
       }
     },
+    "conv_question_answer_in_panel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Answer this question in Questions"
+          }
+        }
+      }
+    },
     "conv_queued": {
       "extractionState": "manual",
       "localizations": {

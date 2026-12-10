@@ -77,5 +77,4 @@ nonisolated struct ConversationStore: Equatable, Sendable {
         for i in turns.indices where turns[i].question?.id == questionId { turns[i].question?.answer = answer }
     }
 
-    func turnHolding(questionId: String) -> TurnDto? { turns.first { $0.question?.id == questionId } }
 }

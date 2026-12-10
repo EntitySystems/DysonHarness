@@ -1,0 +1,112 @@
+[
+  "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+  {
+    "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+    "kind": "DisplayInfo",
+    "assistantText": "Which region should the deploy go to?",
+    "startedUtc": "2026-12-10T09:40:00Z",
+    "completedUtc": "2026-12-10T09:40:00Z",
+    "toolCallCount": 0,
+    "question": {
+      "id": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+      "question": "Which region?",
+      "choices": [
+        "eu-west",
+        "us-east"
+      ],
+      "multiSelect": false,
+      "allowCustomAnswer": true
+    },
+    "actions": [
+      {
+        "label": "Open plan",
+        "func": "open_plan:464",
+        "runsOn": "phone"
+      }
+    ],
+    "a2ui": {
+      "surfaceId": "dyson_question_b2c3d4e5f6a74b8c9d0e1f2a3b4c5d6e",
+      "questionId": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+      "components": [
+        {
+          "id": "root",
+          "component": "Card",
+          "child": "body"
+        },
+        {
+          "id": "body",
+          "component": "Column",
+          "children": [
+            "title",
+            "choices",
+            "custom",
+            "submit"
+          ]
+        },
+        {
+          "id": "title",
+          "component": "Text",
+          "text": "Which region?",
+          "variant": "h5"
+        },
+        {
+          "id": "choices",
+          "component": "ChoicePicker",
+          "options": [
+            {
+              "label": "eu-west",
+              "value": "eu-west"
+            },
+            {
+              "label": "us-east",
+              "value": "us-east"
+            }
+          ],
+          "value": {
+            "@path": "/selected"
+          },
+          "variant": "mutuallyExclusive",
+          "displayStyle": "checkbox"
+        },
+        {
+          "id": "custom",
+          "component": "TextField",
+          "label": "Other",
+          "value": {
+            "@path": "/custom"
+          },
+          "variant": "longText"
+        },
+        {
+          "id": "submit",
+          "component": "Button",
+          "child": "submit_label",
+          "variant": "primary",
+          "action": {
+            "event": {
+              "name": "answer",
+              "context": {
+                "selected": {
+                  "@path": "/selected"
+                },
+                "custom": {
+                  "@path": "/custom"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "submit_label",
+          "component": "Text",
+          "text": "Submit answer"
+        }
+      ],
+      "dataModel": {
+        "selected": [],
+        "custom": ""
+      },
+      "revision": 516012900
+    }
+  }
+]

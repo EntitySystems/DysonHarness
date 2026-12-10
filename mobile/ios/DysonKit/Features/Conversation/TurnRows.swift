@@ -1,12 +1,10 @@
 import SwiftUI
 
-/// One feed item: a turn's user bubbles, agent message and question card (S6.d4), a pending send (S6.d5 / S6.d6), the S6.d9 tool
-/// log rows (classic sessions and agent logs) or an S6.d7 agent chip (Meta root).
+/// One feed item: a turn's user bubbles, agent message and question fallback note (S6.d4), a pending send (S6.d5 / S6.d6), the S6.d9
+/// tool log rows (classic sessions and agent logs) or an S6.d7 agent chip (Meta root).
 struct FeedEntryRow: View {
     let entry: FeedEntry
     let model: ConversationModel
-    /// The card that owns the primary action (`lowestVisibleOpenQuestion`), nil if none.
-    let primaryQuestionId: String?
     /// The Meta root's panel (chips, S6.d8 comments); nil elsewhere.
     var panel: MetaPanelModel?
     /// Opens an agent's log (A2UI SubagentTasks).
@@ -43,21 +41,9 @@ struct FeedEntryRow: View {
                 if t.agentText != nil || t.toolCalls > 0 {
                     AgentMessage(turn: t.turn, text: t.agentText, toolCalls: t.toolCalls, onComment: commenter(t.turn.id, fromAgent: true))
                 }
-                if let q = t.question {
-                    // Own container (hidden spacer + card) so S6.d4 does not replace the card's S7 identifier.
-                    ZStack {
-                        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
-                        QuestionCardView(
-                            card: model.card(for: q), isPrimary: primaryQuestionId == q.id, submitting: model.submitting.contains(q.id),
-                            hasError: model.questionErrors.contains(q.id), interactive: !model.readOnly
-                        ) { selected, custom in
-                            guard !model.readOnly else { return }
-                            Task { await model.submit(questionId: q.id, selected: selected, customText: custom) }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .region("S6.d4")
+                if t.question != nil {
+                    // C34c: a question without `a2ui` (an old server) is not drawn as a card; the note points at Questions.
+                    QuestionFallbackNote(panel: panel)
                 }
             }
         case .pending(let p):
@@ -88,6 +74,31 @@ private struct SurfaceRow: View {
         return A2uiSurface(dto: surface, turnId: turnId, ctx: ctx)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
+    }
+}
+
+/// S6.d4: "Answer this question in Questions"; a tap opens the S10 Questions tab when the Meta panel exists.
+private struct QuestionFallbackNote: View {
+    let panel: MetaPanelModel?
+
+    var body: some View {
+        Group {
+            if let panel {
+                Button { panel.openQuestions() } label: { note }.buttonStyle(.plain)
+            } else {
+                note
+            }
+        }
+        .padding(.horizontal, 16)
+        .accessibilityIdentifier("S6.d4")
+    }
+
+    private var note: some View {
+        Label(L("conv_question_answer_in_panel"), systemImage: "questionmark.circle")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 

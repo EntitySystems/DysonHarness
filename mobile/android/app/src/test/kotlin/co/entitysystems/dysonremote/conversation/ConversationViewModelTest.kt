@@ -363,48 +363,6 @@ class ConversationViewModelTest {
     }
 
     @Test
-    fun questionSubmitLocksThenMarksAnswered() = runTest {
-        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
-        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
-        val v = vm()
-        v.onAnswer("q1", listOf("a"), null)
-        assertTrue("q1" in v.state.value.submitting)
-        runCurrent()
-        assertTrue("answer(q1,[a],null)" in hub.calls)
-        assertTrue(v.state.value.submitting.isEmpty())
-        assertEquals(listOf("a"), v.state.value.turns[0].question!!.answer!!.selected)
-    }
-
-    @Test
-    fun questionErrorUnlocksAndFlagsTheCard() = runTest {
-        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
-        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
-        hub.answerResult = HubResult.Failed("nope")
-        val v = vm()
-        v.onAnswer("q1", listOf("a"), null)
-        runCurrent()
-        assertTrue(v.state.value.submitting.isEmpty())
-        assertTrue("q1" in v.state.value.questionErrors)
-        assertEquals(null, v.state.value.turns[0].question!!.answer)
-    }
-
-    @Test
-    fun alreadyAnsweredRefetchesTheTurnInsteadOfShowingAnError() = runTest {
-        val q = QuestionDto("q1", "Pick", listOf("a", "b"))
-        hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)
-        hub.answerResult = HubResult.Failed("An unexpected error: Question already answered")
-        val answered = q.copy(answer = QuestionAnswerDto(listOf("b"), null, "2026-01-01T00:00:00Z"))
-        hub.since["t1"] = HubResult.Ok(ConversationDto(listOf(turn(1, q = answered)), hasMore = false))
-        val v = vm()
-        v.onAnswer("q1", listOf("a"), null)
-        runCurrent()
-        assertTrue("get(before=null,since=t1)" in hub.calls)
-        assertTrue(v.state.value.questionErrors.isEmpty())
-        assertTrue(v.state.value.submitting.isEmpty())
-        assertEquals(listOf("b"), v.state.value.turns[0].question!!.answer!!.selected)
-    }
-
-    @Test
     fun turnUpsertedWithAnAnswerUpdatesTheCardLive() = runTest {
         val q = QuestionDto("q1", "Pick", listOf("a", "b"))
         hub.newest = ConversationDto(listOf(turn(1, q = q)), hasMore = false)

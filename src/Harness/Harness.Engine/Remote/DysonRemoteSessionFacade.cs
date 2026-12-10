@@ -1209,13 +1209,23 @@ public sealed partial class DysonRemoteSessionFacade
         var voice = DysonVoiceMode.IsVoiceInputDisplay(turn);
         // C34: the desktop surface rules (window, voice, embedded question) applied by the shared projection. Meta root only.
         JsonObject? a2ui = null;
+        var agentSurface = false;
         var embedded = false;
         if (metaRoot && projection is not null)
         {
             embedded = !voice && projection.IsEmbedded(turn);
-            var surface = projection.SurfaceFor(turn, projection.IndexOf(turn), voice);
+            var index = projection.IndexOf(turn);
+            var surface = projection.SurfaceFor(turn, index, voice);
             if (surface is { Components.Count: > 0 })
+            {
                 a2ui = A2uiToJson(surface, projection);
+                agentSurface = true;
+            }
+            else if (projection.QuestionCardFor(turn, index, voice) is { } card)
+            {
+                // C34c: no agent form to draw, so the question's host-derived card is the a2ui.
+                a2ui = A2uiToJson(card, projection);
+            }
         }
 
         // A question drawn inside another surface (QuestionSlot) has no standalone card (C34b).
@@ -1257,8 +1267,8 @@ public sealed partial class DysonRemoteSessionFacade
             toolCalls,
             interimTexts,
             // C28: root Meta turns only; a voice utterance is the user's bubble and carries no buttons (as the desktop Meta chat).
-            // The surface wins: a rendered surface's ActionButtons are the actions (desktop rule).
-            metaRoot && !voice && a2ui is null && turn.ConversationActions.Count > 0
+            // The surface wins: a rendered agent surface's ActionButtons are the actions (desktop rule); a derived question card keeps them.
+            metaRoot && !voice && !agentSurface && turn.ConversationActions.Count > 0
                 ? turn.ConversationActions
                     .Select(a => new TurnActionDto(a.Name, a.FuncKey, DysonBuiltInConversationActions.RunsOn(a.FuncKey)))
                     .ToList()

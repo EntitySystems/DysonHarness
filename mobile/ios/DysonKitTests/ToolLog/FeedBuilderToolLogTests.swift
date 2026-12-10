@@ -74,15 +74,21 @@ struct FeedBuilderToolLogTests {
         #expect(f.toolCalls == 2 && f.agentText == "done")
     }
 
-    @Test func questionCardMovesToTheTailAndStaysPrimaryCapable() throws {
+    @Test func questionFallbackMovesToTheTailAndACardMakesNoTail() throws {
         let q: JSONValue = .object(["id": .string("qq"), "question": .string("?"), "choices": .array([.string("x")])])
         let call: JSONValue = .object(["callId": .string("c1"), "name": .string("Grep"), "status": .string("Completed"), "round": .int(0)])
         let t = try turn(["id": .string("q1"), "question": q, "toolCalls": .array([call])])
         let e = Feed.entries(turns: [t], pending: [], isMetaRoot: false, showToolLog: true)
         #expect(e.map(\.id) == ["t-q1", "c-q1-c1", "a-q1"])
         guard case .tail(let tail) = e[2] else { Issue.record("tail"); return }
-        #expect(tail.question?.id == "qq")
-        #expect(lowestVisibleOpenQuestion(visibleIds: e.map(\.id), turns: [t], submitting: []) == "qq")
+        #expect(tail.question?.id == "qq") // no `a2ui` (an old server): the S6.d4 note
+        #expect(lowestVisibleOpenQuestion(visibleIds: e.map(\.id), turns: [t], busyTurns: []) == nil)
+        // C34c: with its card the question is the surface only; the tail exists only for assistant text.
+        let card: JSONValue = .object(["surfaceId": .string("dyson_question_qq"), "questionId": .string("qq")])
+        let withCard = try turn(["id": .string("q1"), "question": q, "toolCalls": .array([call]), "a2ui": card])
+        let c = Feed.entries(turns: [withCard], pending: [], isMetaRoot: false, showToolLog: true)
+        #expect(c.map(\.id) == ["t-q1", "c-q1-c1", "k-q1"])
+        #expect(lowestVisibleOpenQuestion(visibleIds: c.map(\.id), turns: [withCard], busyTurns: []) == "qq")
     }
 
     @Test func chipsFollowTheirTurnAndOrphansGoBeforePending() throws {

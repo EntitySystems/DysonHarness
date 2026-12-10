@@ -46,9 +46,17 @@ public sealed partial class DysonRemoteSessionFacade
         var list = new JsonArray();
         foreach (var (id, question) in embedded)
         {
-            list.Add(question is null
-                ? new JsonObject { ["id"] = id.ToString("D"), ["withdrawn"] = true }
-                : JsonSerializer.SerializeToNode(ToQuestionDto(question), NodeOptions));
+            if (question is null)
+            {
+                list.Add(new JsonObject { ["id"] = id.ToString("D"), ["withdrawn"] = true });
+                continue;
+            }
+
+            var entry = JsonSerializer.SerializeToNode(ToQuestionDto(question), NodeOptions)!.AsObject();
+            // C34c: the slot draws the derived card with the generic renderer.
+            if (DysonA2uiQuestionCard.Build(question) is { IsSuccess: true } card)
+                entry["card"] = JsonNode.Parse(DysonA2uiSurfaceSerializer.Serialize(card.Value)!);
+            list.Add(entry);
         }
 
         json["embeddedQuestions"] = list;

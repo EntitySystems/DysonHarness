@@ -21,26 +21,36 @@ let dysonRenderers: [String: A2uiRenderer] = [
 
 // MARK: QuestionSlot
 
-/// The native S7 card for `embeddedQuestions[questionId]` (C34), answered through the host's `onAnswer`; withdrawn or unknown shows
-/// "Question withdrawn.". The card model comes from the feed (`ctx.questionCard`) so a pick survives re-renders.
+/// The host-derived A2UI card of `embeddedQuestions[questionId]` (C34c), drawn with the generic renderer and answered through the
+/// host's `onCardAction` under the card's own surface id. An old server (no `card`) shows the Questions note; withdrawn or unknown
+/// shows "Question withdrawn.".
 struct A2uiQuestionSlot: View {
     let node: A2uiNode
 
     var body: some View {
-        let id = node.string("questionId")
-        if case .present(let q)? = node.embeddedQuestion(id) {
-            let ctx = node.ctx
-            QuestionCardView(
-                // ponytail: without a host `questionCard` (previews, tests) the model is rebuilt per render, so picks do not stick.
-                card: ctx.questionCard?(q) ?? QuestionCardModel(question: q), isPrimary: false,
-                submitting: ctx.submittingQuestions.contains(id), hasError: ctx.errorQuestions.contains(id)
-            ) { selected, custom in ctx.onAnswer(id, selected, custom) }
-        } else {
+        switch node.embeddedQuestion(node.string("questionId")) {
+        case .present(let q, let card?)?:
+            A2uiSurface(dto: card, turnId: node.turnId, ctx: Self.cardContext(node.ctx, card: card, answered: q.answer != nil))
+        case .present?:
+            Text(L("conv_question_answer_in_panel")).font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("S6.d4")
+        default:
             Text(L("a2ui_question_withdrawn")).font(.footnote).foregroundStyle(.secondary)
                 .accessibilityIdentifier("a2ui:QuestionSlot.withdrawn")
         }
     }
 
+    /// The card's context: bound to its own question, read-only once answered; busy is the host turn's. The host turn's action
+    /// error already shows in the outer surface's S6.k2 strip, so the card does not repeat it.
+    static func cardContext(_ ctx: A2uiContext, card: JSONValue, answered: Bool) -> A2uiContext {
+        var c = ctx
+        c.questionBound = true
+        c.answered = answered
+        c.error = nil
+        let cardId = A2uiBinding.asString(card["surfaceId"]) ?? ""
+        if let send = ctx.onCardAction { c.onAction = { source, model in send(cardId, source, model) } } else { c.onAction = nil }
+        return c
+    }
 }
 
 // MARK: LocalVideo, Model3D

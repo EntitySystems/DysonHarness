@@ -199,9 +199,10 @@ final class FakeHub {
                 turn("mt-3", kind: "DisplayInfo", text: "Opened plan 446 for you.", started: Self.at(4), completed: Self.at(4)),
                 turn("mt-4", kind: "DisplayInfo", text: "[spoken] Opened plan 446.", started: Self.at(5), completed: Self.at(5)),
                 turn("mt-5", instruction: "What is in these photos?", started: Self.at(6), completed: Self.at(7), images: 2),
-                // Before mt-6 so the newest turn (the feed's landing spot in UI tests) stays the S7 question card.
+                // Before mt-6 so the newest turn (the feed's landing spot in UI tests) stays the question card.
                 a2uiFormTurn(),
-                turn("mt-6", text: "I need a decision before continuing.", started: Self.at(8), completed: Self.at(9), question: branch),
+                turn("mt-6", text: "I need a decision before continuing.", started: Self.at(8), completed: Self.at(9), question: branch)
+                    .merging(["a2ui": Self.questionCard(branch)]) { a, _ in a },
             ] + (ProcessInfo.processInfo.arguments.contains("-DysonFakeDashboard") ? [a2uiDashboardTurn()] : [])
         }
         let first = turn("ct-1", instruction: "List the failing tests", text: "Two tests fail:\n\n- `RetryTests.Backoff`\n- `HubTests.Reconnect`",
@@ -328,11 +329,52 @@ final class FakeHub {
         if let custom { ans["customText"] = .string(custom) }
         q["answer"] = .object(ans)
         list[i]["question"] = .object(q)
+        // C34c: a derived card is rebuilt answered (no Submit, the pick filled).
+        if list[i]["a2ui"]?["surfaceId"]?.string?.hasPrefix(Self.questionPrefix) == true { list[i]["a2ui"] = Self.questionCard(.object(q)) }
         turns[sid] = list
         pushTurn(sid, list[i])
     }
 
     // MARK: A2UI (S6.k, C35)
+
+    private static let questionPrefix = "dyson_question_"
+
+    /// C34c: the host-derived question card (the shape of `DysonA2uiQuestionCard.Build`); revision 2 once answered.
+    private static func questionCard(_ q: JSONValue) -> JSONValue {
+        func c(_ id: String, _ component: String, _ props: Obj = [:]) -> JSONValue {
+            .object(props.merging(["id": .string(id), "component": .string(component)]) { a, _ in a })
+        }
+        func path(_ p: String) -> JSONValue { .object(["@path": .string(p)]) }
+        let answer = q["answer"]
+        let custom = q["allowCustomAnswer"]?.bool == true || answer?["customText"]?.string != nil
+        var children: [String] = ["title", "choices"]
+        var components: [JSONValue] = [
+            c("root", "Card", ["child": .string("body")]),
+            c("title", "Text", ["text": q["question"] ?? .string(""), "variant": .string("h5")]),
+            c("choices", "ChoicePicker", [
+                "options": .array((q["choices"]?.array ?? []).map { JSONValue.object(["label": $0, "value": $0]) }), "value": path("/selected"),
+                "variant": .string(q["multiSelect"]?.bool == true ? "multipleSelection" : "mutuallyExclusive"), "displayStyle": .string("checkbox"),
+            ]),
+        ]
+        if custom {
+            children.append("custom")
+            components.append(c("custom", "TextField", ["label": .string("Other"), "value": path("/custom"), "variant": .string("longText")]))
+        }
+        if answer == nil {
+            children.append("submit")
+            components.append(c("submit", "Button", ["child": .string("submit_label"), "variant": .string("primary"), "action": .object(["event": .object([
+                "name": .string("answer"), "context": .object(["selected": path("/selected"), "custom": path("/custom")]),
+            ])])]))
+            components.append(c("submit_label", "Text", ["text": .string("Submit answer")]))
+        }
+        components.append(c("body", "Column", ["children": .array(children.map { JSONValue.string($0) })]))
+        let id = q["id"]?.string ?? ""
+        return .object([
+            "surfaceId": .string(questionPrefix + id.replacingOccurrences(of: "-", with: "")), "questionId": .string(id),
+            "components": .array(components), "revision": .int(answer == nil ? 1 : 2),
+            "dataModel": .object(["selected": answer?["selected"] ?? .array([]), "custom": answer?["customText"] ?? .string("")]),
+        ])
+    }
 
     /// A question-bound form surface: TextField with `@checks`, ChoicePicker, Select, CheckBox inside Tabs/Card, a submit Button.
     /// The question itself is embedded (the turn carries `questionEmbedded`, no standalone card).
@@ -424,6 +466,13 @@ final class FakeHub {
 
     /// C35: validates like the desktop (`checks_failed`, `already answered`), then answers and republishes the surface.
     private func submitA2uiAction(_ sid: String, turnId: String, surfaceId: String, model: JSONValue) throws {
+        // C35 on a derived card: resolved from the question (turnId ignored), like the desktop.
+        if surfaceId.hasPrefix(Self.questionPrefix) {
+            guard let q = list(sid).lazy.compactMap({ $0["a2ui"]?["surfaceId"]?.string == surfaceId ? $0["question"] : nil }).first,
+                  let qid = q["id"]?.string else { throw HubError.server("HubException: unknown_surface") }
+            let custom = model["custom"]?.string.flatMap { $0.isBlank ? nil : $0 }
+            return try answer(sid, questionId: qid, selected: (model["selected"]?.array ?? []).compactMap(\.string), custom: custom)
+        }
         guard turnId == "mt-7", surfaceId == "deploy_form" else { throw HubError.server("HubException: unknown_surface") }
         if a2uiAnswered { throw HubError.server("HubException: question already answered") }
         let name = model["name"]?.string ?? ""

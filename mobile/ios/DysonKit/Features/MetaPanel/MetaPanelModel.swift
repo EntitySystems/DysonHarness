@@ -346,6 +346,12 @@ final class MetaPanelModel {
         expandedCards.insert(id)
     }
 
+    /// S6.d4 fallback note tap: open the panel on Questions.
+    func openQuestions() {
+        panelOpen = true
+        selectedTab = .questions
+    }
+
     func selectTab(_ tab: MetaTab) { selectedTab = tab }
     func toggleActivity(_ agentId: String) { toggle(&expandedCards, agentId) }
     func toggleNested(_ agentId: String) { toggle(&expandedNested, agentId) }

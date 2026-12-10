@@ -11,10 +11,11 @@ final class A2uiSurfaceState {
 
     init(model: JSONValue) { self.model = model.object != nil ? model : .object([:]) }
 
-    /// Writes `value` at the absolute JSON `pointer` (`A2uiBinding.write` rules). False when the write was rejected.
-    func write(_ pointer: String, _ value: JSONValue?) -> Bool {
+    /// Writes `value` at the absolute JSON `pointer` (`A2uiBinding.write` rules). False when the write was rejected. `couple`: a
+    /// single-select question card, so the C34c coupling (`A2uiBinding.coupleQuestion`) follows the write.
+    func write(_ pointer: String, _ value: JSONValue?, couple: Bool = false) -> Bool {
         guard case .ok(let m) = A2uiBinding.write(model, pointer: pointer, value: value) else { return false }
-        model = m
+        model = couple ? A2uiBinding.coupleQuestion(m, pointer: pointer, value: value) : m
         dirty = true
         return true
     }
@@ -168,7 +169,7 @@ final class A2uiNode {
     /// `write` for a nested binding (e.g. a per-option binding).
     func writeBinding(_ binding: JSONValue?, _ value: JSONValue?) -> Bool {
         guard let value, !readOnly, let path = A2uiBinding.asString(binding?["@path"]) else { return false }
-        return host.state.write(A2uiBinding.absolute(path, scope), value)
+        return host.state.write(A2uiBinding.absolute(path, scope), value, couple: host.data.singleSelectQuestion)
     }
 
     /// Messages of this component's failing `@checks`, in order. Buttons disable on a non-empty list.

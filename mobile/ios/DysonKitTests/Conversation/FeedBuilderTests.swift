@@ -75,13 +75,38 @@ struct FeedBuilderTests {
             if answered { o["answer"] = .object(["selected": .array([.string("x")]), "answeredUtc": .string("2026-12-06T08:00:00Z")]) }
             return .object(o)
         }
+        func card(_ id: String) -> JSONValue { .object(["surfaceId": .string("dyson_question_" + id), "questionId": .string(id)]) }
         let turns = [
-            try turn(["id": .string("a"), "question": q("qa", answered: false)]),
-            try turn(["id": .string("b"), "question": q("qb", answered: true)]),
-            try turn(["id": .string("c"), "question": q("qc", answered: false)]),
+            try turn(["id": .string("a"), "question": q("qa", answered: false), "a2ui": card("qa")]),
+            try turn(["id": .string("b"), "question": q("qb", answered: true), "a2ui": card("qb")]),
+            try turn(["id": .string("c"), "question": q("qc", answered: false), "a2ui": card("qc")]),
+            // An agent surface bound to another question, and an old-server question (no card): never primary.
+            try turn(["id": .string("d"), "question": q("qd", answered: false), "a2ui": card("other")]),
+            try turn(["id": .string("e"), "question": q("qe", answered: false)]),
         ]
-        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-a", "t-b", "t-c"], turns: turns, submitting: []) == "qc")
-        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-a", "t-b", "t-c"], turns: turns, submitting: ["qc"]) == "qa")
-        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-b"], turns: turns, submitting: []) == nil)
+        let all = ["t-a", "k-a", "k-b", "k-c", "k-d", "t-e"]
+        #expect(lowestVisibleOpenQuestion(visibleIds: all, turns: turns, busyTurns: []) == "qc")
+        #expect(lowestVisibleOpenQuestion(visibleIds: all, turns: turns, busyTurns: ["c"]) == "qa")
+        #expect(lowestVisibleOpenQuestion(visibleIds: ["k-b", "t-c", "k-d", "t-e"], turns: turns, busyTurns: []) == nil)
+    }
+
+    /// C34c: a question turn with its card draws the card only (one surface entry, no fallback); without `a2ui` the note shows.
+    @Test func questionCardIsTheSurfaceOnly() throws {
+        let v = try JSONDecoder().decode(JSONValue.self, from: TestFixtures.data("hub-event-turn-upserted-question-card"))
+        let t = try #require(v.array?[1]).decoded(TurnDto.self)
+        let e = Feed.entries(turns: [t], pending: [], isMetaRoot: true)
+        #expect(e.map(\.id) == ["t-" + t.id, "k-" + t.id, "x-" + t.id])
+        #expect(turnEntries(e).allSatisfy { $0.question == nil })
+        #expect(e.filter { if case .surface = $0 { true } else { false } }.count == 1)
+        #expect(lowestVisibleOpenQuestion(visibleIds: e.map(\.id), turns: [t], busyTurns: []) == t.question?.id)
+        var old = t
+        old.a2ui = nil
+        let fallback = turnEntries(Feed.entries(turns: [old], pending: [], isMetaRoot: true))
+        #expect(fallback.count == 1 && fallback[0].question?.id == t.question?.id)
+        #expect(lowestVisibleOpenQuestion(visibleIds: ["t-" + t.id], turns: [old], busyTurns: []) == nil)
+        // A question-only turn (no text) with its card makes no empty turn row.
+        var bare = t
+        bare.assistantText = nil
+        #expect(Feed.entries(turns: [bare], pending: [], isMetaRoot: true).map(\.id) == ["k-" + t.id, "x-" + t.id])
     }
 }

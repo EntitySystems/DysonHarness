@@ -41,6 +41,13 @@ struct A2uiBindingCasesTests {
             case .ok(let m): return .object(["ok": .bool(true), "model": m])
             case .error: return .object(["ok": .bool(false)])
             }
+        case "questionCoupling":
+            // The local-write path of a derived question card (C34c): the write, then the coupling on a single-select card.
+            // (`A2uiSurfaceState.write(couple:)`; the card detection is in A2uiSurfaceTests.)
+            let pointer = input?["pointer"]?.string ?? ""
+            let couple = input?["multiSelect"]?.bool == false && input?["hasCustom"]?.bool == true
+            guard case .ok(let written) = A2uiBinding.write(model, pointer: pointer, value: input?["value"]) else { return model }
+            return couple ? A2uiBinding.coupleQuestion(written, pointer: pointer, value: input?["value"]) : written
         case "formatNumber":
             let v = input?["value"]
             let value: Double

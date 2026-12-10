@@ -101,6 +101,17 @@ public class A2uiMobileParityTests
             case "write":
                 var w = DysonA2uiBinding.Write(model.AsObject(), (string)input!["pointer"]!, input["value"]);
                 return w.IsSuccess ? new JsonObject { ["ok"] = true, ["model"] = w.Value } : new JsonObject { ["ok"] = false };
+            case "questionCoupling":
+                // The write path of a question-bound surface (A2uiSurfaceView.Write): the write, then the single-select coupling.
+                var q = new DysonUserQuestion(Guid.NewGuid(), "Q?", ["A", "B"], (bool)input!["multiSelect"]!, (bool)input["hasCustom"]!, null);
+                var card = DysonA2uiQuestionCard.Build(q).Value;
+                var pointer = (string)input["pointer"]!;
+                var value = input["value"];
+                var after = DysonA2uiBinding.Write(model.AsObject(), pointer, value);
+                if (after.IsError)
+                    return model;
+                var coupled = DysonA2uiQuestionBridge.ClearSelectionForCustom(q, card, after.Value, pointer, value);
+                return DysonA2uiQuestionBridge.ClearCustomForSelection(q, card, coupled, pointer, value);
             case "formatNumber": return JsonValue.Create(DysonA2uiFormat.Number((double)input!["value"]!, (string?)input["format"], (string?)input["unit"]));
             case "formatDate": return JsonValue.Create(DysonA2uiFormat.Date((string?)input));
             default: throw new InvalidOperationException("unknown binding op " + c["op"]);

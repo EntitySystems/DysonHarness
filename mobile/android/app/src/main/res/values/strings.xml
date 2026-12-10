@@ -89,6 +89,7 @@
     <string name="conv_meta_title">Meta - %1$s</string>
     <string name="conv_meta_title_short">Meta</string>
     <string name="conv_new_messages">New messages</string>
+    <string name="conv_question_answer_in_panel">Answer this question in Questions</string>
     <string name="conv_queued">%1$d queued</string>
     <string name="conv_queued_bubble">Queued</string>
     <string name="conv_send">Send</string>

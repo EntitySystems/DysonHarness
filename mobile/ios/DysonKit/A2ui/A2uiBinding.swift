@@ -111,6 +111,20 @@ nonisolated enum A2uiBinding {
         }
     }
 
+    /// C34c single-select question coupling (desktop `DysonA2uiQuestionBridge`), applied after the write of `value` at `pointer`:
+    /// non-blank text at `/custom` empties `/selected`; a pick at `/selected` (non-empty array or non-blank string) empties `/custom`.
+    static func coupleQuestion(_ model: JSONValue, pointer: String, value: JSONValue?) -> JSONValue {
+        let target: String, cleared: JSONValue
+        switch (pointer, value) {
+        case ("/custom", .string(let s)?) where !s.isBlank: (target, cleared) = ("/selected", JSONValue.array([]))
+        case ("/selected", .array(let a)?) where !a.isEmpty: (target, cleared) = ("/custom", JSONValue.string(""))
+        case ("/selected", .string(let s)?) where !s.isBlank: (target, cleared) = ("/custom", JSONValue.string(""))
+        default: return model
+        }
+        guard case .ok(let m) = write(model, pointer: target, value: cleared) else { return model }
+        return m
+    }
+
     /// Messages of the component's `@checks` whose condition is false, in order.
     static func failedChecks(_ component: JSONValue, _ model: JSONValue, _ scope: String) -> [String] {
         guard case .array(let checks)? = component["@checks"] else { return [] }

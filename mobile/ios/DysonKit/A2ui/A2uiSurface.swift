@@ -9,6 +9,9 @@ nonisolated struct A2uiSurfaceData: Equatable, Sendable {
     var dataModel: JSONValue = .object([:])
     var lastError: String?
     var embedded: [String: A2uiEmbeddedQuestion] = [:]
+    /// A question-bound surface with a single-select `ChoicePicker` at `/selected` and a `TextField` at `/custom` (the derived card,
+    /// C34c): local writes get the single-select coupling.
+    var singleSelectQuestion = false
 
     /// The local data model resets when this changes (new surface or new revision).
     var stateKey: String { "\(surfaceId)#\(revision)" }
@@ -24,7 +27,7 @@ nonisolated struct A2uiSurfaceData: Equatable, Sendable {
             if e["withdrawn"]?.bool == true {
                 d.embedded[id] = .withdrawn
             } else if let q = try? e.decoded(QuestionDto.self) {
-                d.embedded[id] = .present(q)
+                d.embedded[id] = .present(q, card: e["card"]?.object != nil ? e["card"] : nil)
             }
         }
         d.surfaceId = A2uiBinding.asString(dto["surfaceId"]) ?? ""
@@ -32,19 +35,27 @@ nonisolated struct A2uiSurfaceData: Equatable, Sendable {
         d.revision = dto["revision"]?.int ?? 0
         if let m = dto["dataModel"], m.object != nil { d.dataModel = m }
         d.lastError = A2uiBinding.asString(dto["lastError"]).flatMap { $0.isBlank ? nil : $0 }
+        func bound(_ c: [String: JSONValue], _ name: String, _ path: String) -> Bool {
+            A2uiBinding.asString(c["component"]) == name && A2uiBinding.asString(c["value"]?["@path"]) == path
+        }
+        d.singleSelectQuestion = d.questionId != nil
+            && d.components.values.contains { bound($0, "ChoicePicker", "/selected") && A2uiBinding.asString($0["variant"]) == "mutuallyExclusive" }
+            && d.components.values.contains { bound($0, "TextField", "/custom") }
         return d
     }
 
     /// L4: the feed re-evaluates every surface row on each streamed update; an unchanged `TurnDto.a2ui` reuses its last parse (the
     /// equality check is one pass, the parse also decodes embedded questions). Main actor only.
-    /// ponytail: one entry per turn id, at most 64 (the feed window is 50); upgrade path: parse once in the store on apply.
+    /// ponytail: one entry per turn and surface id (a QuestionSlot card nests in its turn's surface), at most 64 (the feed window is
+    /// 50); upgrade path: parse once in the store on apply.
     @MainActor private static var parsed: [String: (dto: JSONValue, data: A2uiSurfaceData)] = [:]
 
     @MainActor static func cached(_ dto: JSONValue, turnId: String) -> A2uiSurfaceData {
-        if let hit = parsed[turnId], hit.dto == dto { return hit.data }
+        let key = turnId + "|" + (A2uiBinding.asString(dto["surfaceId"]) ?? "")
+        if let hit = parsed[key], hit.dto == dto { return hit.data }
         let data = parse(dto)
         if parsed.count >= 64 { parsed.removeAll() }
-        parsed[turnId] = (dto, data)
+        parsed[key] = (dto, data)
         return data
     }
 

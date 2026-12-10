@@ -293,7 +293,7 @@ class ConversationUiTest {
             ConversationScreen(
                 title = "Session", state = state, banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                onRetrySend = {}, onLoadOlder = {},
             )
         }
         compose.waitForIdle()
@@ -344,7 +344,7 @@ class ConversationUiTest {
                     ConversationScreen(
                         title = "Session", state = state, banner = BannerState.Hidden, connected = true,
                         onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                        onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                        onRetrySend = {}, onLoadOlder = {},
                     )
                 }
             }
@@ -366,7 +366,7 @@ class ConversationUiTest {
             ConversationScreen(
                 title = "Session", state = state, banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                onRetrySend = {}, onLoadOlder = {},
             )
         }
         compose.waitForIdle()
@@ -437,7 +437,7 @@ class ConversationUiTest {
                 title = "Session", state = ConversationUiState(loading = false, turns = listOf(t(1)), agentChips = listOf(chip)),
                 banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onAgentChip = onAgentChip,
+                onRetrySend = {}, onLoadOlder = {}, onAgentChip = onAgentChip,
             )
         }
     }
@@ -476,16 +476,24 @@ class ConversationUiTest {
         assertEquals("p-c1", feedKeys(two.copy(pending = listOf(PendingSend("c1", "x"))), listOf(chip)).last)
     }
 
+    /** A C34c card: the turn's a2ui names the question. */
+    private fun cardSurface(q: QuestionDto) = kotlinx.serialization.json.JsonObject(
+        mapOf("surfaceId" to kotlinx.serialization.json.JsonPrimitive("dyson_question_" + q.id), "questionId" to kotlinx.serialization.json.JsonPrimitive(q.id)),
+    )
+
     @Test
     fun primaryActionRuleUsesTheLowestVisibleOpenCard() {
         val open = QuestionDto("q1", "?", listOf("A"))
         val answered = QuestionDto("q2", "?", listOf("A"), answer = QuestionAnswerDto(listOf("A"), null, "2026-01-01T00:00:00Z"))
-        val turns = listOf(t(1, open), t(2, answered), t(3))
-        assertEquals("q1", lowestVisibleOpenQuestion(listOf("t-t1", "t-t2", "t-t3"), turns, emptySet()))
-        assertEquals(null, lowestVisibleOpenQuestion(listOf("t-t2", "t-t3"), turns, emptySet()))
-        assertEquals(null, lowestVisibleOpenQuestion(listOf("t-t1"), turns, setOf("q1")))
-        val two = turns + t(4, QuestionDto("q4", "?", listOf("A")))
-        assertEquals("q4", lowestVisibleOpenQuestion(listOf("t-t1", "t-t4"), two, emptySet()))
+        val turns = listOf(t(1, open).copy(a2ui = cardSurface(open)), t(2, answered).copy(a2ui = cardSurface(answered)), t(3))
+        // The card is the k- surface item (C34c); the t- item no longer holds a card.
+        assertEquals("q1", lowestVisibleOpenQuestion(listOf("t-t1", "k-t1", "k-t2", "t-t3"), turns))
+        assertEquals(null, lowestVisibleOpenQuestion(listOf("t-t1", "k-t2", "t-t3"), turns))
+        val two = turns + t(4, QuestionDto("q4", "?", listOf("A"))).let { it.copy(a2ui = cardSurface(it.question!!)) }
+        assertEquals("q4", lowestVisibleOpenQuestion(listOf("k-t1", "k-t4"), two))
+        // A surface bound to another question, or a turn with no a2ui (old server: the note), is not a card.
+        val other = listOf(t(5, open).copy(a2ui = cardSurface(QuestionDto("x", "?"))), t(6, open))
+        assertEquals(null, lowestVisibleOpenQuestion(listOf("t-t5", "k-t5", "t-t6", "a-t6"), other))
     }
 
     private fun screen(state: ConversationUiState, connected: Boolean = true) {
@@ -493,7 +501,7 @@ class ConversationUiTest {
             ConversationScreen(
                 title = "Session", state = state, banner = BannerState.Hidden, connected = connected,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                onRetrySend = {}, onLoadOlder = {},
             )
         }
     }
@@ -508,7 +516,8 @@ class ConversationUiTest {
         val composer = compose.onNodeWithTag("S6.f").fetchSemanticsNode().boundsInRoot.top
         assertTrue(topBar < feed && feed < composer)
         compose.onNodeWithTag("S6.c").assertIsDisplayed()
-        compose.onNodeWithTag("S7").assertExists() // the viewport of the test device may clip it
+        compose.onNodeWithTag("S6.d4").assertExists() // no a2ui (old server): the fallback note, never the native S7 card
+        compose.onNodeWithTag("S7").assertDoesNotExist()
         compose.onNodeWithText("reply 2").assertExists() // the feed lands on the newest turn
     }
 
@@ -542,7 +551,7 @@ class ConversationUiTest {
 
     private val commentCalls = mutableListOf<String>()
     private val commentActions = MetaPanelActions(
-        onToggle = {}, onClose = {}, onSelectTab = {}, onToggleActivity = {}, onToggleNested = {}, onRetry = {}, onOpenPlan = {}, onRetryPlan = {}, onDismissPlan = {},
+        onToggle = { commentCalls += "toggle" }, onClose = {}, onSelectTab = { commentCalls += "tab:$it" }, onToggleActivity = {}, onToggleNested = {}, onRetry = {}, onOpenPlan = {}, onRetryPlan = {}, onDismissPlan = {},
         onCommentStart = { target, text, turnId, fromAgent -> commentCalls += "$target|$turnId|$fromAgent|$text" },
         onPendingToggle = { commentCalls += "ptoggle:$it" },
     )
@@ -559,7 +568,7 @@ class ConversationUiTest {
             ConversationScreen(
                 title = "Meta", state = ConversationUiState(loading = false, turns = listOf(turn)), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                onRetrySend = {}, onLoadOlder = {},
                 meta = if (withMeta) MetaPanelUi(state, commentActions) else null, readOnly = readOnly,
             )
         }
@@ -593,10 +602,12 @@ class ConversationUiTest {
     }
 
     @Test
-    fun aQuestionCardHasNoCommentAction() {
+    fun aQuestionNoteHasNoCommentActionAndOpensTheQuestionsTab() {
         commentScreen(TurnDto("turn-q", "DisplayInfo", question = QuestionDto("q", "Which?", listOf("A")), startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z"))
-        compose.onNodeWithTag("S6.d4").assertExists()
+        compose.onNodeWithText("Answer this question in Questions").assertExists()
         assertEquals(null, compose.onNodeWithTag("S6.d4").customAction())
+        compose.onNodeWithTag("S6.d4").performClick()
+        assertEquals(listOf("tab:Questions", "toggle"), commentCalls)
     }
 
     @Test
@@ -664,7 +675,7 @@ class ConversationUiTest {
                     ConversationScreen(
                         title = "Session", state = ConversationUiState(loading = false, turns = listOf(turn)), banner = BannerState.Hidden, connected = true,
                         onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                        onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> },
+                        onRetrySend = {}, onLoadOlder = {},
                     )
                 }
             }
@@ -739,7 +750,7 @@ class ConversationUiTest {
             ConversationScreen(
                 title = "Session", state = state(), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, actions = actions,
+                onRetrySend = {}, onLoadOlder = {}, actions = actions,
             )
         }
         compose.waitForIdle()
