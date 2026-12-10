@@ -7,14 +7,18 @@ import UIKit
 enum ChatImageLoader {
     nonisolated static let maxBytes = 20 * 1024 * 1024
     private static let cache = NSCache<NSString, UIImage>()
-    private nonisolated static let session: URLSession = {
+    private nonisolated static let session = makeSession(publicOnly: false)
+    /// A2UI ImageGallery urls (agent-supplied): redirects must also stay on a public host (`A2uiMediaMath.playableUrl`).
+    private nonisolated static let publicSession = makeSession(publicOnly: true)
+
+    private nonisolated static func makeSession(publicOnly: Bool) -> URLSession {
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil
         c.requestCachePolicy = .reloadIgnoringLocalCacheData
         c.timeoutIntervalForRequest = 30
         c.timeoutIntervalForResource = 30
-        return URLSession(configuration: c, delegate: HttpsOnlyRedirects(), delegateQueue: nil)
-    }()
+        return URLSession(configuration: c, delegate: HttpsOnlyRedirects(publicOnly: publicOnly), delegateQueue: nil)
+    }
 
     /// The cache key: scheme, host and path (query and fragment dropped).
     nonisolated static func cacheKey(_ url: URL) -> String {
@@ -24,18 +28,20 @@ enum ChatImageLoader {
         return c.string ?? url.absoluteString
     }
 
-    static func load(_ url: String?) async -> UIImage? {
+    /// `agentUrl`: an A2UI gallery url. The cache keeps its query (`?id=1` and `?id=2` are different images) and redirects are
+    /// held to public https hosts.
+    static func load(_ url: String?, agentUrl: Bool = false) async -> UIImage? {
         guard let url, url.lowercased().hasPrefix("https://"), let u = URL(string: url) else { return nil }
-        let key = cacheKey(u) as NSString
+        let key = (agentUrl ? "a2ui|" + u.absoluteString : cacheKey(u)) as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let data = await fetch(u), let img = UIImage(data: data) else { return nil }
+        guard let data = await fetch(u, session: agentUrl ? publicSession : session), let img = UIImage(data: data) else { return nil }
         cache.setObject(img, forKey: key)
         return img
     }
 
     /// Off the main actor. A declared length over the cap is refused; a body without one is checked once it arrived
     /// (bounded by the 30 s resource timeout).
-    private nonisolated static func fetch(_ u: URL) async -> Data? {
+    private nonisolated static func fetch(_ u: URL, session: URLSession) async -> Data? {
         guard let r = try? await session.data(from: u),
               let http = r.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               http.expectedContentLength <= Int64(maxBytes), r.0.count <= maxBytes else { return nil }
@@ -43,12 +49,16 @@ enum ChatImageLoader {
     }
 }
 
-/// Follows a redirect only to another https URL.
+/// Follows a redirect only to another https URL (`publicOnly`: and only to a public host, never the LAN).
 private nonisolated final class HttpsOnlyRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    let publicOnly: Bool
+    init(publicOnly: Bool) { self.publicOnly = publicOnly }
+
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
     ) async -> URLRequest? {
-        request.url?.scheme?.lowercased() == "https" ? request : nil
+        guard let u = request.url, u.scheme?.lowercased() == "https" else { return nil }
+        return !publicOnly || A2uiMediaMath.isLoadableUrl(u.absoluteString) ? request : nil
     }
 }
 

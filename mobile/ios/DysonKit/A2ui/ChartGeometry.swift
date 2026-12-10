@@ -318,6 +318,7 @@ nonisolated struct ChartGeometry: Equatable, Sendable {
         var hi0 = high
         if !lo0.isFinite || !hi0.isFinite { lo0 = 0; hi0 = 1 }
         if hi0 < lo0 { swap(&lo0, &hi0) }
+        if !(hi0 - lo0).isFinite { lo0 = 0; hi0 = 1 } // e.g. -1e308...1e308: the span overflows, ticks would be NaN
         if hi0 == lo0 {
             if lo0 == 0 {
                 hi0 = 1

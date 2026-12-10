@@ -57,4 +57,12 @@ struct A2uiChartsRenderTests {
         renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
         #expect(renderer.uiImage != nil)
     }
+
+    /// Bug review: a span that overflows (-1e308...1e308) must not give NaN ticks.
+    @Test func overflowingRangeGivesAFiniteAxis() {
+        let axis = ChartGeometry.niceTicks(-1e308, 1e308)
+        let finite = axis.ticks.allSatisfy { $0.isFinite }
+        #expect(finite)
+        #expect(axis.step.isFinite)
+    }
 }

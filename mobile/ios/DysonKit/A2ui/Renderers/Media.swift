@@ -66,7 +66,7 @@ struct A2uiImageView: View {
 
     private func mediaImage(_ path: String, _ media: A2uiMediaDto, _ alt: String, _ h: CGFloat) -> some View {
         let ctx = node.ctx
-        let key = path + "|" + (media.etag ?? media.token)
+        let key = path + "|" + (media.etag ?? "") // no etag: the path alone (a fresh token is not a new image; Android keys on etag)
         let load: @MainActor () async -> UIImage? = { await ctx.loadImage(path, media) }
         return A2uiAsyncImage(key: key, load: load) { state in
             ZStack {
@@ -230,7 +230,8 @@ struct A2uiAudioView: View {
     var body: some View {
         if node.has("path") {
             pathAudio
-        } else if let url = A2uiMediaMath.playableUrl(node.string("url")) {
+        } else if A2uiMediaMath.isLoadableUrl(node.string("url")), let url = A2uiMediaMath.playableUrl(node.string("url")) {
+            // https only: ATS refuses cleartext to public hosts, so an http url gets the link card instead of a failing Play.
             A2uiUrlAudio(node: node, url: url)
         } else {
             A2uiLinkMediaCard(node: node, video: false)
@@ -258,6 +259,8 @@ struct A2uiAudioView: View {
 
 /// A public audio url: nothing loads until the user taps Play (the one remote load; a plain AVPlayer, no web view). The URL is the
 /// one `FuncRouter` parsed, never built here.
+/// ponytail: AVPlayer follows redirects without a hook, so a public url that redirects to a LAN host is still fetched (a blind
+/// GET decoded as audio, nothing returned to the agent); upgrade path: AVURLAsset with a resource loader that re-checks the host.
 struct A2uiUrlAudio: View {
     let node: A2uiNode
     let url: String

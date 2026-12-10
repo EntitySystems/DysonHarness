@@ -127,12 +127,12 @@ struct A2uiImageGallery: View {
         if item.isUrl {
             guard consented, A2uiMediaMath.isLoadableUrl(item.raw) else { return .note(item.name, A2uiTextMath.host(item.raw)) }
             let raw = item.raw
-            return .picture(key: raw, load: { await ChatImageLoader.load(raw) })
+            return .picture(key: raw, load: { await ChatImageLoader.load(raw, agentUrl: true) })
         }
         if let e = A2uiMediaMath.mediaError(node.props, key: item.raw) { return .error(e) }
         guard let media = A2uiMediaMath.media(node.props, key: item.raw) else { return .note(item.name, "") }
         let ctx = node.ctx, path = item.raw
-        return .picture(key: path + "|" + (media.etag ?? media.token), load: { await ctx.loadImage(path, media) })
+        return .picture(key: path + "|" + (media.etag ?? ""), load: { await ctx.loadImage(path, media) })
     }
 
     var body: some View {

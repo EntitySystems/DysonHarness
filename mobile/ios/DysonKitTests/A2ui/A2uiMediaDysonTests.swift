@@ -193,4 +193,13 @@ struct A2uiMediaDysonTests {
         #expect(SubagentCard.find(agents, 4)?.title == "Kid")
         #expect(SubagentCard.find([], 1) == nil)
     }
+
+    /// Bug review: gallery urls keep their query in the image cache key (different images), chat urls drop it (presigned).
+    @Test func galleryAndChatCacheKeys() throws {
+        let u = try #require(URL(string: "https://x.com/img?id=1"))
+        #expect(ChatImageLoader.cacheKey(u) == "https://x.com/img")
+        #expect(A2uiMediaMath.isLoadableUrl("https://x.com/img?id=1"))
+        #expect(!A2uiMediaMath.isLoadableUrl("https://192.168.1.2/a.png"))
+        #expect(!A2uiMediaMath.isLoadableUrl("http://x.com/a.mp3"))
+    }
 }
