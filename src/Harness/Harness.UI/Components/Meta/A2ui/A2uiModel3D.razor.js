@@ -192,6 +192,8 @@ function enter(host, slot) {
 }
 
 function unload(key, host) {
+    if (host.slot && host.slot.isConnected)
+        hide(host);
     viewers.delete(host.iframe);
     host.el.remove();
     hosts.delete(key);
@@ -217,8 +219,13 @@ export function attach(key, slot, previewUrl, format, path, threeUrl, viewerUrl)
     }
 
     if (!host) {
-        if (hosts.size >= MAX_HOSTS)
-            return false;
+        if (hosts.size >= MAX_HOSTS) {
+            // Hidden hosts (other tabs, released nodes) never block a visible viewer: unload the oldest one.
+            const idle = [...hosts].find(([, h]) => h.slot === null);
+            if (!idle)
+                return false;
+            unload(idle[0], idle[1]);
+        }
         const el = document.createElement('div');
         el.className = 'a2ui-model3d-host';
         el.style.cssText = layer
@@ -266,6 +273,7 @@ export function release(key, slot) {
 }
 
 function hide(host) {
+    host.slot?.removeAttribute('data-ready'); // the slot's own note (loading/error/over cap) shows again
     host.slot = null;
     host.el.style.display = 'none';
 }

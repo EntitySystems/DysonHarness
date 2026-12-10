@@ -126,6 +126,7 @@
             return;
         }
 
+        var key = Key;
         try
         {
             _module ??= await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
@@ -134,10 +135,16 @@
                 return;
             using var timeout = new CancellationTokenSource(DysonCircuitJs.Timeout);
             var attached = await _module.InvokeAsync<bool>(
-                "attach", timeout.Token, Key, _slot, url, _card.Format, _card.RelativePath,
+                "attach", timeout.Token, key, _slot, url, _card.Format, _card.RelativePath,
                 Assets[ThreeAsset], Assets[ViewerAsset]);
             View.UsesModel3D = true;
-            _attachedKey = attached ? Key : null;
+            if (key != Key)
+            {
+                // Switched to another node while attaching (renders overlap): take this one back off the slot.
+                await DysonCircuitJs.InvokeVoidAsync(_module, "release", key, _slot);
+                return;
+            }
+            _attachedKey = attached ? key : null;
             if (attached == _overCap)
             {
                 _overCap = !attached;
@@ -178,6 +185,9 @@
         {
             if (module is not null)
             {
+                // Disposed after a node switch whose after-render never ran: the old node's viewer still sits here.
+                if (_attachedKey is { } previous && previous != Key)
+                    await DysonCircuitJs.InvokeVoidAsync(module, "release", previous, _slot);
                 if (stillThere)
                     await DysonCircuitJs.InvokeVoidAsync(module, "release", Key, _slot);
                 else
