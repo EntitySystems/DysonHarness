@@ -22,13 +22,15 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import co.entitysystems.dysonremote.ui.common.CenteredLoading
 
 private const val POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
 
-/** S12 route layer: owns every system check and system intent, so [SettingsScreen] stays a plain function of its parameters. */
+/**
+ * S12 sheet layer: owns every system check and system intent, so [SettingsScreen] stays a plain function of its parameters.
+ * The host shows it while its own saveable flag is set and clears the flag in [onClose].
+ */
 @Composable
-fun SettingsRoute(vm: SettingsViewModel, onBack: () -> Unit) {
+fun SettingsRoute(vm: SettingsViewModel, onClose: () -> Unit) {
     val context = LocalContext.current
     val settings by vm.state.collectAsStateWithLifecycle()
     var system by remember { mutableStateOf(readSystem(context)) }
@@ -41,11 +43,10 @@ fun SettingsRoute(vm: SettingsViewModel, onBack: () -> Unit) {
         vm.onNotifPromptShown()
         system = readSystem(context)
     }
-    val s = settings ?: return CenteredLoading()
     SettingsScreen(
-        settings = s,
+        settings = settings,
         system = system,
-        onBack = onBack,
+        onClose = onClose,
         onKeepConnected = vm::onKeepConnected,
         onAutoReconnect = vm::onAutoReconnect,
         onInterval = vm::onInterval,
@@ -58,7 +59,7 @@ fun SettingsRoute(vm: SettingsViewModel, onBack: () -> Unit) {
         onNotifications = {
             val activity = context.findActivity()
             val canAsk = Build.VERSION.SDK_INT >= 33 && !system.notificationsOn &&
-                (!s.notifPromptShown || (activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, POST_NOTIFICATIONS)))
+                (settings?.notifPromptShown != true || (activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, POST_NOTIFICATIONS)))
             if (canAsk) {
                 request.launch(POST_NOTIFICATIONS)
             } else {
