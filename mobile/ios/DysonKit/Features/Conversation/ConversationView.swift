@@ -2,11 +2,15 @@ import SwiftUI
 
 /// S6 Conversation: top bar (title, status), connection banner, busy strip (S6.c), the feed (S6.d) and the composer (S6.f).
 /// The init signature is the contract AppRootView builds against. `onMenu` non-nil = Meta root (S6.a.menu opens S11), nil = Back.
+/// `panel` (Meta root only) adds S6.g, the S10 overlay, the S6.d7 chips and the S6.d8 / S6.i comments; `onOpenAgent` opens an
+/// agent log. A read-only model (agent log) has no composer.
 struct ConversationView: View {
     let model: ConversationModel
     let supervisor: ConnectionSupervisor
     let hostName: String
     let onMenu: (() -> Void)?
+    var panel: MetaPanelModel?
+    var onOpenAgent: (AgentNodeDto) -> Void = { _ in }
 
     @State private var position = ScrollPosition(idType: String.self)
     /// The feed is scrolled to (within 48 pt of) its end.
@@ -40,8 +44,15 @@ struct ConversationView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerBar(composer: model.composer, picker: model.modelPicker, fieldEnabled: !model.loading, sendEnabled: connected && !model.loading)
+                if !model.readOnly {
+                    ComposerBar(composer: model.composer, picker: model.modelPicker, fieldEnabled: !model.loading, sendEnabled: connected && !model.loading)
+                }
             }
+            .overlay {
+                if let panel { MetaPanelOverlay(panel: panel, onOpenAgent: onOpenAgent) }
+            }
+            .commentEditor(panel, .session)
+            .transientNotice(L("plan_comment_sent"), trigger: panel?.chatComments.sentNotice ?? 0)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .sheet(isPresented: Binding(get: { model.modelPicker.sheetOpen }, set: { if !$0 { model.modelPicker.dismiss() } })) {
@@ -70,6 +81,14 @@ struct ConversationView: View {
                 Button(action: onMenu) { Image(systemName: "line.3.horizontal") }
                     .accessibilityLabel(L("conv_menu_open"))
                     .accessibilityIdentifier("S6.a.menu")
+            }
+        }
+        if let panel {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { panel.togglePanel() } label: { Image(systemName: "sidebar.trailing") }
+                    .accessibilityLabel(L("meta_panel_open"))
+                    .accessibilityValue(L(panel.panelOpen ? "meta_panel_state_open" : "meta_panel_state_closed"))
+                    .accessibilityIdentifier("S6.g")
             }
         }
     }
@@ -122,7 +141,7 @@ struct ConversationView: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(feed) { e in
-                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary).id(e.id)
+                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary, panel: panel).id(e.id)
                     }
                 }
                 .scrollTargetLayout()
@@ -177,6 +196,19 @@ struct ConversationView: View {
             // Anything else only while following, and only when the last entry is new or grew (not on every mutation).
             guard follow, let new, new.id != old?.id || Self.extent(new) > Self.extent(old) else { return }
             scrollToEnd(animated: true)
+        }
+        // S10.g Show in chat: bring that turn into view once.
+        .onChange(of: panel?.scrollToTurn, initial: true) { _, turnId in
+            guard let turnId, let panel else { return }
+            let id = "t-" + turnId
+            if model.feed.contains(where: { $0.id == id }) {
+                follow = false
+                scroll(to: id, anchor: .top, animated: true)
+            }
+            panel.scrolledToTurn()
+        }
+        .overlay(alignment: .bottomLeading) {
+            if let panel { CommentsBubble(panel: panel) }
         }
         .overlay(alignment: .bottomTrailing) {
             if !atBottom && !follow {

@@ -90,7 +90,7 @@ public struct AppRootView: View {
             // Leaving the connected screens (S4 / S5 / S6) for S1 by Back, swipe or "Switch desktop" ends the connection; S4 -> Meta
             // root keeps it, and S8 replacing them keeps it for its actions.
             let connected = { (p: [Route]) -> Bool in
-                p.contains { switch $0 { case .workDirs, .sessions, .conversation: true; default: false } }
+                p.contains { switch $0 { case .workDirs, .sessions, .conversation, .agentLog: true; default: false } }
             }
             let onS8 = path.contains { if case .blocked = $0 { true } else { false } }
             if connected(old), !connected(path), !onS8, supervisor.hostId != nil { supervisor.disconnect(reason: .hosts) }
@@ -151,12 +151,23 @@ public struct AppRootView: View {
         case .conversation(let id, let workDir, let sessionId, let isMetaRoot, let title):
             if let host = env.hosts.host(id: id) {
                 ConversationDestination(
-                    supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDir.name, title: title,
-                    hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil)
+                    supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDir: workDir, title: title,
+                    hostName: host.name, onMenu: isMetaRoot ? { openDrawer(hostId: id, workDir: workDir) } : nil,
+                    fakePanel: isMetaRoot ? env.fake?.panel : nil,
+                    onOpenAgent: { agent in
+                        path.append(.agentLog(hostId: id, workDir: workDir, sessionId: agent.id, title: agentLogTitle(agent)))
+                    })
                 .id(sessionId)
                 .onAppear { supervisor.connect(to: host.endpoint) }
                 // The Meta root is the stack root (LAYOUT): no Back, and hiding it also disables the swipe back to S1.
                 .navigationBarBackButtonHidden(isMetaRoot)
+            }
+        case .agentLog(let id, let workDir, let sessionId, let title):
+            if let host = env.hosts.host(id: id) {
+                ConversationDestination(
+                    supervisor: supervisor, bus: env.bus, sessionId: sessionId, isMetaRoot: false, workDir: workDir, title: title,
+                    hostName: host.name, onMenu: nil, readOnly: true)
+                .id("log:" + sessionId)
             }
         }
     }
@@ -241,25 +252,57 @@ public struct AppRootView: View {
     }
 }
 
-/// S6 route wrapper: owns the route's `ConversationModel` in `@State`, so it survives re-renders of the stack.
+/// S6 route wrapper: owns the route's `ConversationModel` (and, on a Meta root, its S10 `MetaPanelModel`) in `@State`, so they
+/// survive re-renders of the stack. The panel model runs with the screen, so chips and questions stay live while it is closed.
 private struct ConversationDestination: View {
     let supervisor: ConnectionSupervisor
     let hostName: String
     let onMenu: (() -> Void)?
+    let fakePanel: String?
+    let onOpenAgent: (AgentNodeDto) -> Void
     @State private var model: ConversationModel
+    @State private var panel: MetaPanelModel?
 
     init(
-        supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String, title: String?,
-        hostName: String, onMenu: (() -> Void)?
+        supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDir: WorkDirectoryDto, title: String?,
+        hostName: String, onMenu: (() -> Void)?, readOnly: Bool = false, fakePanel: String? = nil,
+        onOpenAgent: @escaping (AgentNodeDto) -> Void = { _ in }
     ) {
         self.supervisor = supervisor
         self.hostName = hostName
         self.onMenu = onMenu
-        _model = State(initialValue: ConversationModel(
-            supervisor: supervisor, bus: bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDirName, title: title))
+        self.fakePanel = fakePanel
+        self.onOpenAgent = onOpenAgent
+        let model = ConversationModel(
+            supervisor: supervisor, bus: bus, sessionId: sessionId, isMetaRoot: isMetaRoot, workDirName: workDir.name, title: title,
+            readOnly: readOnly)
+        _model = State(initialValue: model)
+        _panel = State(initialValue: isMetaRoot ? MetaPanelModel(
+            supervisor: supervisor, bus: bus, sessionId: sessionId, workDirId: workDir.id,
+            sendMessage: { [weak model] text in
+                guard let model else { return false }
+                return await model.composer.sendMessage(text)
+            }) : nil)
     }
 
     var body: some View {
-        ConversationView(model: model, supervisor: supervisor, hostName: hostName, onMenu: onMenu)
+        ConversationView(model: model, supervisor: supervisor, hostName: hostName, onMenu: onMenu, panel: panel) { agent in
+            panel?.closePanel()
+            onOpenAgent(agent)
+        }
+        .task(id: supervisor.epoch) { await panel?.run() }
+        .onDisappear { panel?.stop() }
+        .task { applyFakePanel() }
+    }
+
+    /// `-DysonFakePanel agents|plans|questions|plan` (screenshots and UI tests): open the panel on a tab, or plan 14's sheet.
+    private func applyFakePanel() {
+        guard let fakePanel, let panel, !panel.panelOpen else { return }
+        switch fakePanel {
+        case "plans": panel.togglePanel(); panel.selectTab(.plans)
+        case "questions": panel.togglePanel(); panel.selectTab(.questions)
+        case "plan": panel.openPlanById(14)
+        default: panel.togglePanel()
+        }
     }
 }
