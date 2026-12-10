@@ -252,17 +252,22 @@ export function attach(key, slot, previewUrl, format, path, threeUrl, viewerUrl)
     if (layer) {
         layer.style.visibility = document.querySelector(OVERLAYS) ? 'hidden' : '';
         place(host);
+    } else {
+        host.el.style.display = '';
     }
     return true;
 }
 
-/** Re-render: the slot is going away but the node is still a Model3D. Hide the host; keep the iframe. */
+/** Re-render or node switch: this slot no longer shows <key>. Hide its host if it still sits here; keep the iframe. */
 export function release(key, slot) {
     const host = hosts.get(key);
-    if (host && host.slot === slot) {
-        host.slot = null;
-        host.el.style.display = 'none';
-    }
+    if (host && host.slot === slot)
+        hide(host);
+}
+
+function hide(host) {
+    host.slot = null;
+    host.el.style.display = 'none';
 }
 
 /** Node removed or replaced: unload the iframe. */
