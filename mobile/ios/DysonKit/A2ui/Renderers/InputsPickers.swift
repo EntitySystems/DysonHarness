@@ -141,9 +141,9 @@ struct A2uiSegmented: View {
         A2uiFieldGroup(node: node) {
             if options.count <= 4 {
                 // Tags are indices: option values never reach the view tree.
-                Picker(selection: Binding(get: { options.firstIndex { $0.value == current } ?? -1 },
-                                          set: { i in if options.indices.contains(i) { _ = node.write("value", .string(options[i].value)) } })) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { i, o in Text(verbatim: o.label).tag(i) }
+                Picker(selection: Binding<Int?>(get: { options.firstIndex { $0.value == current } },
+                                                set: { i in if let i, options.indices.contains(i) { _ = node.write("value", .string(options[i].value)) } })) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { i, o in Text(verbatim: o.label).tag(Optional(i)) }
                 } label: { Text(verbatim: node.string("label")) }
                     .pickerStyle(.segmented)
                     .disabled(!enabled)

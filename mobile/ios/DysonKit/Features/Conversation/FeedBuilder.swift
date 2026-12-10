@@ -131,11 +131,12 @@ nonisolated enum Feed {
 }
 
 /// A2UI: what the feed knows about the question a surface is bound to (C34 `questionId`). Bound = the surface names a question;
-/// answered = that question is in `turns` with an answer. A question not in `turns` (an embedded turn omits it) counts as open; the
-/// server rejects a stale action (`already answered`) and the model then refetches.
-nonisolated func a2uiBinding(surface: JSONValue, turns: [TurnDto]) -> (questionBound: Bool, answered: Bool) {
+/// answered = that question has an answer in `turns`, in the surface's own `embeddedQuestions` (an embedded turn omits `question`),
+/// or in `answeredHere` (question ids this phone's action answered, or the server said were already answered).
+nonisolated func a2uiBinding(surface: JSONValue, turns: [TurnDto], answeredHere: Set<String> = []) -> (questionBound: Bool, answered: Bool) {
     guard let id = surface["questionId"]?.string else { return (false, false) }
-    return (true, turns.contains { $0.question?.id == id && $0.question?.isOpen == false })
+    let embeddedAnswered = surface["embeddedQuestions"]?.array?.contains { $0["id"]?.string == id && $0["answer"]?.object != nil } ?? false
+    return (true, answeredHere.contains(id) || embeddedAnswered || turns.contains { $0.question?.id == id && $0.question?.isOpen == false })
 }
 
 /// The S6.k2 text of a failed `SubmitA2uiAction`; nil = refetch the turn instead (answered elsewhere first). An old server (no method)

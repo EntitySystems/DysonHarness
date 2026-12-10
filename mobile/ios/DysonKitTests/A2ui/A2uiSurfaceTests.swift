@@ -99,6 +99,13 @@ struct A2uiSurfaceTests {
         ]).decoded(TurnDto.self)
         let done = a2uiBinding(surface: surface, turns: [answered])
         #expect(done.questionBound && done.answered)
+        // An embedded question's turn omits `question`: the surface's own entry, or a local action, marks it answered.
+        #expect(a2uiBinding(surface: surface, turns: [], answeredHere: ["q1"]).answered)
+        let embedded: JSONValue = .object(["surfaceId": .string("s"), "questionId": .string("q1"), "embeddedQuestions": .array([
+            .object(["id": .string("q1"), "answer": .object(["selected": .array([]), "answeredUtc": .string("2026-12-06T08:00:00Z")])]),
+        ])])
+        #expect(a2uiBinding(surface: embedded, turns: []).answered)
+        #expect(!a2uiBinding(surface: surface, turns: [], answeredHere: ["q2"]).answered)
     }
 
     @Test func actionErrorMapping() {

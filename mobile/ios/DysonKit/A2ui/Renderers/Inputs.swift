@@ -85,7 +85,8 @@ struct A2uiActionButton: View {
             styled(Button { node.performAction() } label: { node.render(node.child(), inline: true) })
                 .disabled(!node.actionEnabled)
                 .accessibilityIdentifier(pressable ? "a2ui:Pressable.hit" : "a2ui:Button.btn")
-            if node.questionBound {
+            // An agent log (no action hook) is read-only: it shows the same "answer in the desktop" note as an unbound surface.
+            if node.questionBound && node.ctx.onAction != nil {
                 A2uiCheckMessage(node: node)
             } else {
                 Text(L("a2ui_not_bound")).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("S6.k4")

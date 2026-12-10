@@ -10,6 +10,7 @@ struct A2uiCarousel: View {
     let node: A2uiNode
     @State private var page: Int?
     @State private var started = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let refs = node.children()
@@ -43,7 +44,7 @@ struct A2uiCarousel: View {
                     _ = node.write("activeIndex", .int(Int64(min(new, last))))
                 }
                 if refs.count > visible {
-                    A2uiPageDots(count: last + 1, current: current) { i in withAnimation { page = i } }
+                    A2uiPageDots(count: last + 1, current: current) { i in withAnimation(reduceMotion ? nil : .default) { page = i } }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -153,6 +154,7 @@ struct A2uiSection: View {
 struct A2uiAccordion: View {
     let node: A2uiNode
     @State private var open: Set<Int> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let items = node.layoutObjects("items", max: 50)
@@ -162,7 +164,7 @@ struct A2uiAccordion: View {
                 DisclosureGroup(isExpanded: Binding(
                     get: { open.contains(i) },
                     set: { expanded in
-                        withAnimation(.default) { open = A2uiLayoutMath.accordion(open, row: i, expanded: expanded, multiple: multiple) }
+                        withAnimation(reduceMotion ? nil : .default) { open = A2uiLayoutMath.accordion(open, row: i, expanded: expanded, multiple: multiple) }
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 8) {

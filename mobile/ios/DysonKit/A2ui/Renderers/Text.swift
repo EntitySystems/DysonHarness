@@ -45,7 +45,8 @@ let textRenderers: [String: A2uiRenderer] = [
     "Math": { AnyView(A2uiMath(node: $0)) },
     "Link": { n in
         let href = n.string("href")
-        let fn = A2uiTextMath.safeFunc(href)
+        // A func the host router rejects (e.g. `open_file:../x`) renders disabled rather than live-but-inert.
+        let fn = A2uiTextMath.safeFunc(href).flatMap { FuncRouter.route($0) == nil ? nil : $0 }
         let text = n.string("text").isEmpty ? href : n.string("text")
         return AnyView(
             Button { if let fn { n.openFunc(fn) } } label: { Text(verbatim: text).underline() }

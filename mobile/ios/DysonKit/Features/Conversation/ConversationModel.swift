@@ -39,6 +39,9 @@ final class ConversationModel {
     /// A2UI: turn ids whose `SubmitA2uiAction` is in flight, and the last action error per turn id (S6.k2 text).
     private(set) var a2uiBusy: Set<String> = []
     private(set) var a2uiErrors: [String: String] = [:]
+    /// Bound question ids a surface action answered (accepted or "already answered"): the surface turns read-only even when no turn
+    /// in the feed carries that question (an embedded question's turn omits it).
+    private(set) var a2uiAnswered: Set<String> = []
 
     /// S6.d7: drones the Meta root started while this screen was alive (live-only, newest last).
     private(set) var chips: [AgentChip] = []
@@ -155,6 +158,11 @@ final class ConversationModel {
     }
 
     private func apply(_ turns: [TurnDto]) {
+        // A new surface or revision resets the form, so the old action error strip goes too.
+        for t in turns where a2uiErrors[t.id] != nil {
+            let old = store.turns.last { $0.id == t.id }?.a2ui
+            if old?["surfaceId"] != t.a2ui?["surfaceId"] || old?["revision"] != t.a2ui?["revision"] { a2uiErrors[t.id] = nil }
+        }
         store.apply(turns)
         for t in turns { if let q = t.question { cards[q.id]?.update(q) } }
         toolLog.turnsChanged(turns)
@@ -292,6 +300,7 @@ final class ConversationModel {
         } catch {
             if let text = a2uiActionErrorText(error) { return failed(text) }
         }
+        if let q = store.turns.last(where: { $0.id == turnId })?.a2ui?["questionId"]?.string { a2uiAnswered.insert(q) }
         if let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) { apply(r.turns) }
         a2uiBusy.remove(turnId)
         a2uiErrors[turnId] = nil
@@ -300,7 +309,7 @@ final class ConversationModel {
     /// The render context of the surface of `turnId`. Funcs open only on the Meta root (FuncRouter, then the files sheets or
     /// `openURL`); an agent log is read-only (no actions, no answers).
     func a2uiContext(turnId: String, surface: JSONValue, openURL: @escaping @MainActor (URL) -> Void) -> A2uiContext {
-        let binding = a2uiBinding(surface: surface, turns: store.turns)
+        let binding = a2uiBinding(surface: surface, turns: store.turns, answeredHere: a2uiAnswered)
         var ctx = A2uiContext(
             questionBound: binding.questionBound, answered: binding.answered, busy: a2uiBusy.contains(turnId), error: a2uiErrors[turnId])
         ctx.submittingQuestions = submitting
