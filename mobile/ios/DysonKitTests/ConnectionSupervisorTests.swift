@@ -342,8 +342,24 @@ struct ConnectionSupervisorTests {
         rig.start()
         #expect(await rig.waitFor(.connected))
         let third = rig.servers.made[2]
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(subs(third).isEmpty)
+        // Kept calls run in order: a leftover subscribe would come before this one.
+        rig.supervisor.keepSubscribed("meta-w3")
+        #expect(await eventually { !subs(third).isEmpty })
+        #expect(subs(third) == [.init(target: "Subscribe", arguments: [.string("meta-w3")])])
+    }
+
+    @Test func rapidKeptMetaRootSwitchesLeaveOnlyTheLastSubscribed() async throws {
+        let rig = Rig()
+        rig.start()
+        #expect(await rig.waitFor(.connected))
+        let server = try #require(rig.servers.made.first)
+        for id in ["a", "b", "c"] { rig.supervisor.keepSubscribed(id) }
+        let expected: [FakeHubServer.Call] = [
+            .init(target: "Subscribe", arguments: [.string("a")]),
+            .init(target: "Unsubscribe", arguments: [.string("a")]), .init(target: "Subscribe", arguments: [.string("b")]),
+            .init(target: "Unsubscribe", arguments: [.string("b")]), .init(target: "Subscribe", arguments: [.string("c")]),
+        ]
+        #expect(await eventually { server.calls.filter { $0.target.hasSuffix("ubscribe") } == expected })
     }
 
     @Test func switchingDesktopReleasesTheKeptMetaRoot() {

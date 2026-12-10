@@ -30,6 +30,17 @@ struct DeepLinkTests {
         #expect(DeepLink.parse(url) == .opened(hostId: "a&b=c+d e", workDirId: "w/1", sessionId: nil))
     }
 
+    @Test func targetStackOpensMetaRootsAsTheStackRoot() {
+        let dir = WorkDirectoryDto(id: "w1", name: "DysonHarness", path: "", lastOpenedUtc: nil)
+        let meta = AppRootView.targetStack(current: [], hostId: "h", workDirId: "w1", sessionId: "meta-w1", isMetaRoot: true, knownDir: dir)
+        #expect(meta == NavStack.metaRootStack(hostId: "h", workDir: dir, sessionId: "meta-w1"))
+        let classic = AppRootView.targetStack(current: [], hostId: "h", workDirId: "w1", sessionId: "s1", isMetaRoot: false)
+        #expect(classic.count == 2 && classic.first == .workDirs(hostId: "h"))
+        #expect(AppRootView.targetStack(current: meta, hostId: "h", workDirId: nil, sessionId: nil, isMetaRoot: false) == [.workDirs(hostId: "h")])
+        // The conversation already on top stays as it is (no reload).
+        #expect(AppRootView.targetStack(current: meta, hostId: "h", workDirId: "w1", sessionId: "meta-w1", isMetaRoot: true) == meta)
+    }
+
     @Test func notificationUserInfoCarriesTheMetaRootFlag() {
         let meta: [AnyHashable: Any] = ["hostId": "h1", "workDirId": "w1", "sessionId": "meta-w1", "metaRoot": "1"]
         #expect(NotificationRouter.openedEvent(meta) == .opened(hostId: "h1", workDirId: "w1", sessionId: "meta-w1", isMetaRoot: true))

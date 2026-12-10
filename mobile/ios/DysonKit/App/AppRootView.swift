@@ -177,7 +177,7 @@ public struct AppRootView: View {
                 .id(sessionId)
                 .onAppear {
                     supervisor.connect(to: host.endpoint)
-                    env.notifier.remember(sessionId: sessionId, workDirId: workDir.id, title: title, isMetaRoot: isMetaRoot)
+                    env.notifier.remember(sessionId: sessionId, workDir: workDir, title: title, isMetaRoot: isMetaRoot)
                     env.notifier.setVisibleSession(sessionId)
                     // Questions and agent changes of the Meta root keep arriving after it leaves the screen (F37).
                     if isMetaRoot { supervisor.keepSubscribed(sessionId) }
@@ -239,18 +239,23 @@ public struct AppRootView: View {
     }
 
     /// Android AppNav: a Meta root session becomes the whole stack (as when opened from S4: drawer and edge gesture), a classic
-    /// session S4 + that conversation (Back lands on the host's S4), no session the host's S4. Only ids arrive, so the work
-    /// directory is a stand-in (a Meta root without its name reads `conv_meta_title_short`).
+    /// session S4 + that conversation (Back lands on the host's S4), no session the host's S4. Only ids arrive: the work
+    /// directory is the one the notifier remembers, else a stand-in (a nameless Meta root reads `conv_meta_title_short`). A tap
+    /// for the conversation already on top keeps it (no reload, the draft stays).
     private func openTarget(_ e: NotificationEvent) {
         guard case .opened(let hostId, let workDirId, let sessionId, let isMetaRoot) = e, env.hosts.host(id: hostId) != nil else { return }
         sheet = nil
         drawer = nil
-        path = Self.targetStack(hostId: hostId, workDirId: workDirId, sessionId: sessionId, isMetaRoot: isMetaRoot)
+        let dir = workDirId.flatMap { env.notifier.knownWorkDir(id: $0) }
+        path = Self.targetStack(current: path, hostId: hostId, workDirId: workDirId, sessionId: sessionId, isMetaRoot: isMetaRoot, knownDir: dir)
     }
 
-    static func targetStack(hostId: String, workDirId: String?, sessionId: String?, isMetaRoot: Bool) -> [Route] {
+    nonisolated static func targetStack(
+        current: [Route], hostId: String, workDirId: String?, sessionId: String?, isMetaRoot: Bool, knownDir: WorkDirectoryDto? = nil
+    ) -> [Route] {
         guard let workDirId, let sessionId else { return [.workDirs(hostId: hostId)] }
-        let dir = WorkDirectoryDto(id: workDirId, name: "", path: "", lastOpenedUtc: nil)
+        if case .conversation(hostId, _, sessionId, _, _)? = current.last { return current }
+        let dir = knownDir ?? WorkDirectoryDto(id: workDirId, name: "", path: "", lastOpenedUtc: nil)
         if isMetaRoot { return NavStack.metaRootStack(hostId: hostId, workDir: dir, sessionId: sessionId) }
         return [.workDirs(hostId: hostId), .conversation(hostId: hostId, workDir: dir, sessionId: sessionId, isMetaRoot: false, title: nil)]
     }

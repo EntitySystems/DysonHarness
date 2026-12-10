@@ -113,6 +113,8 @@ final class ConnectionSupervisor {
     @ObservationIgnored private var firstUnauthorizedMs = 0
     /// The Meta root kept subscribed while connected (`keepSubscribed`), re-subscribed on every (re)connect.
     @ObservationIgnored private(set) var keptSession: String?
+    /// The kept-subscription calls run one after another (an A -> B -> C switch must not leave B subscribed).
+    @ObservationIgnored private var keptTask: Task<Void, Never>?
 
     init(
         bus: AppEventBus,
@@ -199,14 +201,22 @@ final class ConnectionSupervisor {
     /// time: a new one replaces the old. Uses the repository's per-owner refcount, so a closing conversation's Unsubscribe does
     /// not end it. Released on `disconnect` and on a switch to another desktop; the background close drops it on the server and
     /// the foreground reconnect subscribes again.
+    /// The same id again re-sends Subscribe (idempotent on the server), so a failed one is retried when the Meta root reappears.
     func keepSubscribed(_ sessionId: String?) {
-        guard sessionId != keptSession else { return }
-        let old = keptSession
+        let old = keptSession == sessionId ? nil : keptSession
         keptSession = sessionId
         guard let repo = repository else { return }
-        Task {
+        chainKept {
             if let old { try? await repo.unsubscribe(old, owner: self) }
             if let sessionId { try? await repo.subscribe(sessionId, owner: self) }
+        }
+    }
+
+    private func chainKept(_ work: @escaping @MainActor () async -> Void) {
+        let previous = keptTask
+        keptTask = Task {
+            await previous?.value
+            await work()
         }
     }
 
@@ -377,7 +387,7 @@ final class ConnectionSupervisor {
             epoch += 1
             repository = repo
             setState(.connected)
-            if let kept = keptSession { Task { try? await repo.subscribe(kept, owner: self) } }
+            if let kept = keptSession { chainKept { try? await repo.subscribe(kept, owner: self) } }
         }
         for await event in client.events {
             if case .push(let target, let arguments) = event { repo.route(target: target, arguments: arguments) }

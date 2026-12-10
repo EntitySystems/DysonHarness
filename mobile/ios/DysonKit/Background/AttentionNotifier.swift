@@ -17,7 +17,7 @@ import UserNotifications
 @MainActor
 final class AttentionNotifier {
     private struct SessionRef {
-        var workDirId: String
+        var workDir: WorkDirectoryDto
         var title: String
         var isMetaRoot: Bool
     }
@@ -51,8 +51,13 @@ final class AttentionNotifier {
     }
 
     /// What the app knows about a session it opened: its work directory and kind (tap target) and title (notification text).
-    func remember(sessionId: String, workDirId: String, title: String?, isMetaRoot: Bool = false) {
-        refs[sessionId] = SessionRef(workDirId: workDirId, title: title ?? "", isMetaRoot: isMetaRoot)
+    func remember(sessionId: String, workDir: WorkDirectoryDto, title: String?, isMetaRoot: Bool = false) {
+        refs[sessionId] = SessionRef(workDir: workDir, title: title ?? "", isMetaRoot: isMetaRoot)
+    }
+
+    /// A work directory a remembered session was opened from (a tap only carries its id; the name titles the Meta root and S5).
+    func knownWorkDir(id: String) -> WorkDirectoryDto? {
+        refs.values.first { $0.workDir.id == id && !$0.workDir.name.isEmpty }?.workDir
     }
 
     /// Subscribes before returning (the bus has no replay). Idempotent. The loops hold the notifier weakly and end at the next
@@ -113,7 +118,7 @@ final class AttentionNotifier {
         guard appActive, let current = visibleSession else { return false }
         switch event {
         case .turnUpserted(let id, _), .sessionStatus(let id, _), .metaAgentsChanged(let id, _): return id == current
-        case .plansChanged(let workDirId, _): return refs[current]?.workDirId == workDirId
+        case .plansChanged(let workDirId, _): return refs[current]?.workDir.id == workDirId
         case .revoked: return true
         }
     }
@@ -136,7 +141,7 @@ final class AttentionNotifier {
         content.threadIdentifier = "host:\(hostId)"
         // The tap target: the work directory the session was opened from (nil: the app lands on S4).
         var info = [NotificationRouter.hostIdKey: hostId]
-        info[NotificationRouter.workDirIdKey] = spec.workDirId ?? ref?.workDirId
+        info[NotificationRouter.workDirIdKey] = spec.workDirId ?? ref?.workDir.id
         info[NotificationRouter.sessionIdKey] = spec.sessionId
         if ref?.isMetaRoot == true { info[NotificationRouter.metaRootKey] = "1" }
         content.userInfo = info
