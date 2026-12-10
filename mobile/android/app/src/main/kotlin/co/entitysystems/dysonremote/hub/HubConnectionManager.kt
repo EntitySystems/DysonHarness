@@ -6,28 +6,9 @@ import co.entitysystems.dysonremote.events.MetaAgentsEvent
 import co.entitysystems.dysonremote.events.PlansEvent
 import co.entitysystems.dysonremote.events.Topics
 import co.entitysystems.dysonremote.net.HostEndpoint
-import co.entitysystems.dysonremote.net.applyPinning
 import co.entitysystems.dysonremote.protocol.DysonJson
-import co.entitysystems.dysonremote.protocol.MetaAgentsDto
-import co.entitysystems.dysonremote.protocol.PlanDto
 import co.entitysystems.dysonremote.protocol.ServerInfo
-import co.entitysystems.dysonremote.protocol.SessionStatusDto
-import co.entitysystems.dysonremote.protocol.TurnDto
-import com.google.gson.JsonElement
-import com.google.gson.JsonPrimitive
-import com.microsoft.signalr.Action
-import com.microsoft.signalr.Action2
-import com.microsoft.signalr.HttpRequestException
-import com.microsoft.signalr.HubConnection
-import com.microsoft.signalr.HubConnectionBuilder
-import com.microsoft.signalr.HubConnectionState
-import com.microsoft.signalr.HubException
-import com.microsoft.signalr.TransportEnum
-import io.reactivex.rxjava3.core.Single
-import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -40,14 +21,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.rx3.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 
 /** Hub connection state (plan 398, Networking). The last three before Offline block the host (S8) instead of showing a banner. */
@@ -75,7 +52,8 @@ data class HubTiming(
 /**
  * The one hub connection for the active host, while the app is in the foreground or held by the connection foreground
  * service ([setHeld], plan 443 B2). The SignalR Java client has no reconnect, so this owns
- * it: a loop starts a fresh HubConnection per attempt (negotiate kept, WebSockets, pinned TLS, Bearer header), waits
+ * it: a loop starts a fresh [HubTransport] per attempt (negotiate kept, WebSockets, pinned TLS, Bearer header in
+ * [SignalRTransport]; plan 491 moved the wire there and left the policy here), waits
  * for it to close, then backs off. [connectedEpoch] increments after every successful (re)connect; a conversation
  * resyncs (Subscribe, GetConversation(sinceTurnId), id-replace) whenever it changes. The token is never logged.
  *
@@ -96,6 +74,10 @@ class HubConnectionManager(
     private val backoff: (attempt: Int) -> Long = { Backoff.delayFor(it) },
     private val timing: HubTiming = HubTiming(),
     private val bus: AppEventBus = AppEventBus(),
+    /** Makes the transport of one connection attempt; tests script it (plan 491). */
+    private val transportFactory: HubTransportFactory = { ep, onPush ->
+        SignalRTransport(ep, tokenBlocking, tokenStored, userAgent, onPush)
+    },
 ) {
     private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
     val state: StateFlow<ConnState> = _state.asStateFlow()
@@ -107,7 +89,7 @@ class HubConnectionManager(
 
     private val skip = Channel<Unit>(Channel.CONFLATED)
 
-    @Volatile private var connection: HubConnection? = null
+    @Volatile private var transport: HubTransport? = null
     private var endpoint: HostEndpoint? = null
     private var foreground = false
 
@@ -216,20 +198,10 @@ class HubConnectionManager(
         }
     }
 
+    /** Per-attempt policy state the transport cannot own: set from the Revoked push, read after the transport's close. */
     private class Attempt {
-        val closed = CompletableDeferred<Unit>()
         @Volatile var revoked = false
     }
-
-    private sealed interface Outcome {
-        data object Started : Outcome
-        data object Pin : Outcome
-        data object Unauthorized : Outcome
-        data object RateLimited : Outcome
-        data object Unreachable : Outcome
-    }
-
-    private class NoTokenException(val transient: Boolean) : RuntimeException("no token")
 
     private suspend fun run(ep: HostEndpoint, gen: Int) {
         var attempt = 0
@@ -248,34 +220,38 @@ class HubConnectionManager(
             }
             set(gen, ConnState.Connecting)
             val a = Attempt()
-            val conn = build(ep, a)
-            connection = conn
+            val t = transportFactory(ep) { e ->
+                // Mark revoked BEFORE the transport completes closed (and before the server's abort arrives) so the close does not start a reconnect.
+                if (e is HubEvent.Revoked) a.revoked = true
+                push(ep.id, e)
+            }
+            transport = t
             try {
-                when (start(conn)) {
-                    Outcome.Pin -> return block(gen, ConnState.IdentityChanged)
-                    Outcome.Unauthorized -> {
+                when (t.start()) {
+                    StartOutcome.Pin -> return block(gen, ConnState.IdentityChanged)
+                    StartOutcome.Unauthorized -> {
                         if (gen == generation) clearToken(ep.id)
                         return block(gen, ConnState.Unauthorized)
                     }
-                    Outcome.RateLimited -> {
+                    StartOutcome.RateLimited -> {
                         wait(timing.rateLimitedMs) { set(gen, ConnState.RateLimited(it)) }
                         continue
                     }
-                    Outcome.Unreachable -> {
+                    StartOutcome.Unreachable, StartOutcome.TransientNoToken -> {
                         val d = backoff(attempt++)
                         wait(d) { set(gen, ConnState.Unreachable(it)) }
                         continue
                     }
-                    Outcome.Started -> Unit
+                    StartOutcome.Started -> Unit
                 }
                 val handshakeAt = System.nanoTime()
                 var dropped = false
                 // A close while the call is pending never completes it in the Java client: race it with the close.
                 val info = coroutineScope {
-                    val call = async { invokeRaw("GetServerInfo", emptyArray(), hasResult = true) }
+                    val call = async { t.invoke("GetServerInfo", emptyArray<Any?>(), true) }
                     select<HubResult<String>> {
                         call.onAwait { it }
-                        a.closed.onAwait { HubResult.NotConnected }
+                        t.closed.onAwait { HubResult.NotConnected }
                     }.also { call.cancel() }
                 }
                 when (info) {
@@ -283,17 +259,14 @@ class HubConnectionManager(
                         val api = runCatching { DysonJson.decodeFromString<ServerInfo>(info.value).api }.getOrNull()
                         if (api != null && api != apiMajor) return block(gen, ConnState.VersionMismatch(api))
                     }
-                    HubResult.NotConnected -> { // closed right after the handshake (4th connection)
-                        dropped = true
-                        a.closed.complete(Unit) // the close may have fired before start() completed; do not wait for it
-                    }
+                    HubResult.NotConnected -> dropped = true // closed right after the handshake (4th connection); the close may have fired before start() completed: do not wait for it
                     is HubResult.Failed -> Unit // the double check is harmless when it cannot run
                 }
                 if (!dropped) {
                     skip.tryReceive() // stale skip signals must not cut the next wait
                     markConnected(gen)
+                    t.closed.await()
                 }
-                a.closed.await()
                 skip.tryReceive()
                 if (a.revoked) {
                     if (gen == generation) clearToken(ep.id)
@@ -306,8 +279,8 @@ class HubConnectionManager(
                 val d = backoff(attempt++)
                 wait(d) { set(gen, ConnState.Reconnecting(attempt, it)) }
             } finally {
-                if (connection === conn) connection = null
-                withContext(NonCancellable) { withTimeoutOrNull(2_000) { runCatching { conn.stop().await() } } }
+                if (transport === t) transport = null
+                withContext(NonCancellable) { t.stop() }
             }
         }
     }
@@ -321,102 +294,6 @@ class HubConnectionManager(
             is HubEvent.MetaAgentsChanged -> bus.publish(Topics.metaAgents(e.sessionId), MetaAgentsEvent.Snapshot(e.sessionId, e.agents))
             is HubEvent.PlansChanged -> bus.publish(Topics.plans(e.workDirectoryId), PlansEvent.Snapshot(e.workDirectoryId, e.plans))
             HubEvent.Revoked -> Unit
-        }
-    }
-
-    private fun build(ep: HostEndpoint, a: Attempt): HubConnection {
-        val conn = HubConnectionBuilder.create(ep.url("hubs", "remote").toString())
-            .withTransport(TransportEnum.WEBSOCKETS)
-            .withAccessTokenProvider(
-                Single.defer<String> { tokenBlocking(ep.id)?.let { Single.just(it) } ?: Single.error(NoTokenException(tokenStored(ep.id))) },
-            )
-            .withHeaders(mapOf("User-Agent" to userAgent))
-            .setHttpClientBuilderCallback { b ->
-                b.connectTimeout(3, TimeUnit.SECONDS)
-                applyPinning(b, ep.fingerprint)
-            }
-            .build()
-        conn.on(
-            "TurnUpserted",
-            Action2<JsonElement, JsonElement> { sid, turn ->
-                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
-                val dto = decode<TurnDto>(turn) ?: return@Action2
-                push(ep.id, HubEvent.TurnUpserted(id, dto))
-            },
-            JsonElement::class.java,
-            JsonElement::class.java,
-        )
-        conn.on(
-            "SessionStatus",
-            Action2<JsonElement, JsonElement> { sid, status ->
-                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
-                val dto = decode<SessionStatusDto>(status) ?: return@Action2
-                push(ep.id, HubEvent.SessionStatus(id, dto))
-            },
-            JsonElement::class.java,
-            JsonElement::class.java,
-        )
-        conn.on(
-            "MetaAgentsChanged",
-            Action2<JsonElement, JsonElement> { sid, agents ->
-                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
-                val dto = decode<MetaAgentsDto>(agents) ?: return@Action2
-                push(ep.id, HubEvent.MetaAgentsChanged(id, dto))
-            },
-            JsonElement::class.java,
-            JsonElement::class.java,
-        )
-        conn.on(
-            "PlansChanged",
-            Action2<JsonElement, JsonElement> { wd, plans ->
-                val id = (wd as? JsonPrimitive)?.asString ?: return@Action2
-                val dto = decode<List<PlanDto>>(plans) ?: return@Action2
-                push(ep.id, HubEvent.PlansChanged(id, dto))
-            },
-            JsonElement::class.java,
-            JsonElement::class.java,
-        )
-        conn.on(
-            "Revoked",
-            Action {
-                // Mark revoked BEFORE the server's abort arrives so the close does not start a reconnect.
-                a.revoked = true
-                a.closed.complete(Unit)
-                push(ep.id, HubEvent.Revoked)
-            },
-        )
-        conn.onClosed { a.closed.complete(Unit) }
-        return conn
-    }
-
-    private inline fun <reified T> decode(e: JsonElement?): T? = try {
-        DysonJson.decodeFromString<T>(e?.toString() ?: "")
-    } catch (_: SerializationException) {
-        null
-    } catch (_: IllegalArgumentException) {
-        null
-    }
-
-    private suspend fun start(conn: HubConnection): Outcome = try {
-        conn.start().await()
-        Outcome.Started
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        classify(e)
-    }
-
-    private fun classify(t: Throwable): Outcome {
-        val chain = generateSequence(t) { it.cause }.toList()
-        return when {
-            chain.any { it is CertificateException } -> Outcome.Pin // pin mismatch: TLS failed, nothing was sent
-            chain.any { it is NoTokenException } ->
-                if (chain.filterIsInstance<NoTokenException>().first().transient) Outcome.Unreachable else Outcome.Unauthorized
-            else -> when (chain.filterIsInstance<HttpRequestException>().firstOrNull()?.statusCode) {
-                401 -> Outcome.Unauthorized // revoked or invalid_token: both wipe the token
-                429 -> Outcome.RateLimited // never revoked; the token stays
-                else -> Outcome.Unreachable // refused, timeout, 5xx: remote access may be off (C20)
-            }
         }
     }
 
@@ -437,24 +314,6 @@ class HubConnectionManager(
      * a HubException is [HubResult.Failed], a missing or dying connection is [HubResult.NotConnected].
      * [HubResult.Ok] carries the raw JSON of the result ("" for void methods).
      */
-    internal suspend fun invokeRaw(method: String, args: Array<Any?>, hasResult: Boolean): HubResult<String> {
-        val conn = connection?.takeIf { it.connectionState == HubConnectionState.CONNECTED } ?: return HubResult.NotConnected
-        return try {
-            if (hasResult) {
-                HubResult.Ok(conn.invoke(JsonElement::class.java, method, *args).await().toString())
-            } else {
-                conn.invoke(method, *args).await()
-                HubResult.Ok("")
-            }
-        } catch (e: CancellationException) {
-            // SignalR cancels a pending call with its own CancellationException when the connection closes cleanly:
-            // that is a dying connection, not our cancellation. Only a cancelled caller rethrows.
-            currentCoroutineContext().ensureActive()
-            HubResult.NotConnected
-        } catch (e: HubException) {
-            HubResult.Failed(e.message ?: "hub_error")
-        } catch (_: Exception) {
-            HubResult.NotConnected // not connected, or the socket died mid-call
-        }
-    }
+    internal suspend fun invokeRaw(method: String, args: Array<Any?>, hasResult: Boolean): HubResult<String> =
+        transport?.invoke(method, args, hasResult) ?: HubResult.NotConnected
 }
