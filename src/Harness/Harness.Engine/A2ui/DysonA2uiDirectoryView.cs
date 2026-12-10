@@ -182,7 +182,6 @@ public static class DysonA2uiDirectoryView
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             blocked = true; // a link that cannot be resolved safely fails closed
-
         }
 
         long? size = null;
