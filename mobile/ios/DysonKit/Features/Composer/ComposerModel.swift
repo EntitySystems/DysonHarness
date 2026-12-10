@@ -31,7 +31,7 @@ final class ComposerModel {
     private(set) var sendError = false
     /// True while an unanswered question card is the primary action: Send is shown secondary.
     var sendDemoted = false
-    /// The last Stop (`CancelPrompt`) failed; cleared by the next send or Stop.
+    /// The last Stop (`CancelPrompt`) failed; cleared by the next send or Stop, or when the session goes idle.
     private(set) var stopError = false
 
     @ObservationIgnored private let sessionId: String
@@ -127,6 +127,9 @@ final class ComposerModel {
             return false
         }
     }
+
+    /// The session is no longer busy: a failed Stop no longer matters.
+    func sessionBecameIdle() { stopError = false }
 
     /// Cancels the running prompt (the server keeps queued turns queued). A failure sets `stopError`.
     @discardableResult

@@ -12,8 +12,10 @@ final class ModelPickerModel {
     private(set) var selectedSlug: String?
     private(set) var selectedEffort: String?
     private(set) var applying = false
-    /// `model_apply_failed` line.
+    /// `model_apply_failed` line (the last Apply failed).
     private(set) var error = false
+    /// The last `load()` failed (other than unsupported): the sheet shows a retry row.
+    private(set) var loadFailed = false
 
     @ObservationIgnored private let sessionId: String
     @ObservationIgnored private let repository: @MainActor () -> RemoteRepository?
@@ -42,16 +44,16 @@ final class ModelPickerModel {
     }
 
     /// Loads the state (on every (re)subscribe). An unsupported or old desktop hides the button; other failures keep what is
-    /// shown and set `error`.
+    /// shown and set `loadFailed`.
     func load() async {
         guard let repo = repository() else { return }
         do {
             apply(try await repo.getSessionModel(sessionId))
-            if !sheetOpen { error = false }
+            loadFailed = false
         } catch let e as HubError where e.isModelSwitchUnsupported || e.isMissingMethod {
             reset()
         } catch {
-            self.error = true
+            loadFailed = true
         }
     }
 
@@ -100,6 +102,6 @@ final class ModelPickerModel {
     }
 
     private func reset() {
-        supported = false; current = nil; models = []; sheetOpen = false; selectedSlug = nil; selectedEffort = nil
+        supported = false; current = nil; models = []; sheetOpen = false; selectedSlug = nil; selectedEffort = nil; loadFailed = false
     }
 }

@@ -179,7 +179,7 @@ struct ComposerModelTests {
 
         let (m0, _, _, _) = make { _, _ in throw HubError.server("boom") }
         await m0.modelPicker.load()
-        #expect(m0.modelPicker.error) // a load failure is not swallowed
+        #expect(m0.modelPicker.loadFailed && !m0.modelPicker.error) // a load failure is not swallowed, nor shown as an apply failure
 
         let fixture = try JSONDecoder().decode(JSONValue.self, from: TestFixtures.data("hub-session-model"))
         let (m2, _, _, _) = make { t, _ in

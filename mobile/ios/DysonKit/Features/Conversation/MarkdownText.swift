@@ -56,8 +56,9 @@ struct MarkdownText: View {
         }
     }
 
-    /// Link schemes that stay tappable; any other link (javascript:, file:, app schemes) renders as plain text.
-    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+    /// Link schemes that stay tappable (LAYOUT S13, as Android); any other link (mailto:, javascript:, file:, app schemes)
+    /// renders as plain text.
+    static let linkSchemes: Set<String> = ["http", "https"]
 
     /// Splits `text` into blocks: blank lines end paragraphs; ``` fences open and close code blocks (an open fence runs to the end).
     static func blocks(_ text: String) -> [MarkdownBlock] {

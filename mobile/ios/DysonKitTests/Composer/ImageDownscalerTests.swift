@@ -31,6 +31,14 @@ struct ImageDownscalerTests {
         #expect(batch.images[0].thumbJPEG != nil)
     }
 
+    @Test func smallImageIsNotUpscaled() throws {
+        let batch = ImageDownscaler.prepare([noisyJPEG(400)])
+        let first = try #require(batch.images.first)
+        let data = try #require(Data(base64Encoded: first.dataBase64))
+        let img = try #require(UIImage(data: data))
+        #expect(max(img.size.width * img.scale, img.size.height * img.scale) <= 400)
+    }
+
     @Test func qualityStepsDownUntilTheBatchFitsTheBudget() throws {
         let inputs = (0..<2).map { _ in noisyJPEG(1200) }
         let loose = ImageDownscaler.prepare(inputs)

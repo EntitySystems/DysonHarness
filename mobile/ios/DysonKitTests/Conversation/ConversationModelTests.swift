@@ -30,8 +30,10 @@ struct ConversationModelTests {
     @Test func subscribesBeforeLoadingTheNewestPage() async throws {
         let (m, calls, _, _) = model { t, _ in t == "GetConversation" ? page([turnJSON("a", minute: 1)], hasMore: true) : nil }
         await m.resync()
-        #expect(Array(calls.all.map(\.target).prefix(2)) == ["Subscribe", "GetConversation"])
-        #expect(calls.all[1].args == [.string("s"), .null, .null, .int(50)])
+        // The model-picker load (GetSessionModel) runs concurrently, so ignore it when checking the order.
+        let feedCalls = calls.all.filter { $0.target != "GetSessionModel" }
+        #expect(Array(feedCalls.map(\.target).prefix(2)) == ["Subscribe", "GetConversation"])
+        #expect(feedCalls[1].args == [.string("s"), .null, .null, .int(50)])
         #expect(m.turns.map(\.id) == ["a"] && m.hasMore && !m.loading && !m.error)
     }
 
@@ -172,6 +174,33 @@ struct ConversationModelTests {
         ok.append(true)
         await m.resync()
         #expect(!m.needsResync)
+    }
+
+    @Test func subscribeFailureKeepsHeldTurnsAndMarksNeedsResync() async throws {
+        let (empty, _, _, _) = model { t, _ in if t == "Subscribe" { throw HubError.closed }; return nil }
+        await empty.resync()
+        #expect(empty.error && !empty.needsResync && empty.showsError)
+
+        let (m, _, _, _) = model { t, _ in if t == "Subscribe" { throw HubError.closed }; return nil }
+        try seed(m, [turnJSON("a", minute: 1)])
+        m.store.hasMore = true
+        await m.loadOlder() // fails: GetConversation answers nil
+        await m.resync()
+        #expect(m.needsResync && !m.error && !m.showsError && m.olderError == nil && m.turns.map(\.id) == ["a"])
+    }
+
+    @Test func idleStatusClearsAFailedStop() async throws {
+        let (m, _, repo, _) = model { t, _ in
+            if t == "CancelPrompt" { throw HubError.closed }
+            return t == "GetConversation" ? page([turnJSON("a", minute: 1, completed: false)]) : nil
+        }
+        let task = Task { await m.run() }
+        #expect(await eventually { !m.loading })
+        await m.composer.stop()?.value
+        #expect(m.composer.stopError)
+        repo.route(target: "SessionStatus", arguments: [.string("s"), .object(["status": .string("Active"), "isBusy": .bool(false), "queuedCount": .int(0)])])
+        #expect(await eventually { !m.composer.stopError })
+        task.cancel()
     }
 
     @Test func titleAndFeedFollowTheRoute() throws {

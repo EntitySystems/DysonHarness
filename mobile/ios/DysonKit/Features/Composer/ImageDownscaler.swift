@@ -83,14 +83,17 @@ nonisolated enum ImageDownscaler {
     }
 
     /// Decodes straight to at most `maxEdge` with ImageIO (a 48 MP photo is never decoded at full size), EXIF orientation applied,
-    /// then flattened onto white. nil = not an image.
+    /// then flattened onto white. A smaller picture keeps its size (ImageIO would upscale it to the max). nil = not an image.
     private static func decodeScaled(_ data: Data) -> UIImage? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0 else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+            kCGImageSourceThumbnailMaxPixelSize: min(maxEdge, max(w, h)),
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary), cg.width > 0, cg.height > 0 else { return nil }
         let s = scaledSize(width: cg.width, height: cg.height)

@@ -99,6 +99,7 @@ final class ConversationModel {
         case .sessionStatus(let sid, let s) where sid == sessionId:
             busy = s.isBusy
             queuedCount = s.queuedCount
+            if !s.isBusy { composer.sessionBecameIdle() }
         default:
             break
         }
@@ -114,6 +115,7 @@ final class ConversationModel {
         busy = nil
         queuedCount = 0
         needsResync = false
+        olderError = nil
         guard let repo = supervisor.repository else {
             loading = false
             error = true
@@ -122,7 +124,8 @@ final class ConversationModel {
         do { try await repo.subscribe(sessionId, owner: self) } catch {
             if Task.isCancelled { return }
             loading = false
-            self.error = true
+            // Turns on screen stay readable with the stale banner; the full error state only when there is nothing to show.
+            if store.turns.isEmpty { self.error = true } else { needsResync = true }
             return
         }
         error = false
@@ -133,6 +136,7 @@ final class ConversationModel {
                 let r = try await repo.getConversation(sessionId, sinceTurnId: since)
                 apply(r.turns)
                 loading = false
+                needsResync = false
                 guard r.hasMore, let last = r.turns.last else { return }
                 since = last.id
             } catch let e as HubError where e.isUnknownTurn {
@@ -153,7 +157,9 @@ final class ConversationModel {
             for t in r.turns { if let q = t.question { cards[q.id]?.update(q) } }
             loading = false
             error = false
+            needsResync = false
         } catch {
+            if Task.isCancelled { return }
             loading = false
             if store.turns.isEmpty { self.error = true } else { needsResync = true }
         }

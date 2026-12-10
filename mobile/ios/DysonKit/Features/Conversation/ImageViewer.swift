@@ -33,22 +33,13 @@ enum ChatImageLoader {
         return img
     }
 
-    /// Off the main actor: the byte loop of a large picture must not run on the UI thread.
+    /// Off the main actor. A declared length over the cap is refused; a body without one is checked once it arrived
+    /// (bounded by the 30 s resource timeout).
     private nonisolated static func fetch(_ u: URL) async -> Data? {
-        guard let r = try? await session.bytes(from: u),
+        guard let r = try? await session.data(from: u),
               let http = r.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              http.expectedContentLength <= Int64(maxBytes) else { return nil }
-        var data = Data()
-        if http.expectedContentLength > 0 { data.reserveCapacity(Int(http.expectedContentLength)) }
-        do {
-            for try await b in r.0 {
-                data.append(b)
-                if data.count > maxBytes { return nil }
-            }
-        } catch {
-            return nil
-        }
-        return data
+              http.expectedContentLength <= Int64(maxBytes), r.0.count <= maxBytes else { return nil }
+        return r.0
     }
 }
 
@@ -123,7 +114,7 @@ private struct ChatImageTile: View {
         .accessibilityIdentifier("S6.d2b.thumb")
         .task(id: image.url) {
             let img = await ChatImageLoader.load(image.url)
-            if Task.isCancelled { return } // scrolled away: keep loading, the next appearance retries
+            if Task.isCancelled { return } // scrolled away: stays .loading, the next appearance loads again
             load = img.map(ChatImageLoad.done) ?? .failed
         }
     }

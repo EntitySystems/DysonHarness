@@ -13,6 +13,9 @@ struct ModelPickerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if picker.loadFailed {
+                        InlineErrorRow(message: L("common_server_error")) { Task { await picker.load() } }
+                    }
                     VStack(spacing: 0) {
                         ForEach(picker.options, id: \.slug) { row($0) }
                     }

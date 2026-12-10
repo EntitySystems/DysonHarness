@@ -13,9 +13,10 @@ struct ConversationView: View {
     @State private var atBottom = true
     /// New content scrolls into view: true at the end, false once the user scrolls away from it.
     @State private var follow = true
-    /// Set by our own `scrollTo`: the scroll-phase change it causes must not re-evaluate `follow` (geometry lags content growth,
-    /// so `atBottom` can still be false then). Cleared by the next idle phase or by a user drag.
-    @State private var selfScroll = false
+    /// Set by our own `scrollTo` to a short window: an idle phase inside it must not re-evaluate `follow` (geometry lags content
+    /// growth, so `atBottom` can still be false then). Time-boxed so a scroll that never reaches idle cannot leave it stuck;
+    /// a user drag ends it at once.
+    @State private var selfScrollUntil = Date.distantPast
     /// Reaching the top auto-loads older history once; re-armed only after the user scrolls away from the top again, so a prepend
     /// that leaves the top in view (or a short feed) does not cascade.
     @State private var olderArmed = false
@@ -154,10 +155,10 @@ struct ConversationView: View {
         .onScrollPhaseChange { _, phase in
             switch phase {
             case .interacting:
-                selfScroll = false
+                selfScrollUntil = .distantPast
                 follow = false
             case .idle:
-                if selfScroll { selfScroll = false } else { follow = atBottom }
+                if Date() >= selfScrollUntil { follow = atBottom }
             default: break
             }
         }
@@ -220,12 +221,13 @@ struct ConversationView: View {
     }
 
     private func scroll(to id: String, anchor: UnitPoint, animated: Bool) {
-        selfScroll = true
+        selfScrollUntil = Date().addingTimeInterval(0.6)
         withAnimation(animated && !reduceMotion ? .easeOut(duration: 0.25) : nil) { position.scrollTo(id: id, anchor: anchor) }
     }
 
     /// One older page; afterwards the previously first entry is put back at the top so the reader keeps their place.
     private func loadOlderKeepingPlace() {
+        guard !model.loadingOlder else { return }
         olderArmed = false
         let anchor = model.feed.first?.id
         Task {
