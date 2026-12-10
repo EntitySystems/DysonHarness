@@ -193,8 +193,7 @@
         var identityChanged = firstId != _firstTurnId || Turns.Count != _lastTurnCount;
         if (identityChanged)
         {
-            if (Turns.Count > _lastTurnCount)
-                _forceStick = true;
+            // No re-pin on a new turn: a reader scrolled up stays put. Session swap and submit re-pin.
             _firstTurnId = firstId;
             _lastTurnCount = Turns.Count;
             RebuildCollapsedDefaults();
@@ -237,6 +236,7 @@
         if (sessionChanged)
         {
             _lastSessionId = sessionId;
+            _forceStick = true;
             _seenTurnIds.Clear();
             _enteringTurnIds.Clear();
             // Cold boot is covered by the splash; only a real switch crossfades.

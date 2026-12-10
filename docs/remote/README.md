@@ -174,6 +174,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - `children` are in ascending `subagentId` order.
   - The tree goes down to depth 8. Voice sidecars and deleted rows are excluded.
 - Agents that are not loaded (finished in an earlier app run) have no `modelLabel`, `activity` or todo fields.
+- The desktop local Meta page reads the same projection in process (`DysonRemoteSessionFacade.ListMetaAgentsAsync` + `SubscribeMetaPanelAsync`) and renders it with the shared `MetaAgentsList`, like the remote page.
 
 **Plans (C22)**
 - `ListPlans(workDirectoryId)` returns `[PlanDto]`.

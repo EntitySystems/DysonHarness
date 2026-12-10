@@ -171,16 +171,17 @@ back: pops one level (leaving S3 while pending sends the ticket DELETE first)
 - **S10.b Tabs.** `meta_panel_tab_agents`, `meta_panel_tab_plans` and `meta_panel_tab_questions` (F53), in that order. When a tab is loaded its label shows the count (`meta_panel_tab_count`, "Agents (4)"). The selected tab survives rotation.
 - **S10.c Agents list.** Keyed by agent `id`. Top level is newest first; the order is the server's.
   - **S10.c1 Agent card.** In order:
-    - A leading mode icon (drone, explore, review, other) with a small status dot: `Active` success, `Blocked` warning, `Failed` error, `Completed` / `Stopped` / `Interrupted` neutral.
-    - A bold one-line title (ellipsized; fallback `agentMode`) and a monospace `#subagentId` chip.
+    - A leading tinted mode tile (drone, explore, review, other) with the status badge (F57) at its bottom-end corner. Badge glyph and tone per cue (desktop `DysonAgentCardText.Cue`: `isRunning` or `Active` is Running): Running spinning ring, accent (no spin when animations are off); Completed check, success; Failed cross, danger; Blocked pause, warning; Stopped square, dim; Interrupted broken ring, dim; any other status a small dim dot. The badge is decorative; colour is never the only signal.
+    - A bold one-line title (ellipsized; fallback the mode label) and a monospace `#subagentId` chip.
+    - A meta line "{mode} · {status}" (mode label splits PascalCase, blank is `meta_agent_mode_default`; status word `meta_agent_status_*`: Running, Done, Failed, Blocked, Stopped, Interrupted, else the raw status or Unknown; the word is inked per cue) and, when the counts exist, the chip `meta_agents_todos` ("{1}/{2} todos").
+    - Screen readers hear one name: "{title} #{id}, {mode}, {status}[, {1} of {2} tasks complete (`meta_agent_todos_a11y`)][, {activity}][, {model}]" (desktop `AccessibleName`).
     - A one-line `activity`. A trailing chevron button (S10.c1.expand, `meta_agent_toggle_activity`, shown only when there is an activity) expands it to 3 lines. Tapping the card itself opens the agent log (S6 read-only, F32).
-    - A footer with the monospace `modelLabel` and, when the counts exist, the chip `meta_agents_todos` ("{1}/{2} todos").
-    - While `isRunning`: a 16 dp spinner at the end and a 3 dp accent edge on the leading side.
+    - A footer with the monospace `modelLabel`.
+    - No running edge, no spinner and no failed tint: the badge and the status word carry the state.
   - **S10.c2 Nested rows.** One indented level under each card:
-    - Mode icon, title, `#id` and a mode label.
-    - The model label only when it differs from the parent's.
-    - A spinner while running.
-    - Status text: the latest step while running, otherwise the status name.
+    - Mode tile with the same status badge, title and `#id`.
+    - The meta line "{mode} · {status}", then " · {activity}" when there is one.
+    - The model label only when it differs from the parent's (also left out of the spoken name then).
     - Tapping a row opens that agent's log (F32).
     - At most 3 rows, then `meta_agents_show_all` ("Show all ({1})") and `meta_agents_show_less`. Deeper levels are in the payload but are not drawn.
 - **S10.d Plans list.** Keyed by plan `id`. An active section first, then a collapsed section `meta_plans_archived` ("Archived ({1})").
@@ -289,7 +290,7 @@ Platform conventions win on chrome and interaction: back behaviour, the typograp
 | Work directory drawer (S11), S6.a.menu | start-side `ModalNavigationDrawer` + `NavigationDrawerItem`s; Menu `IconButton` in the top bar | sidebar-style sheet or `NavigationSplitView` column; `line.3.horizontal` toolbar button |
 | Side panel (S10) | end-side modal drawer on compact widths, permanent 360 dp pane from 840 dp | `.inspector` on iPad, trailing sheet on iPhone |
 | Panel tabs (S10.b) | `PrimaryTabRow` | `Picker` with `.segmented` style |
-| Agent card (S10.c1) | `Card` + `CircularProgressIndicator` | `GroupBox`-style row + `ProgressView` |
+| Agent card (S10.c1) | `Surface` card; status badge drawn on a `Canvas` (rotating ring via `rememberInfiniteTransition`) | `GroupBox`-style row; badge from SF Symbols or a `Shape`, ring rotation off under Reduce Motion |
 | Plan body (S10.f) | `ModalBottomSheet` | `.sheet` |
 | Message selection (S6.d8) | one `SelectionContainer` per bubble with `appendTextContextMenuComponents` adding Comment; `semantics { customActions }` for the no-gesture path | one selectable `UITextView` representable per bubble (`textView(_:editMenuForTextIn:suggestedActions:)` adds Comment); `.accessibilityAction(named: "Comment")` |
 | Comments bubble S6.i, pending card S6.j | floating `Surface` pill bottom-start in the feed `Box` (`AnimatedVisibility`, `animateContentSize`), expands upward into a card with the S10.f3 rows and a filled Send, scrim tap and `BackHandler` collapse | `.overlay(alignment: .bottomLeading)` capsule button in the feed above the composer (`.safeAreaInset`), expands to a card with a `List` and a `.borderedProminent` Send; `.onTapGesture` scrim collapses |

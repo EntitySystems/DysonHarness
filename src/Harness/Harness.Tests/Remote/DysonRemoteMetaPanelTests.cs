@@ -51,7 +51,8 @@ public class DysonRemoteMetaPanelTests
             Facade = new DysonRemoteSessionFacade(_services.GetRequiredService<IServiceScopeFactory>(), Registry, Bus);
         }
 
-        public static async Task<Fixture> StartAsync()
+        public static async Task<Fixture> StartAsync(
+            DysonAgentProvider? rootProvider = null, DysonAgentProvider? drone2Provider = null)
         {
             var f = new Fixture();
             f.WorkDirectoryId = await DysonMetaAgentRootsTests.NewWorkDirectoryAsync(f.Accessor);
@@ -63,9 +64,9 @@ public class DysonRemoteMetaPanelTests
             f.PersistedGrandchild = await f.CreateRowAsync(2, f.Drone1, DysonAgentModes.Explore, "persisted worker");
             f.WorkSessionId = await f.CreateRowAsync(0, null, DysonAgentModes.Work, "work");
 
-            f.Root = f.Track(new StubSession(DysonAgentModes.MetaAgent, f.Sessions, f.RootId));
+            f.Root = f.Track(new StubSession(DysonAgentModes.MetaAgent, f.Sessions, f.RootId, rootProvider));
             f.Drone1Session = new StubSession(DysonAgentModes.MetaAgentDrone, f.Sessions, f.Drone1);
-            f.Drone2Session = new StubSession(DysonAgentModes.MetaAgentDrone, f.Sessions, f.Drone2);
+            f.Drone2Session = new StubSession(DysonAgentModes.MetaAgentDrone, f.Sessions, f.Drone2, drone2Provider);
             f.GrandchildSession = new StubSession(DysonAgentModes.Drone, f.Sessions, f.LiveGrandchild);
             f.Root.RegisterForTest(f.Drone1Session);
             f.Root.RegisterForTest(f.Drone2Session);
@@ -208,6 +209,46 @@ public class DysonRemoteMetaPanelTests
         Assert.Null(persisted.ModelLabel);
         Assert.Null(persisted.Activity);
         Assert.Null(persisted.TodoTotal);
+    }
+
+    [Fact]
+    public async Task ListMetaAgents_model_label_falls_back_to_the_nearest_ancestor()
+    {
+        var rootModel = OpenAiProvider("root-model");
+        var ownModel = OpenAiProvider("own-model");
+        await using var f = await Fixture.StartAsync(rootModel, ownModel);
+
+        var listed = await f.Facade.ListMetaAgentsAsync(f.RootId);
+
+        Assert.True(listed.IsSuccess, listed.IsError ? listed.Error : null);
+        var inherited = listed.Value.Agents.Single(a => a.Id == f.Drone1);
+        var own = listed.Value.Agents.Single(a => a.Id == f.Drone2);
+        Assert.Equal("root-model · test / root-model", inherited.ModelLabel);
+        Assert.Equal("root-model · test / root-model", inherited.Children.Single(c => c.Id == f.LiveGrandchild).ModelLabel);
+        Assert.Equal("own-model · test / own-model", own.ModelLabel);
+        // Persisted-only nodes carry no live fields, so no fallback label either.
+        Assert.Null(inherited.Children.Single(c => c.Id == f.PersistedGrandchild).ModelLabel);
+    }
+
+    private static OpenAiCompatibleAgentProvider OpenAiProvider(string slug)
+    {
+        var entity = new DysonModelProviderEntity
+        {
+            Id = Guid.NewGuid(),
+            DisplayName = "test",
+            ProviderKind = DysonProviderKinds.OpenAICompatible,
+            BaseUrl = "https://a.example/v1",
+            ApiKey = "sk-test",
+            OpenAiApiMode = DysonOpenAiApiModes.Completions,
+        };
+        return new OpenAiCompatibleAgentProvider(entity, new DysonModelSlugEntity
+        {
+            Id = Guid.NewGuid(),
+            ProviderId = entity.Id,
+            Slug = slug,
+            DisplayAlias = slug,
+            Provider = entity,
+        });
     }
 
     [Fact]
@@ -473,8 +514,8 @@ public class DysonRemoteMetaPanelTests
 
     private sealed class StubSession : DysonAgentSession
     {
-        public StubSession(string mode, IDysonSessionRepository store, Guid persistenceId)
-            : base(mode, new DysonAgentSessionConfig(), new StubProvider())
+        public StubSession(string mode, IDysonSessionRepository store, Guid persistenceId, DysonAgentProvider? provider = null)
+            : base(mode, new DysonAgentSessionConfig(), provider ?? new StubProvider())
         {
             SessionStore = store;
             SetPersistenceId(persistenceId);

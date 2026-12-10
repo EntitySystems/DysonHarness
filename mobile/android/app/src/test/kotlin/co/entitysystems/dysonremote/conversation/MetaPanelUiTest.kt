@@ -99,20 +99,6 @@ class MetaPanelHelpersTest {
         assertEquals(AgentKind.Other, agentKind("Work"))
     }
 
-    @Test
-    fun nestedStatusShowsTheStepOnlyWhileRunning() {
-        assertEquals("Running tests", nestedStatusText("Running tests", "Active", true))
-        assertEquals("Active", nestedStatusText("  ", "Active", true))
-        assertEquals("Completed", nestedStatusText("old step", "Completed", false))
-    }
-
-    @Test
-    fun nestedModelLabelOnlyWhenItDiffersFromTheParent() {
-        val parent = agent("p", 1, model = "Sonnet")
-        assertFalse(showNestedModelLabel(agent("c", 2, model = "Sonnet"), parent))
-        assertFalse(showNestedModelLabel(agent("c", 2, model = null), parent))
-        assertTrue(showNestedModelLabel(agent("c", 2, model = "Opus"), parent))
-    }
 
     @Test
     fun archivedPlansAreSplitOffKeepingServerOrder() {
@@ -223,6 +209,29 @@ class MetaPanelUiTest {
     }
 
     @Test
+    fun cardsAndRowsShowTheStatusBadgeAndWordWithoutTheRunningEdge() {
+        val agents = listOf(
+            agent("r", 1, running = true, todos = 2 to 5),
+            agent("d", 2, status = "Completed", children = listOf(
+                agent("f", 3, status = "Failed", mode = "Explore", title = "Find it"),
+                agent("b", 4, status = "Blocked", activity = "Waiting for key"),
+            )),
+        )
+        panel(MetaPanelUiState(agents = Loadable.Ready(agents)))
+        compose.onAllNodesWithTag("S10.c1.meta", useUnmergedTree = true)[0].assertTextEquals("Drone · Running")
+        compose.onAllNodesWithTag("S10.c1.meta", useUnmergedTree = true)[1].assertTextEquals("Drone · Done")
+        compose.onNodeWithText("Explore · Failed", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Drone · Blocked · Waiting for key", useUnmergedTree = true).assertExists()
+        for (cue in listOf("running", "completed", "failed", "blocked")) {
+            compose.onAllNodesWithTag("S10.c.badge.$cue", useUnmergedTree = true).assertCountEquals(1)
+        }
+        // TalkBack names follow the desktop AccessibleName.
+        compose.onAllNodesWithTag("S10.c1")[0].assertContentDescriptionEquals("Agent r #1, Drone, Running, 2 of 5 tasks complete")
+        compose.onAllNodesWithTag("S10.c1")[1].assertContentDescriptionEquals("Agent d #2, Drone, Done")
+        compose.onAllNodesWithTag("S10.c2")[0].assertContentDescriptionEquals("Find it #3, Explore, Failed")
+    }
+
+    @Test
     fun agentCardShowsTitleIdModelTodosActivityAndNestedRows() {
         panel(MetaPanelUiState(agents = Loadable.Ready(sample)))
         compose.onNodeWithText("Agent a").assertIsDisplayed()
@@ -293,7 +302,7 @@ class MetaPanelUiTest {
         val many = listOf(agent("p", 1, children = (1..5).map { agent("k$it", 10 + it) }))
         panel(MetaPanelUiState(agents = Loadable.Ready(many)))
         compose.onAllNodesWithTag("S10.c2").assertCountEquals(3)
-        compose.onNodeWithText("Show all (5)").performClick()
+        compose.onNodeWithText("Show all (5)").performScrollTo().performClick() // the meta line made the card taller than the test screen allows
         assertEquals(listOf("nested:p"), rec.calls)
     }
 

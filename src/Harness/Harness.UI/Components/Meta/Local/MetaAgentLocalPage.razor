@@ -2,6 +2,7 @@
 @using DysonHarness
 @using Harness.UI.Components.Files
 @using Harness.UI.Components.Meta
+@using Harness.UI.Components.Meta.Agents
 @using Harness.UI.Demo
 @using Harness.UI.UiHost
 @implements IAsyncDisposable
@@ -16,6 +17,7 @@
 @inject DysonVersionControlRegistry Vcs
 @inject IDysonPlanRepository Plans
 @inject IDysonMetaScratchFileRepository Scratch
+@inject IServiceProvider Services
 
 <PageTitle>Meta agent — @(_workDirectoryName ?? "DysonHarness")</PageTitle>
 
@@ -299,32 +301,11 @@
                             <div class="rail-tabs__body@(MetaRailBodyClass)" role="tabpanel">
                                 @if (_metaRailTab == MetaRailTab.Agents)
                                 {
-                                    <div class="meta-agents__list">
-                                        @{
-                                            var childIds = ChildIds;
-                                        }
-                                        @if (childIds.Count == 0)
-                                        {
-                                            <div class="meta-agents__empty">
-                                                <span class="meta-agents__empty-icon" aria-hidden="true"></span>
-                                                <p class="meta-agents__empty-title">No agents yet</p>
-                                                <p class="meta-agents__empty-hint">Drones and explores appear here when the meta agent dispatches them.</p>
-                                            </div>
-                                        }
-                                        else
-                                        {
-                                            @foreach (var id in childIds)
-                                            {
-                                                <div class="meta-agents__item" @key="id">
-                                                    <SubagentCard PersistenceId="id"
-                                                                  AfterNavigate="InspectChildAsync" />
-                                                    <MetaAgentChildRows ParentPersistenceId="id"
-                                                                        ExpandedIds="_expandedChildRows"
-                                                                        AfterNavigate="InspectChildAsync" />
-                                                </div>
-                                            }
-                                        }
-                                    </div>
+                                    <MetaAgentsList Agents="@(IsMetaFocused ? _agents : Array.Empty<AgentNodeDto>())"
+                                                    OnOpen="OpenAgentAsync"
+                                                    OnStop="StopAgentAsync"
+                                                    GetFullReport="Host.GetSubagentLastReport"
+                                                    EmptyHint="Drones and explores appear here when the meta agent dispatches them." />
                                 }
                                 else
                                 {
@@ -403,11 +384,12 @@
     private void OnCommentDockVisibleChanged(bool visible) => _commentDockVisible = visible;
     private IDisposable? _hostSub;
     private Guid? _agentsListBoundId;
-    private IDisposable? _agentsSpawnedSub;
-    private IDisposable? _agentsStatusSub;
-
-    /// <summary>Drones whose nested rows are expanded. Page lifetime only.</summary>
-    private readonly HashSet<Guid> _expandedChildRows = [];
+    private IDisposable? _agentsLease;
+    private readonly List<IDisposable> _agentsBusSubs = [];
+    private CancellationTokenSource? _agentsCts;
+    private IReadOnlyList<AgentNodeDto> _agents = [];
+    /// <summary>Bumped on every rebind and every push: a list result from an older generation is stale.</summary>
+    private int _agentsGeneration;
     private DotNetObjectReference<DysonUiHost>? _chatLinksRef;
     private bool _tasksOpen;
     private bool _questionsOpen;
@@ -478,21 +460,6 @@
 
     private int MetaTodoCompleteCount =>
         MetaTodos.Count(t => t.Status == DysonSessionTodoStatus.Complete);
-
-    private IReadOnlyList<Guid> ChildIds =>
-        IsMetaFocused ? OrderedDirectChildIds(Host.Session) : [];
-
-    internal static IReadOnlyList<Guid> OrderedDirectChildIds(DysonAgentSession? session)
-    {
-        if (session is null)
-            return [];
-
-        return session.SubSessions
-            .Where(child => child is not null && child.PersistenceId != Guid.Empty)
-            .OrderByDescending(child => child.Id)
-            .Select(child => child.PersistenceId)
-            .ToList();
-    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -955,6 +922,10 @@
             DysonBusScopes.WorkDirectory(WorkDirectoryId),
             new DysonMetaScratchFilesChangedEvent(WorkDirectoryId, id));
 
+    /// <summary>
+    /// Agents feed for the bound Meta root: the C21 projection (<see cref="DysonRemoteSessionFacade"/>) the remote
+    /// page and the phones read, so every host shows the same tree. List once, then coalesced pushes.
+    /// </summary>
     private void BindAgentsListSubscriptions()
     {
         if (_metaSessionId == _agentsListBoundId)
@@ -962,42 +933,147 @@
 
         DisposeAgentsListSubscriptions();
         _agentsListBoundId = _metaSessionId;
+        _agents = [];
         if (_metaSessionId is not Guid id || id == Guid.Empty)
             return;
 
-        var scope = DysonBusScopes.Session(id);
-        var spawnedSub = Bus.Subscribe<DysonSubagentSpawnedEvent>(scope, OnAgentsSpawned);
-        if (spawnedSub.IsSuccess)
-            _agentsSpawnedSub = spawnedSub.Value;
+        // The facade is registered in Local hosting mode only (it serves the LAN API).
+        if (Services.GetService(typeof(DysonRemoteSessionFacade)) is not DysonRemoteSessionFacade facade)
+        {
+            BindAgentsFromHost(id);
+            return;
+        }
 
-        var statusSub = Bus.Subscribe<DysonSubagentStatusChangedEvent>(scope, OnAgentsStatus);
-        if (statusSub.IsSuccess)
-            _agentsStatusSub = statusSub.Value;
+        var cts = new CancellationTokenSource();
+        _agentsCts = cts;
+        _ = Task.Run(() => LoadAgentsAsync(facade, id, cts));
     }
 
-    private void OnAgentsSpawned(DysonSubagentSpawnedEvent evt) => _ = InvokeAsync(() =>
+    private async Task LoadAgentsAsync(DysonRemoteSessionFacade facade, Guid id, CancellationTokenSource cts)
     {
-        if (_metaSessionId is not Guid parent
-            || !DysonSubagentHostLogic.AffectsAgentsList(parent, evt))
-            return;
-        StateHasChanged();
-    });
+        try
+        {
+            // Subscribe before listing (the feed's contract): an agent event in between is pushed, not lost.
+            var lease = await facade.SubscribeMetaPanelAsync(
+                id,
+                (_, agents) => InvokeAsync(() => ApplyAgents(id, agents, null)),
+                (_, _) => { },
+                cts.Token).ConfigureAwait(false);
+            if (lease.IsSuccess)
+            {
+                // Rebound or disposed while subscribing (or the hand-off failed): drop the lease here.
+                var stored = false;
+                try
+                {
+                    await InvokeAsync(() =>
+                    {
+                        if (cts.IsCancellationRequested || _agentsCts != cts)
+                            return;
+                        _agentsLease = lease.Value;
+                        stored = true;
+                    });
+                }
+                finally
+                {
+                    if (!stored)
+                        lease.Value.Dispose();
+                }
 
-    private void OnAgentsStatus(DysonSubagentStatusChangedEvent evt) => _ = InvokeAsync(() =>
+                if (!stored)
+                    return;
+            }
+
+            var generation = 0;
+            await InvokeAsync(() => generation = _agentsGeneration);
+            var listed = await facade.ListMetaAgentsAsync(id, cts.Token).ConfigureAwait(false);
+            if (listed.IsSuccess)
+                await InvokeAsync(() => ApplyAgents(id, listed.Value, generation));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// No facade (Cloud): project the live root directly, refreshed on its direct children's spawn and status events.
+    /// ponytail: deeper activity, todo and model changes wait for the next such event; use a facade-style feed if Cloud needs them live.
+    /// </summary>
+    private void BindAgentsFromHost(Guid id)
     {
-        if (_metaSessionId is not Guid parent
-            || !DysonSubagentHostLogic.AffectsAgentsList(parent, evt))
+        var scope = DysonBusScopes.Session(id);
+        var spawned = Bus.Subscribe<DysonSubagentSpawnedEvent>(scope, e =>
+        {
+            if (DysonSubagentHostLogic.AffectsAgentsList(id, e))
+                _ = InvokeAsync(() => RefreshAgentsFromHost(id));
+        });
+        if (spawned.IsSuccess)
+            _agentsBusSubs.Add(spawned.Value);
+        var status = Bus.Subscribe<DysonSubagentStatusChangedEvent>(scope, e =>
+        {
+            if (DysonSubagentHostLogic.AffectsAgentsList(id, e))
+                _ = InvokeAsync(() => RefreshAgentsFromHost(id));
+        });
+        if (status.IsSuccess)
+            _agentsBusSubs.Add(status.Value);
+        RefreshAgentsFromHost(id);
+    }
+
+    /// <summary>Circuit only. Each refresh takes a new generation, so an older projection finishing late is dropped.</summary>
+    private void RefreshAgentsFromHost(Guid id)
+    {
+        if (_agentsListBoundId != id || Host.Session is not { } root || root.PersistenceId != id)
             return;
+        var generation = ++_agentsGeneration;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var agents = await DysonRemoteSessionFacade.ProjectAgentsAsync(root, CancellationToken.None).ConfigureAwait(false);
+                await InvokeAsync(() => ApplyAgents(id, agents, generation));
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+            }
+        });
+    }
+
+    /// <summary>
+    /// Circuit only. A push (<paramref name="listGeneration"/> null) always wins and bumps the generation; a list result
+    /// is applied only when nothing newer arrived and the page is still bound to <paramref name="id"/>.
+    /// </summary>
+    private void ApplyAgents(Guid id, MetaAgentsDto agents, int? listGeneration)
+    {
+        if (_agentsListBoundId != id)
+            return;
+        if (listGeneration is int g && g != _agentsGeneration)
+            return;
+        if (listGeneration is null)
+            _agentsGeneration++;
+        _agents = agents.Agents;
         StateHasChanged();
-    });
+    }
 
     private void DisposeAgentsListSubscriptions()
     {
-        _agentsSpawnedSub?.Dispose();
-        _agentsSpawnedSub = null;
-        _agentsStatusSub?.Dispose();
-        _agentsStatusSub = null;
+        _agentsGeneration++;
+        _agentsCts?.Cancel();
+        _agentsCts?.Dispose();
+        _agentsCts = null;
+        _agentsLease?.Dispose();
+        _agentsLease = null;
+        foreach (var sub in _agentsBusSubs)
+            sub.Dispose();
+        _agentsBusSubs.Clear();
     }
+
+    private async Task OpenAgentAsync(AgentNodeDto agent)
+    {
+        await Host.NavigateToSessionAsync(agent.Id);
+        await InspectChildAsync();
+    }
+
+    // Off the circuit, as the roster menu always did for this host call.
+    private Task StopAgentAsync(AgentNodeDto agent) => Task.Run(() => Host.StopRosterAgentAsync(agent.Id));
 
     private void BindQuestionsSubscription()
     {
@@ -1088,6 +1164,8 @@
 
         _error = null;
         _draft = "";
+        if (_chatFeed is not null)
+            await _chatFeed.PinToBottomAsync();
         // Attachments must stay on the same turn as the words, so enqueue via PromptAsync
         // even while a prompt is in flight. Text-only still injects a comment when busy.
         var result = hasAttachments
