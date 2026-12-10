@@ -150,9 +150,9 @@ struct ConversationView: View {
             }
         }
         .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        // Land on the newest entry once: the lazy stack's first bottom offset uses estimated row heights, so settle it again by id
-        // after the first layout pass.
+        // Land on the newest entry by id only, settled again after the first layout passes. No `defaultScrollAnchor(.bottom)`: its
+        // first offset comes from the lazy stack's estimated row heights, and when the last row is a tall surface (a 240 pt chart)
+        // the measured content shrinks below that offset, leaving the feed blank with no visible id to scroll back to.
         .task {
             for _ in 0..<3 {
                 guard follow, let last = model.feed.last?.id else { return }

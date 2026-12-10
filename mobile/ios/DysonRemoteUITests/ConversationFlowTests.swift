@@ -51,6 +51,14 @@ final class ConversationFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["[spoken] Opened plan 446."].exists)
     }
 
+    /// A tall A2UI surface as the newest turn must not leave the feed blank (the initial bottom offset overshot the content).
+    @MainActor
+    func testDashboardSurfaceShownAtEnd() {
+        let app = launch(["-DysonFakeStart", "meta", "-DysonFakeDashboard"])
+        XCTAssertTrue(el(app, "a2ui:PipelineRun").waitForExistence(timeout: 15), "dashboard surface not shown")
+        XCTAssertTrue(el(app, "a2ui:BarChart").exists)
+    }
+
     @MainActor
     func testSendShowsPendingThenTurn() {
         let app = meta()
