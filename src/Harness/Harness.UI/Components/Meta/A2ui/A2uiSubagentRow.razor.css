@@ -12,6 +12,7 @@
   gap: var(--sp-2);
   min-width: 0;
   padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-raised);
   box-shadow: var(--shadow-1);
@@ -19,22 +20,19 @@
   font-size: var(--fs-sm);
 }
 
-/* Status colors: the same mapping as SubagentCard.razor.css (Blocked keeps the default there too). */
+/* Finished rows have no other status cue, so the uniform border carries it (running rows show the spinner;
+   Blocked keeps the default). */
 .a2ui-subagent-tasks[data-status="Completed"] {
-  box-shadow: inset 3px 0 0 var(--success), var(--shadow-1);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
 }
 
 .a2ui-subagent-tasks[data-status="Failed"] {
-  box-shadow: inset 3px 0 0 var(--danger), var(--shadow-1);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
 .a2ui-subagent-tasks[data-status="Stopped"],
 .a2ui-subagent-tasks[data-status="Interrupted"] {
-  box-shadow: inset 3px 0 0 var(--text-dim), var(--shadow-1);
-}
-
-.a2ui-subagent-tasks[data-running] {
-  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-1);
+  border-color: var(--border-strong);
 }
 
 .a2ui-subagent-tasks--note {
