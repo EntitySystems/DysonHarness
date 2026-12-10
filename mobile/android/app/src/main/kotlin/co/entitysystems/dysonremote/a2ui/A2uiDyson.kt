@@ -107,7 +107,7 @@ private fun QuestionSlotView(n: A2uiNode) {
             val ctx = n.ctx
             A2uiSurface(
                 card, n.turnId,
-                ctx.copy(questionBound = true, answered = present.question.answer != null, onAction = { src, m -> ctx.onCardAction(cardId, src, m) }),
+                ctx.copy(questionBound = true, answered = present.question.answer != null, error = null, onAction = { src, m -> ctx.onCardAction(cardId, src, m) }),
             )
         }
         // An old server sends no card: the note points at the Questions tab, as in the feed (S6.d4).

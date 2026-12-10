@@ -327,6 +327,26 @@ public class DysonRemoteA2uiTests
         await Recorder.WaitUntilAsync(() => rec.Turns.Any(t => t.A2ui?["embeddedQuestions"] is JsonArray { Count: 1 }));
     }
 
+    [Fact]
+    public async Task Answering_an_embedded_question_re_pushes_its_layout_with_the_answered_card()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var question = NewQuestion();
+        f.Root.AppendDisplayInfoTurn("Which?", userQuestion: question);
+        var applied = f.Root.TryApplyA2ui(Parse(SlotSurface("lay", question.Id)), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        var layoutId = applied.Value.TurnId;
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeSessionAsync(f.RootId, rec.OnTurn, rec.OnStatus)).Value;
+
+        Assert.True((await f.Facade.AnswerQuestionAsync(f.RootId, question.Id, ["A"], null)).IsSuccess);
+
+        await Recorder.WaitUntilAsync(() => rec.Turns.Any(t => t.Id == layoutId
+            && t.A2ui?["embeddedQuestions"]?[0]?["answer"] is not null));
+        var entry = rec.Turns.Last(t => t.Id == layoutId).A2ui!["embeddedQuestions"]![0]!;
+        Assert.Null(entry["card"]!["components"]!.AsArray().FirstOrDefault(c => (string?)c!["id"] == "submit"));
+    }
+
     // ---- C35 --------------------------------------------------------------------------------
 
     [Fact]

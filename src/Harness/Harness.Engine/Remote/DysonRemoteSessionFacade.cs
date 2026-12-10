@@ -2029,6 +2029,8 @@ public sealed partial class DysonRemoteSessionFacade
             // A surface change can flip other turns without a TurnUpdated of their own: a question turn gains or loses
             // its card (QuestionSlot added or the layout deleted) and the newest-50 window moves. Re-push those turns.
             var repush = new List<DysonAgentTurn>();
+            // C34c: an embedded question's answer/card lives on the layout turn that slots it, so re-push that layout too.
+            var slotted = turn.UserQuestion is { } own && projection.EmbeddedIds.Contains(own.Id) ? own.Id : (Guid?)null;
             lock (_gate)
             {
                 var flipped = new HashSet<Guid>(_embedded);
@@ -2041,7 +2043,8 @@ public sealed partial class DysonRemoteSessionFacade
                     if (other.Id == turn.Id)
                         continue;
                     if ((flipped.Count > 0 && other.UserQuestion is { } q && flipped.Contains(q.Id))
-                        || (i >= from && i < to && DysonA2uiSurfaceWindow.HasLiveSurface(other)))
+                        || (i >= from && i < to && DysonA2uiSurfaceWindow.HasLiveSurface(other))
+                        || (slotted is { } sid && other.A2uiSurface is { } s && DysonA2uiSurfaces.QuestionSlotIds(s).Contains(sid)))
                     {
                         repush.Add(other);
                     }
