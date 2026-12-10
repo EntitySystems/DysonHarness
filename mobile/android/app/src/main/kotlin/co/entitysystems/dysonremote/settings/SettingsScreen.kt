@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -39,13 +40,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,6 +59,7 @@ import co.entitysystems.dysonremote.R
 import co.entitysystems.dysonremote.storage.AppSettings
 import co.entitysystems.dysonremote.storage.INTERVAL_CHOICES
 import co.entitysystems.dysonremote.ui.common.CenteredLoading
+import kotlinx.coroutines.launch
 
 /**
  * System state the rows depend on, read by the route on every resume. Plain Booleans keep [SettingsScreen] testable.
@@ -69,7 +72,8 @@ data class SettingsSystem(
 )
 
 /**
- * S12: stateless. A slide-up bottom sheet like S13.dir / S13.scratch (drag handle, swipe down, back or the scrim dismiss it).
+ * S12: stateless. A slide-up bottom sheet like S13.dir / S13.scratch (drag handle, swipe down, back or the scrim dismiss it), always
+ * fully expanded and full height like the S13 viewer; the close button slides it down before [onClose].
  * S12.a header (title + close), S12.b Connection, S12.c Notifications. Rows apply immediately; no snackbars. [settings] is null
  * until the DataStore file is read (a loader inside the sheet).
  */
@@ -88,20 +92,23 @@ fun SettingsScreen(
     onBattery: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(modifier.fillMaxWidth().testTag("S12"), horizontalAlignment = Alignment.CenterHorizontally) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val close: () -> Unit = { scope.launch { sheetState.hide() }.invokeOnCompletion { onClose() } }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheetState) {
+        Column(modifier.fillMaxSize().testTag("S12"), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(start = 16.dp, end = 4.dp).testTag("S12.a"), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.settings_title),
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
-                IconButton(onClick = onClose, modifier = Modifier.testTag("S12.a.close")) {
+                IconButton(onClick = close, modifier = Modifier.testTag("S12.a.close")) {
                     Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.common_close))
                 }
             }
             if (settings == null) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 160.dp)) { CenteredLoading() }
+                Box(Modifier.fillMaxWidth().weight(1f)) { CenteredLoading() }
             } else {
                 SettingsRows(settings, system, onKeepConnected, onAutoReconnect, onInterval, onNotifyAttention, onExactAlarm, onNotifications, onBattery)
             }

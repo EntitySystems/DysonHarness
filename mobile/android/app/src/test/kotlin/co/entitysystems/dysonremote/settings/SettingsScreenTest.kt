@@ -47,6 +47,7 @@ class SettingsScreenTest {
         listOf("S12", "S12.a", "S12.b", "S12.b1", "S12.b2", "S12.b3", "S12.b5", "S12.c", "S12.c1", "S12.c2").forEach { compose.onNodeWithTag(it).assertExists() }
         listOf("S12.b4", "S12.c3").forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
         compose.onNodeWithTag("S12.a.close").assertExists().assert(hasContentDescription("Close")).performClick()
+        compose.waitForIdle() // the sheet slides down first
         assertEquals(1, closed)
     }
 
