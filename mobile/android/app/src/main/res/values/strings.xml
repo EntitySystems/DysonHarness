@@ -143,6 +143,15 @@
     <string name="media_play">Play</string>
     <string name="media_seek">Seek</string>
     <string name="media_unplayable">Can\'t play on phone</string>
+    <string name="meta_agent_mode_default">Agent</string>
+    <string name="meta_agent_status_blocked">Blocked</string>
+    <string name="meta_agent_status_done">Done</string>
+    <string name="meta_agent_status_failed">Failed</string>
+    <string name="meta_agent_status_interrupted">Interrupted</string>
+    <string name="meta_agent_status_running">Running</string>
+    <string name="meta_agent_status_stopped">Stopped</string>
+    <string name="meta_agent_status_unknown">Unknown</string>
+    <string name="meta_agent_todos_a11y">%1$d of %2$d tasks complete</string>
     <string name="meta_agent_toggle_activity">Show more or less activity</string>
     <string name="meta_agents_empty_body">Drones the Meta Agent starts show up here.</string>
     <string name="meta_agents_empty_title">No agents yet</string>
