@@ -2576,7 +2576,8 @@ public abstract class DysonAgentSession
     /// Marks <paramref name="turn"/> as the in-flight prompt turn until disposed.
     /// Nestable (an inline harness turn inside another prompt). Call after <see cref="AddTurn"/>.
     /// A Completed/Failed/Interrupted root or child is reopened to <see cref="DysonSessionStatus.Active"/>
-    /// at the start of a new in-flight prompt. Stopped stays locked.
+    /// at the start of a new in-flight prompt. Stopped stays locked. A <see cref="DysonAgentTurnKind.FullSummarize"/>
+    /// turn never reopens: a summary is not a new parent task (plan 487).
     /// Also releases a parent inject waiter for <paramref name="turn"/> when the host (not KickOff) starts it.
     /// Pushes first so <c>DysonTaskLifecycleFlow.Evaluate</c> no-ops while this prompt is in flight
     /// (reopening to Active before push would leave a window where last turn is still ReportSummary/BugReview).
@@ -2586,7 +2587,9 @@ public abstract class DysonAgentSession
         ArgumentNullException.ThrowIfNull(turn);
         lock (_modelGate)
             _inFlightPromptStack.Push(turn);
-        TryReopenForNewParentTask();
+        // A summary is bookkeeping, not a new parent task: reopening here un-reports a child without persisting it.
+        if (turn.Kind != DysonAgentTurnKind.FullSummarize)
+            TryReopenForNewParentTask();
         if (_injectWaiters.TryRemove(turn.Id, out var injectStarted))
             injectStarted.TrySetResult();
         // After the push, so a summary turn starting here still reads as summarizing and keeps them held.
@@ -2796,7 +2799,7 @@ public abstract class DysonAgentSession
 
     /// <summary>True when the live counter tripped compaction for <paramref name="turn"/>; the tool loop stops at the next safe point.</summary>
     internal bool IsCompactionRequested(DysonAgentTurn turn) =>
-        turn.Id != Guid.Empty && _compactionRequestedTurnId == turn.Id;
+        turn.CanTriggerSummarize && turn.Id != Guid.Empty && _compactionRequestedTurnId == turn.Id;
 
     /// <summary>
     /// A recorded trip has not been compacted yet: this process, or the
@@ -3601,6 +3604,9 @@ public abstract class DysonAgentSession
         // Success on this turn wins over the strike (SoftClose already ended the loop).
         if (hasSuccessfulSubmit)
             return false;
+
+        // The auto-submit reports for this turn: no turn-end summary may run for it (plan 487).
+        turn.CanTriggerSummarize = false;
 
         string? parsedSummary = null;
         var parsedFailed = false;

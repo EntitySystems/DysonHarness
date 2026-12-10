@@ -56,7 +56,8 @@ public static class DysonCompactionFlow
         "Context compaction. The voice sidecar passed its context limit and this summary replaces the whole history. Keep it under 5,000 tokens. Capture the user's name and preferences, the open requests, and the last answer relayed.";
 
     /// <summary>
-    /// Whether <paramref name="turn"/> may trip compaction: never for Explore or a FullSummarize turn.
+    /// Whether <paramref name="turn"/> may trip compaction: never for Explore, a FullSummarize turn, or a turn
+    /// whose <see cref="DysonAgentTurn.CanTriggerSummarize"/> is false (it started a SubmitSubagentReport call).
     /// The Continuation queued by a previous compaction may trip only after it completed a tool round,
     /// so a summary that is itself over the limit is sent instead of looping compact, continue, compact
     /// with no progress.
@@ -70,6 +71,7 @@ public static class DysonCompactionFlow
         var sidecar = DysonSessionPolicy.IsVoiceSidecar(session.Mode);
         return (sidecar || !string.Equals(session.Mode, DysonAgentModes.Explore, StringComparison.OrdinalIgnoreCase))
                && turn.Kind != DysonAgentTurnKind.FullSummarize
+               && turn.CanTriggerSummarize
                && (!IsCompactionContinuation(turn) || turn.ToolRoundCallCounts.Count > 0);
     }
 

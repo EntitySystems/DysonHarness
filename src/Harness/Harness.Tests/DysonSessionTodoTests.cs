@@ -867,6 +867,8 @@ public class DysonSessionTodoTests
         var auto = await child.TryAutoSubmitAfterRepeatedFailuresAsync(turn).ConfigureAwait(false);
         if (!auto)
             throw new InvalidOperationException("Expected 2 failed submits to auto-submit.");
+        if (turn.CanTriggerSummarize)
+            throw new InvalidOperationException("Expected auto-submit to disable turn-end summarize (plan 487).");
         if (child.Status != DysonSessionStatus.Completed)
             throw new InvalidOperationException("Expected auto-submit with completed args to mark Completed (bypass incomplete todos), not Stopped.");
         if (child.LastReportSummary is null

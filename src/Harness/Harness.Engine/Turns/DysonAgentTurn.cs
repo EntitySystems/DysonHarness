@@ -45,6 +45,13 @@ public sealed class DysonAgentTurn
     public bool FromStartNewTurn { get; set; }
 
     /// <summary>
+    /// False once this turn started a SubmitSubagentReport call: no compaction trip, safe-point pause or
+    /// summary runs for it. A pending trip stays recorded and compacts before the next real prompt.
+    /// In-memory only; <see cref="DysonToolCallScheduler"/> restores it when the report call fails.
+    /// </summary>
+    public bool CanTriggerSummarize { get; set; } = true;
+
+    /// <summary>
     /// Workspace-relative plan path for <see cref="DysonAgentTurnKind.PlanResult"/> /
     /// <see cref="DysonAgentTurnKind.BeginBuildPlan"/> turns
     /// (forward slashes, e.g. <c>.dyson/plans/slug-hash.md</c>).
