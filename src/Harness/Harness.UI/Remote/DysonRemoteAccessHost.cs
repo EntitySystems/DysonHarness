@@ -361,6 +361,19 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
                 DysonAppVersionInfo.Local.Version,
                 DysonRemoteTxtRecord.ApiVersion,
                 DysonRemoteCertificate.Fingerprint(cert)));
+            // Only with a facade (host tests start without one); the hub then answers "unavailable" on first use.
+            if (facade is not null)
+            {
+                services.AddSingleton(sp => new DysonRemoteDispatcher(
+                    facade,
+                    sp.GetRequiredService<DysonRemoteConnections>(),
+                    new ServerInfo(
+                        cfg.InstallId,
+                        cfg.DisplayName,
+                        DysonAppVersionInfo.Local.Version,
+                        DysonRemoteTxtRecord.ApiVersion)));
+            }
+
             services.AddSingleton<DysonFailedBearerLimiter>();
 
             services.AddControllers()
