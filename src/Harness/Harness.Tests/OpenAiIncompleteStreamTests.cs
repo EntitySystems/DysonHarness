@@ -252,6 +252,26 @@ public class OpenAiIncompleteStreamTests
                 });
             Assert.False(raced.CanTriggerSummarize);
         }
+
+        // Accepted and error returning at the same moment (no ordering help): the accepted report always wins.
+        for (var i = 0; i < 50; i++)
+        {
+            var tight = new DysonAgentTurn();
+            tight.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("ok", "SubmitSubagentReport", """{"summary":"a"}"""));
+            tight.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("bad", "SubmitSubagentReport", """{"summary":"b"}"""));
+            var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = 0;
+            await DysonToolCallScheduler.RunStagedAsync(
+                tight,
+                async (call, _) =>
+                {
+                    if (Interlocked.Increment(ref ready) == 2)
+                        go.SetResult();
+                    await go.Task;
+                    return Ok(call, isError: call.CallId == "bad");
+                });
+            Assert.False(tight.CanTriggerSummarize);
+        }
     }
 
     private static DysonToolCallResult Ok(DysonToolCall call, bool isError = false) =>

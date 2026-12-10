@@ -292,7 +292,7 @@ Every successful output is decoded and saved as a PNG beneath `.dyson/image-gen/
 
 - Nested-only JSON program over **catalog tools** (`Entry` / `FunctionCall` object / `Loop`). Flat FunctionCall strings rejected.
 - Branches on nested `IsError` (`OnSuccess` / `OnFailure` / `ContinueWith`); refs `fromArg:` / `fromResult:$0` / `fromResult:path`.
-- Caps: depth 8, 50 nested invocations, `MaxIterations` 1–20 (default 5). No self-call.
+- Caps: depth 8, 50 nested invocations, `MaxIterations` 1–20 (default 5). No self-call, and no nested `SubmitSubagentReport` (the report path keys on a top-level call; plan 487).
 - Result includes program-shaped `flow` tree (`executed` flags) for the UI flow modal. Spec: [json-dynamic-toolchain.md](json-dynamic-toolchain.md). Agent guide: `Resources/Skills/JDSL.md` — load via `LoadSkill(name: "JDSL", loadIndexOnly: true)` or composer `/skill-jdsl`. Covered by `DysonJsonDynamicToolchainTests` / `DysonSkillLoaderTests`.
 
 ### ReadFile

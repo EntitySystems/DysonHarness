@@ -20,6 +20,7 @@ public class DysonJsonDynamicToolchainTests
         await AssertFromArgAndFromResultRefs();
         await AssertLoopIterationsAndConditionExit();
         await AssertSelfCallForbidden();
+        await AssertNestedSubmitSubagentReportForbidden();
         await AssertUnknownToolFatal();
         await AssertNestingDepthCap();
         AssertCatalogRegistration();
@@ -349,6 +350,27 @@ public class DysonJsonDynamicToolchainTests
         var err = doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : null;
         if (err is null || !err.Contains("Self-call", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Self-call error message missing: " + result.Content);
+    }
+
+    private static async Task AssertNestedSubmitSubagentReportForbidden()
+    {
+        // Plan 487: the report path keys on a top-level call, so a nested report must not run.
+        var result = await RunToolchain("""
+            {
+              "program": {
+                "Entry": {
+                  "Actions": {
+                    "FunctionCall": { "Function": "MCP:SubmitSubagentReport", "Arguments": { "summary": "done" } }
+                  }
+                }
+              }
+            }
+            """);
+
+        if (!result.IsError || result.EndsCurrentTurn)
+            throw new InvalidOperationException("Nested SubmitSubagentReport must fail without ending the turn.");
+        if (!result.Content.Contains("cannot run inside a toolchain", StringComparison.Ordinal))
+            throw new InvalidOperationException("Nested report error message missing: " + result.Content);
     }
 
     private static async Task AssertUnknownToolFatal()
