@@ -115,6 +115,7 @@ final class ConnectionSupervisor {
     @ObservationIgnored private(set) var keptSession: String?
     /// The kept-subscription calls run one after another (an A -> B -> C switch must not leave B subscribed).
     @ObservationIgnored private var keptTask: Task<Void, Never>?
+    @ObservationIgnored private var media: (endpoint: HostEndpoint, bearer: String, client: MediaClient)?
 
     init(
         bus: AppEventBus,
@@ -153,6 +154,18 @@ final class ConnectionSupervisor {
         s.state = state
         s.repository = state == .connected ? (repository ?? .fake(hostId: hostId ?? "fake", bus: bus)) : nil
         return s
+    }
+
+    /// The pinned media client (C32) of the active host; nil with no host, no token or (fake mode) no connection. One pinned
+    /// session per endpoint and token, reused until the connection state leaves `connected`.
+    var mediaClient: MediaClient? {
+        if fakeMode { return state == .connected ? MediaClient.fake() : nil }
+        guard let ep = endpoint else { return nil }
+        if let m = media, m.endpoint == ep { return m.client } // no Keychain read per request
+        guard let bearer = credentials.load(hostId: ep.id)?.token else { return nil }
+        let client = MediaClient.live(endpoint: ep, bearer: bearer)
+        media = (ep, bearer, client)
+        return client
     }
 
     // MARK: Control
@@ -236,7 +249,7 @@ final class ConnectionSupervisor {
     private func setState(_ s: ConnState) {
         let changed = s.withoutCountdown != state.withoutCountdown
         state = s
-        if s != .connected { repository = nil }
+        if s != .connected { repository = nil; media?.client.invalidate(); media = nil } // the client is rebuilt on the next `mediaClient` read (new token after a re-pair)
         if changed { bus.publish(Topics.connection, .hubConnection(hostId: hostId, state: s, epoch: epoch)) }
     }
 

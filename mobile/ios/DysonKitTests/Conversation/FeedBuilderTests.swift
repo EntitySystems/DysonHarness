@@ -54,6 +54,21 @@ struct FeedBuilderTests {
         #expect(e.last?.id == "p-m1")
     }
 
+    @Test func metaActionsFollowTheirTurn() throws {
+        let v = try JSONDecoder().decode(JSONValue.self, from: TestFixtures.data("hub-event-turn-upserted-actions"))
+        let t = try #require(v.array?[1]).decoded(TurnDto.self)
+        let meta = Feed.entries(turns: [t], pending: [], isMetaRoot: true)
+        #expect(meta.map(\.id) == ["t-" + t.id, "x-" + t.id])
+        if case .actions(let id, let a)? = meta.last {
+            #expect(id == t.id && a.count == 8 && a[0].fn == "open_plan:464")
+        } else { Issue.record("no actions entry") }
+        #expect(Feed.entries(turns: [t], pending: [], isMetaRoot: false).map(\.id) == ["t-" + t.id])
+        // A turn with only actions still shows them (and no empty turn row).
+        var bare = t
+        bare.assistantText = nil
+        #expect(Feed.entries(turns: [bare], pending: [], isMetaRoot: true).map(\.id) == ["x-" + t.id])
+    }
+
     @Test func primaryIsTheLowestVisibleOpenCard() throws {
         func q(_ id: String, answered: Bool) -> JSONValue {
             var o: [String: JSONValue] = ["id": .string(id), "question": .string("?"), "choices": .array([.string("x")])]

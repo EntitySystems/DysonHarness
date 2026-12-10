@@ -7,12 +7,18 @@ struct UserBubble: View {
     var imageCount = 0
     var images: [TurnImageDto] = []
     var caption: String?
+    /// S6.d8: set on commentable Meta-root bubbles (selectable text with the Comment menu and action).
+    var onComment: ((String) -> Void)?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             VStack(alignment: .leading, spacing: 6) {
                 if !text.isBlank {
-                    Text(text).textSelection(.enabled)
+                    if let onComment {
+                        SelectableTextView(text: SelectableTextView.plain(text, color: .white), onComment: onComment, hug: true, tint: .white)
+                    } else {
+                        Text(text).textSelection(.enabled)
+                    }
                 }
                 if images.contains(where: { $0.url != nil }) {
                     ChatImageGrid(images: images)

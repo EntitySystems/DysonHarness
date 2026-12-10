@@ -2,11 +2,15 @@ import SwiftUI
 
 /// S6 Conversation: top bar (title, status), connection banner, busy strip (S6.c), the feed (S6.d) and the composer (S6.f).
 /// The init signature is the contract AppRootView builds against. `onMenu` non-nil = Meta root (S6.a.menu opens S11), nil = Back.
+/// `panel` (Meta root only) adds S6.g, the S10 overlay, the S6.d7 chips and the S6.d8 / S6.i comments; `onOpenAgent` opens an
+/// agent log. A read-only model (agent log) has no composer.
 struct ConversationView: View {
     let model: ConversationModel
     let supervisor: ConnectionSupervisor
     let hostName: String
     let onMenu: (() -> Void)?
+    var panel: MetaPanelModel?
+    var onOpenAgent: (AgentNodeDto) -> Void = { _ in }
 
     @State private var position = ScrollPosition(idType: String.self)
     /// The feed is scrolled to (within 48 pt of) its end.
@@ -40,13 +44,21 @@ struct ConversationView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerBar(composer: model.composer, picker: model.modelPicker, fieldEnabled: !model.loading, sendEnabled: connected && !model.loading)
+                if !model.readOnly {
+                    ComposerBar(composer: model.composer, picker: model.modelPicker, fieldEnabled: !model.loading, sendEnabled: connected && !model.loading)
+                }
             }
+            .overlay {
+                if let panel { MetaPanelOverlay(panel: panel, onOpenAgent: onOpenAgent) }
+            }
+            .commentEditor(panel, .session)
+            .transientNotice(L("plan_comment_sent"), trigger: panel?.chatComments.sentNotice ?? 0)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
             .sheet(isPresented: Binding(get: { model.modelPicker.sheetOpen }, set: { if !$0 { model.modelPicker.dismiss() } })) {
                 ModelPickerSheet(picker: model.modelPicker)
             }
+            .modifier(FilesPresenter(files: model.files))
             .onChange(of: primaryQuestionId(feed)) { model.updatePrimary(visibleIds: visibleIds) }
             .task(id: supervisor.epoch) { await model.run() }
             .onDisappear { model.stop() }
@@ -70,6 +82,14 @@ struct ConversationView: View {
                 Button(action: onMenu) { Image(systemName: "line.3.horizontal") }
                     .accessibilityLabel(L("conv_menu_open"))
                     .accessibilityIdentifier("S6.a.menu")
+            }
+        }
+        if let panel {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { panel.togglePanel() } label: { Image(systemName: "sidebar.trailing") }
+                    .accessibilityLabel(L("meta_panel_open"))
+                    .accessibilityValue(L(panel.panelOpen ? "meta_panel_state_open" : "meta_panel_state_closed"))
+                    .accessibilityIdentifier("S6.g")
             }
         }
     }
@@ -122,7 +142,7 @@ struct ConversationView: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(feed) { e in
-                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary).id(e.id)
+                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary, panel: panel).id(e.id)
                     }
                 }
                 .scrollTargetLayout()
@@ -177,6 +197,19 @@ struct ConversationView: View {
             // Anything else only while following, and only when the last entry is new or grew (not on every mutation).
             guard follow, let new, new.id != old?.id || Self.extent(new) > Self.extent(old) else { return }
             scrollToEnd(animated: true)
+        }
+        // S10.g Show in chat: bring that turn into view once.
+        .onChange(of: panel?.scrollToTurn, initial: true) { _, turnId in
+            guard let turnId, let panel else { return }
+            let id = "t-" + turnId
+            if model.feed.contains(where: { $0.id == id }) {
+                follow = false
+                scroll(to: id, anchor: .top, animated: true)
+            }
+            panel.scrolledToTurn()
+        }
+        .overlay(alignment: .bottomLeading) {
+            if let panel { CommentsBubble(panel: panel) }
         }
         .overlay(alignment: .bottomTrailing) {
             if !atBottom && !follow {
@@ -242,7 +275,38 @@ struct ConversationView: View {
         case .turn(let t)?:
             (t.agentText?.count ?? 0) + t.bubbles.reduce(0) { $0 + $1.text.count + $1.imageCount } + (t.question == nil ? 0 : 1) + t.toolCalls
         case .pending(let p)?: p.text.count + p.images.count
+        case .actions(_, let a)?: a.count
+        case .tail(let t)?: (t.agentText?.count ?? 0) + (t.question == nil ? 0 : 1)
+        case .interim(_, _, let text)?: text.count
+        case .call(_, let c)?: c.status.count + (c.resultPreview?.count ?? 0)
+        case .logHeader(_, let count, let omitted, let expanded, _)?: count + omitted + (expanded ? 1 : 0)
+        case .chip?: 1
         case nil: 0
+        }
+    }
+}
+
+/// The S6.d10 targets: S13 as a cover (unless S13.dir is up, which presents it itself), S13.dir and S13.scratch (`open_plan:` opens the Meta panel's S10.f sheet).
+/// Each sheet sits on its own background view so only one presentation modifier hangs on any one view.
+private struct FilesPresenter: ViewModifier {
+    let files: FilesModel?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let f = files {
+            content
+                .fullScreenCover(isPresented: Binding(get: { f.file != nil && f.directory == nil }, set: { if !$0 { f.closeFile() } })) {
+                    FileViewer(model: f)
+                }
+                .background {
+                    Color.clear
+                        .sheet(isPresented: Binding(get: { f.directory != nil }, set: { if !$0 { f.closeDirectory() } })) { DirectorySheet(model: f) }
+                }
+                .background {
+                    Color.clear
+                        .sheet(isPresented: Binding(get: { f.scratch != nil }, set: { if !$0 { f.closeScratch() } })) { ScratchSheet(model: f) }
+                }
+        } else {
+            content
         }
     }
 }

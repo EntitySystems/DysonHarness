@@ -36,4 +36,6 @@ nonisolated enum Route: Hashable, Sendable {
     case sessions(hostId: String, workDir: WorkDirectoryDto)
     /// S6 / S7: one conversation. `isMetaRoot` = the Meta Agent root of `workDir`; `title` is the session title when known.
     case conversation(hostId: String, workDir: WorkDirectoryDto, sessionId: String, isMetaRoot: Bool, title: String?)
+    /// S6 read-only: the log of an agent opened from the S10 Meta panel (no composer).
+    case agentLog(hostId: String, workDir: WorkDirectoryDto, sessionId: String, title: String)
 }

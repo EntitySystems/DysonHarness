@@ -113,6 +113,38 @@ final class RemoteRepository {
         try await call("SetSessionModel", [.string(sessionId), .string(slug), JSONValue.string(effort)])
     }
 
+    // MARK: Files (C29-C31, plan 476). Errors such as `file_not_found` arrive as `HubError.server`.
+
+    func getWorkFile(_ workDirectoryId: String, relativePath: String) async throws -> WorkFileDto {
+        try await call("GetWorkFile", [.string(workDirectoryId), .string(relativePath)])
+    }
+
+    func listWorkDirectoryEntries(_ workDirectoryId: String, relativePath: String) async throws -> WorkDirectoryListingDto {
+        try await call("ListWorkDirectoryEntries", [.string(workDirectoryId), .string(relativePath)])
+    }
+
+    func getScratchFile(_ workDirectoryId: String, scratchId: Int) async throws -> ScratchFileDto {
+        try await call("GetScratchFile", [.string(workDirectoryId), .int(Int64(scratchId))])
+    }
+
+    // MARK: Meta panel and tool log (C21, C22, C27, C38)
+
+    func listMetaAgents(_ sessionId: String) async throws -> MetaAgentsDto { try await call("ListMetaAgents", [.string(sessionId)]) }
+
+    func listPlans(_ workDirectoryId: String) async throws -> [PlanDto] { try await call("ListPlans", [.string(workDirectoryId)]) }
+
+    func getPlan(_ workDirectoryId: String, planId: Int) async throws -> PlanDetailDto {
+        try await call("GetPlan", [.string(workDirectoryId), .int(Int64(planId))])
+    }
+
+    func listPendingQuestions(_ sessionId: String) async throws -> [PendingQuestionDto] {
+        try await call("ListPendingQuestions", [.string(sessionId)])
+    }
+
+    func getToolCall(_ sessionId: String, turnId: String, callId: String) async throws -> ToolCallDetailDto {
+        try await call("GetToolCall", [.string(sessionId), .string(turnId), .string(callId)])
+    }
+
     // MARK: Pushes
 
     /// Parses a push; nil for an unknown or malformed event (C39-C42 pushes included): those are dropped.

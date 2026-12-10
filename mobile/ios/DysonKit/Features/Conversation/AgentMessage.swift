@@ -14,16 +14,25 @@ struct AgentMessage: View {
     let text: String?
     /// `conv_tool_calls` chip count; 0 = no chip.
     let toolCalls: Int
+    /// S6.d8: set on the Meta root's commentable replies (selectable text with the Comment menu and action).
+    var onComment: ((String) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 6) {
                 if let text {
-                    Group {
-                        if Self.markdownKinds.contains(turn.kind) { MarkdownText(text: text) } else { Text(text) }
+                    let markdown = Self.markdownKinds.contains(turn.kind)
+                    if let onComment {
+                        SelectableTextView(
+                            text: markdown ? SelectableTextView.markdown(text) : SelectableTextView.plain(text), onComment: onComment)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Group {
+                            if markdown { MarkdownText(text: text) } else { Text(text) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
                 }
                 if toolCalls > 0 || turn.completedUtc == nil {
                     HStack(spacing: 8) {

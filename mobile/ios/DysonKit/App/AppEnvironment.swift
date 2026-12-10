@@ -8,6 +8,7 @@ import Security
 ///       sessions = S5 of work directory w1; meta = the Meta root conversation `meta-w1` (S6) of w1
 ///   -DysonFakeNotif ask   the notification permission reads "never asked" (S4.d shows; Allow turns it on without a system
 ///       alert). Default: on (no S4.d). Fake mode never touches UNUserNotificationCenter.
+///   -DysonFakePanel agents|plans|questions|plan   with `meta`: open the S10 panel on that tab, or plan 14's S10.f sheet
 /// The fake hub (`FakeHub`) is stateful: Meta root `meta-<dirId>` with every row kind, classic `s-fix-ci` (busy, 2 queued) and
 /// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the running turn only (queued turns stay
 /// queued and the next one starts, as on the desktop).
@@ -16,6 +17,7 @@ nonisolated struct FakeOptions: Equatable, Sendable {
     var blocked: String?
     var start: String?
     var notif: String?
+    var panel: String?
 
     static func parse(_ args: [String]) -> FakeOptions? {
         guard args.contains("-DysonFakeMode") else { return nil }
@@ -26,7 +28,7 @@ nonisolated struct FakeOptions: Equatable, Sendable {
         let start = value("-DysonFakeStart")
         return FakeOptions(
             pairing: start == "waiting" ? "pending" : value("-DysonFakePairing") ?? "accept", blocked: value("-DysonFakeBlocked"), start: start,
-            notif: value("-DysonFakeNotif"))
+            notif: value("-DysonFakeNotif"), panel: value("-DysonFakePanel"))
     }
 }
 
