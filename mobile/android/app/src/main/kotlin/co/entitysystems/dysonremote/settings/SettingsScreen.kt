@@ -24,6 +24,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
@@ -139,6 +142,7 @@ private fun ColumnScope.SettingsRows(
         }
         item(key = "b3") {
             ListItem(
+                colors = sheetRowColors(),
                 modifier = Modifier
                     .testTag("S12.b3")
                     .focusRequester(intervalRow)
@@ -158,6 +162,7 @@ private fun ColumnScope.SettingsRows(
         if (system.showExactAlarm) {
             item(key = "b4") {
                 ListItem(
+                    colors = sheetRowColors(),
                     modifier = Modifier.testTag("S12.b4").clickable(role = Role.Button, onClick = onExactAlarm),
                     headlineContent = { Text(stringResource(R.string.settings_exact_alarm)) },
                     supportingContent = { Text(stringResource(R.string.settings_exact_alarm_body)) },
@@ -175,6 +180,7 @@ private fun ColumnScope.SettingsRows(
         item(key = "h-notifications") { SectionHeader(stringResource(R.string.settings_section_notifications), "S12.c") }
         item(key = "c1") {
             ListItem(
+                colors = sheetRowColors(),
                 modifier = Modifier.testTag("S12.c1").clickable(role = Role.Button, onClick = onNotifications),
                 headlineContent = { Text(stringResource(R.string.settings_notifications)) },
                 supportingContent = {
@@ -191,6 +197,7 @@ private fun ColumnScope.SettingsRows(
         if (system.showBattery) {
             item(key = "c3") {
                 ListItem(
+                    colors = sheetRowColors(),
                     modifier = Modifier.testTag("S12.c3").clickable(role = Role.Button, onClick = onBattery),
                     headlineContent = { Text(stringResource(R.string.settings_battery)) },
                     supportingContent = { Text(stringResource(R.string.settings_battery_body)) },
@@ -209,6 +216,10 @@ private fun ColumnScope.SettingsRows(
     }
 }
 
+/** Rows take the sheet's own surface, so the list does not band against the header and footnote. */
+@Composable
+private fun sheetRowColors(): ListItemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+
 @Composable
 private fun SectionHeader(text: String, tag: String) {
     Text(
@@ -224,6 +235,7 @@ private fun SectionHeader(text: String, tag: String) {
 private fun SwitchRow(tag: String, title: String, body: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     val state = stringResource(if (checked) R.string.settings_switch_on else R.string.settings_switch_off)
     ListItem(
+        colors = sheetRowColors(),
         modifier = Modifier
             .testTag(tag)
             .semantics { stateDescription = state }
