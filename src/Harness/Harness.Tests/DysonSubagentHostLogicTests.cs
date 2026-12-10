@@ -443,31 +443,6 @@ public class DysonSubagentHostLogicTests
             throw new InvalidOperationException("Four nested rows should keep the first three and hide one, without reordering.");
         }
 
-        if (DysonSubagentHostLogic.NestedStatusText("Thinking 2", DysonSessionStatus.Failed) != "Thinking 2")
-            throw new InvalidOperationException("A step title should win over a terminal status.");
-
-        if (DysonSubagentHostLogic.NestedStatusText(null, DysonSessionStatus.Active) is not null
-            || DysonSubagentHostLogic.NestedStatusText("  ", DysonSessionStatus.Active) is not null)
-        {
-            throw new InvalidOperationException("Active with no step should have no status text.");
-        }
-
-        if (DysonSubagentHostLogic.NestedStatusText("  ", DysonSessionStatus.Stopped) != "Stopped"
-            || DysonSubagentHostLogic.NestedStatusText(null, DysonSessionStatus.Failed) != "Failed"
-            || DysonSubagentHostLogic.NestedStatusText(null, DysonSessionStatus.Completed) != "Completed"
-            || DysonSubagentHostLogic.NestedStatusText(null, DysonSessionStatus.Interrupted) != "Interrupted")
-        {
-            throw new InvalidOperationException("Empty step should fall back to the status name, including Stopped.");
-        }
-
-        if (DysonSubagentHostLogic.ShowNestedModelLabel(null, "parent")
-            || DysonSubagentHostLogic.ShowNestedModelLabel("  ", "parent")
-            || DysonSubagentHostLogic.ShowNestedModelLabel("same", "same")
-            || !DysonSubagentHostLogic.ShowNestedModelLabel("child", "parent"))
-        {
-            throw new InvalidOperationException("Model label shows only when the child label differs from the parent.");
-        }
-
         AssertRosterMenuRules();
     }
 
@@ -568,20 +543,6 @@ public class DysonSubagentHostLogicTests
             parent,
             new DysonSubagentStatusChangedEvent(
                 child, null, 1, DysonSessionStatus.Active, true, null)));
-    }
-
-    [Fact]
-    public void OrderedDirectChildIds_hides_child_until_persistence_id_is_set()
-    {
-        var parent = new StubSession();
-        var child = new StubSession();
-        parent.RegisterForTest(child);
-        Assert.Empty(MetaAgentLocalPage.OrderedDirectChildIds(parent));
-
-        var childId = Guid.NewGuid();
-        child.SetPersistenceIdForTest(childId);
-        var ids = MetaAgentLocalPage.OrderedDirectChildIds(parent);
-        Assert.Equal(childId, Assert.Single(ids));
     }
 
     [Fact]

@@ -1,0 +1,64 @@
+@namespace Harness.UI.Components.Meta.Agents
+@using DysonHarness
+@using Harness.UI.Components.Chat
+
+@{
+    var cue = DysonAgentCardText.Cue(Agent.Status, Agent.IsRunning);
+    var icon = SubagentCard.ResolveModeIcon(Agent.AgentMode);
+    var statusText = DysonAgentCardText.NestedStatusText(Agent.Activity, cue, Agent.Status);
+    var showModel = DysonAgentCardText.ShowNestedModelLabel(Agent.ModelLabel, ParentModelLabel);
+    var todos = DysonAgentCardText.TodoShort(Agent.TodoDone, Agent.TodoTotal);
+    var name = DysonAgentCardText.AccessibleName(Agent, ParentModelLabel);
+}
+<button type="button"
+        class="meta-agent-row"
+        data-cue="@DysonAgentCardText.CueToken(cue)"
+        aria-current="@(Selected ? "true" : null)"
+        title="@name"
+        aria-label="@name"
+        @onclick="() => OnOpen.InvokeAsync(Agent)"
+        @oncontextmenu="e => OnMenu?.Invoke(Agent, e.ClientX, e.ClientY)"
+        @oncontextmenu:preventDefault="true"
+        @oncontextmenu:stopPropagation="true"
+        @onkeydown="OnKeyDown">
+    <span class="meta-agent-row__icon @icon.ColorClass"
+          style="--subagent-mode-icon: url('@icon.Url')"
+          aria-hidden="true"></span>
+    <span class="meta-agent-row__name">@DysonAgentCardText.DisplayTitle(Agent.Title, Agent.AgentMode)</span>
+    @if (Agent.SubagentId > 0)
+    {
+        <span class="meta-agent-row__id mono">#@Agent.SubagentId</span>
+    }
+    <AgentStatusBadge Cue="cue" Inline="true" />
+    @if (statusText is not null)
+    {
+        <span class="meta-agent-row__step">@statusText</span>
+    }
+    @if (todos is not null)
+    {
+        <span class="meta-agent-row__todos mono">@todos</span>
+    }
+    @if (showModel)
+    {
+        <span class="meta-agent-row__model">@Agent.ModelLabel</span>
+    }
+</button>
+
+@code {
+    [Parameter, EditorRequired] public AgentNodeDto Agent { get; set; } = default!;
+
+    /// <summary>The parent card's model label; the row shows its own only when it differs.</summary>
+    [Parameter] public string? ParentModelLabel { get; set; }
+
+    [Parameter] public bool Selected { get; set; }
+
+    [Parameter] public EventCallback<AgentNodeDto> OnOpen { get; set; }
+
+    [Parameter] public Action<AgentNodeDto, double, double>? OnMenu { get; set; }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "ContextMenu" || (e.ShiftKey && e.Key == "F10"))
+            OnMenu?.Invoke(Agent, 0, 0);
+    }
+}

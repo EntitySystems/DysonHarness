@@ -1,0 +1,160 @@
+/* Top-level agent card. The list item draws the raised surface; the button is the hit area.
+   No side rail and no state tint: the status badge (glyph) + status word carry the state. */
+.meta-agent-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease), box-shadow var(--motion-fast) var(--ease);
+}
+
+.meta-agent-card:hover {
+  background: var(--bg-hover);
+}
+
+/* Selected: flat tint + 1px inset outline on all four sides (focus uses the offset ring below). */
+.meta-agent-card[aria-current="true"] {
+  background: var(--accent-softer);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.meta-agent-card:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.meta-agent-card[aria-current="true"]:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent-border), var(--focus-ring);
+}
+
+/* 26px tinted tile around the mode icon; the status badge sits bottom-right. */
+.meta-agent-card__tile {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+}
+
+.meta-agent-card__tile:has(.subagent-card__icon--explore) { background: var(--warning-soft); }
+.meta-agent-card__tile:has(.subagent-card__icon--drone) { background: var(--accent-soft); }
+.meta-agent-card__tile:has(.subagent-card__icon--review) { background: var(--danger-soft); }
+
+.meta-agent-card__icon {
+  width: 16px;
+  height: 16px;
+  -webkit-mask: var(--subagent-mode-icon) center / contain no-repeat;
+  mask: var(--subagent-mode-icon) center / contain no-repeat;
+}
+
+.meta-agent-card__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meta-agent-card__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
+}
+
+.meta-agent-card__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.meta-agent-card__id,
+.meta-agent-card__todos {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunken);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* "Drone · Running  2/5": mode in muted ink, the status word inked per cue (mixed toward --text for contrast). */
+.meta-agent-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  color: var(--text-muted);
+}
+
+.meta-agent-card__mode {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.meta-agent-card__sep {
+  color: var(--text-dim);
+}
+
+.meta-agent-card__status {
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.meta-agent-card[data-cue="running"] .meta-agent-card__status { color: var(--accent-text); }
+.meta-agent-card[data-cue="completed"] .meta-agent-card__status { color: color-mix(in srgb, var(--success) 78%, var(--text)); }
+.meta-agent-card[data-cue="failed"] .meta-agent-card__status { color: color-mix(in srgb, var(--danger) 78%, var(--text)); }
+.meta-agent-card[data-cue="blocked"] .meta-agent-card__status { color: color-mix(in srgb, var(--warning) 78%, var(--text)); }
+
+.meta-agent-card__todos {
+  margin-left: auto;
+}
+
+.meta-agent-card__activity {
+  min-width: 0;
+  margin-top: 2px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+  color: var(--text-muted);
+}
+
+.meta-agent-card__model {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
