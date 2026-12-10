@@ -170,7 +170,7 @@ final class ConversationModel {
             return
         }
         error = false
-        Task { await modelPicker.load() }
+        if !readOnly { Task { await modelPicker.load() } } // an agent log has no composer, so no picker
         guard var since = store.catchUpCursor else { return await loadNewest(repo, replace: false) }
         while !Task.isCancelled {
             do {

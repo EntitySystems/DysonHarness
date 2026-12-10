@@ -16,22 +16,10 @@ func agentCueColor(_ cue: AgentCue) -> Color {
 struct AgentStatusBadge: View {
     let cue: AgentCue
     var size: CGFloat = 16
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spin = false
-
     var body: some View {
         Group {
             switch cue {
-            case .running:
-                Circle()
-                    .trim(from: 0, to: 0.75)
-                    .stroke(DysonTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(spin ? 360 : 0))
-                    .padding(2)
-                    .onAppear {
-                        guard !reduceMotion else { return }
-                        withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spin = true }
-                    }
+            case .running: SpinningRing()
             case .completed: Image(systemName: "checkmark.circle.fill").resizable()
             case .failed: Image(systemName: "xmark.circle.fill").resizable()
             case .blocked: Image(systemName: "pause.circle.fill").resizable()
@@ -44,6 +32,23 @@ struct AgentStatusBadge: View {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .accessibilityIdentifier("S10.c.badge.\(cue)")
+    }
+}
+
+/// Own view so its spin state starts fresh each time a badge turns running again; static under Reduce Motion (also when it
+/// changes while shown).
+private struct SpinningRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var spin = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.75)
+            .stroke(DysonTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .rotationEffect(.degrees(spin && !reduceMotion ? 360 : 0))
+            .animation(reduceMotion ? nil : .linear(duration: 1).repeatForever(autoreverses: false), value: spin)
+            .padding(2)
+            .onAppear { spin = true }
     }
 }
 

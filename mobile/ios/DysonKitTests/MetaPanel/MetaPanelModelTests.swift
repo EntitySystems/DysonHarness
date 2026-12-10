@@ -134,6 +134,33 @@ struct MetaPanelModelTests {
         #expect(started.all.map(\.id) == ["b"])
     }
 
+    @Test func aDroneStartedWhileThePanelWasGoneIsAnnouncedWhenItComesBackOnTheSameConnection() async throws {
+        let bus = AppEventBus()
+        let list = Box<JSONValue>()
+        list.append(.object(["agents": .array([agent("a")])]))
+        let (repo, _) = makeRepo(bus: bus) { t, _ in
+            switch t {
+            case "ListMetaAgents": return list.all.last
+            case "ListPlans", "ListPendingQuestions": return .array([])
+            default: return nil
+            }
+        }
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        let m = MetaPanelModel(supervisor: sup, bus: bus, sessionId: "s", workDirId: "w")
+        let started = Box<AgentNodeDto>()
+        let events = bus.subscribe(Topics.metaAgents("s"))
+        let listener = Task { for await e in events { if case .started(_, let n) = e { started.append(n) } } }
+        let first = Task { await m.run() }
+        #expect(await eventually { m.agentCount == 1 })
+        first.cancel()
+        // The Meta root reappears (back from an agent log): same epoch, so the new drone is not history.
+        list.append(.object(["agents": .array([agent("a"), agent("b")])]))
+        let second = Task { await m.run() }
+        #expect(await eventually { started.all.map(\.id) == ["b"] })
+        second.cancel()
+        listener.cancel()
+    }
+
     // MARK: Questions
 
     @Test func aPushedAnsweredTurnDropsItsRowAndAnOpenOneIsAdded() async throws {

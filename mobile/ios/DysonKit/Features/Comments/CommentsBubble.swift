@@ -20,6 +20,16 @@ struct CommentsBubble: View {
                         .region("S6.j")
                         .transition(reduceMotion ? .identity : .scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
                 }
+                if ui.sendError && !ui.showPending {
+                    // A send from the collapsed pill failed: say so here, the card with its own error is not shown.
+                    Text(L("plan_comment_error"))
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityIdentifier("S6.j.error")
+                }
                 HStack(spacing: 0) {
                     Button { withAnimation(anim) { panel.pendingToggle(.session) } } label: {
                         Label(String(items.count), systemImage: "text.bubble")
@@ -50,6 +60,9 @@ struct CommentsBubble: View {
         }
         .padding(12)
         .animation(anim, value: items.isEmpty)
+        .onChange(of: ui.sendError) { _, failed in
+            if failed { AccessibilityNotification.Announcement(L("plan_comment_error")).post() }
+        }
     }
 
     private var anim: Animation? { reduceMotion ? nil : .easeOut(duration: 0.2) }

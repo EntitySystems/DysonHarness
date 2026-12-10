@@ -47,8 +47,9 @@ struct FeedEntryRow: View {
                         Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
                         QuestionCardView(
                             card: model.card(for: q), isPrimary: primaryQuestionId == q.id, submitting: model.submitting.contains(q.id),
-                            hasError: model.questionErrors.contains(q.id)
+                            hasError: model.questionErrors.contains(q.id), interactive: !model.readOnly
                         ) { selected, custom in
+                            guard !model.readOnly else { return }
                             Task { await model.submit(questionId: q.id, selected: selected, customText: custom) }
                         }
                     }

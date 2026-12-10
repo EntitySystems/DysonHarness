@@ -75,6 +75,31 @@ struct ToolLogModelTests {
         #expect(m.turnsChanged([updated]).isEmpty)
     }
 
+    @Test func aFailedRefetchKeepsTheShownDetailAndTheNextStatusChangeTriesAgain() async throws {
+        let detail = try JSONDecoder().decode(JSONValue.self, from: TestFixtures.data("hub-tool-call"))
+        let holder = TurnsHolder(turns: try TestFixtures.decode(ConversationDto.self, "hub-conversation-tool-calls").turns)
+        let failing = Box<Bool>()
+        let (repo, calls) = makeRepo { t, _ in
+            if t == "GetToolCall", !failing.all.isEmpty { throw HubError.server("boom") }
+            return detail
+        }
+        let m = ToolLogModel(sessionId: "s", repository: { repo }, turns: { holder.turns })
+        await m.toggle(turnId: t2, callId: "call_r1_b")?.value
+        failing.append(true)
+        var updated = holder.turns[1]
+        let i = try #require(updated.toolCalls.firstIndex { $0.callId == "call_r1_b" })
+        updated.toolCalls[i].status = "Completed"
+        holder.turns[1] = updated
+        for t in m.turnsChanged([updated]) { await t.value }
+        guard case .loaded(_, _, let kept)? = m.detail(t2, "call_r1_b") else { Issue.record("detail lost"); return }
+        #expect(kept == "Working")
+        // Still loaded for an older status: the next change fetches again.
+        updated.toolCalls[i].status = "Failed"
+        holder.turns[1] = updated
+        #expect(m.turnsChanged([updated]).count == 1)
+        #expect(calls.all.count >= 2)
+    }
+
     @Test func formatDuration() {
         #expect(ToolLog.formatDuration(ms: 0) == "0.0 s")
         #expect(ToolLog.formatDuration(ms: 400) == "0.4 s")

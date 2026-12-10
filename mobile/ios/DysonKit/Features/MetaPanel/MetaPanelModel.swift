@@ -100,6 +100,8 @@ final class MetaPanelModel {
     /// S6.d7: the first applied snapshot of each connection is history (silent); `known` only grows.
     @ObservationIgnored private var silentNext = true
     @ObservationIgnored private var known: Set<String>?
+    /// `run()` restarts whenever the Meta root reappears; only a new connection (epoch) makes the next snapshot silent again.
+    @ObservationIgnored private var silentEpoch: Int?
 
     /// Build requests per plan, in flight or sent and not yet Building; survives closing the sheet so a reopened sheet cannot
     /// double-send. Dropped on failure, when the plan shows Building, or after `buildTimeout` (the Meta Agent never started it).
@@ -133,7 +135,7 @@ final class MetaPanelModel {
         let agentEvents = bus.subscribe(Topics.metaAgents(sessionId))
         let planEvents = bus.subscribe(Topics.plans(workDirId))
         let sessionEvents = bus.subscribe(Topics.session(sessionId))
-        silentNext = true
+        if silentEpoch != supervisor.epoch { silentEpoch = supervisor.epoch; silentNext = true }
         let a = Task { for await e in agentEvents { if Task.isCancelled { return }; self.handle(e) } }
         let p = Task { for await e in planEvents { if Task.isCancelled { return }; self.handle(e) } }
         let s = Task { for await e in sessionEvents { if Task.isCancelled { return }; self.handle(e) } }
@@ -201,6 +203,8 @@ final class MetaPanelModel {
         async let pr = capture { try await repo.listPlans(wd) }
         async let qr = capture { try await repo.listPendingQuestions(sid) }
         let (a, p, q) = await (ar, pr, qr)
+        // A cancelled run (reconnect, screen gone) is not a failure: the next run lists again.
+        if Task.isCancelled { return }
         if agentPushes == agentPushesAtStart, case .success(let v) = a { announceStarts(v.agents) }
         if agentPushes != agentPushesAtStart {
             // a newer push already holds the list

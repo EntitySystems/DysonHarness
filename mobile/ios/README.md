@@ -65,7 +65,7 @@ powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile $p
 | 2026-12-10 | Install + launch on the iPhone | installed and launched (`-Action install -PasswordFile …`) |
 | 2026-12-10 | Tests (Part 2, plan 474) | 220 pass on iOS 18.4 and 27.0 after two bug-review rounds (197 DysonKit + 23 UI: 7 hosts, 10 navigation, 6 conversation) |
 | — | Part 2 install on the iPhone (S4–S7, S11) | deferred: phone locked overnight; the user runs the device checks |
-| 2026-12-10 | Tests (Part 3, plan 475) | 282 pass on iOS 18.4 and 27.0 (253 DysonKit + 29 UI: adds 6 Meta panel flow tests) |
+| 2026-12-10 | Tests (Part 3, plan 475) | 284 pass on iOS 18.4 and 27.0 after the bug-review fixes (255 DysonKit + 29 UI: adds 6 Meta panel flow tests) |
 | — | Part 3 install on the iPhone (S10, agent logs, tool log, comments) | deferred: phone locked overnight; the plan/chat Comment edit-menu path needs a manual check on the device |
 | — | Live hub upgrade (401 / pin mismatch over `URLSessionWebSocketTask`), real Bonjour, local-network denied card | not run yet: needs a desktop with remote access on the iPhone's network |
 | — | ATS without `NSAllowsLocalNetworking` (connect by raw IP on the iPhone) | not run yet: needs a paired desktop on the device; the key stays |

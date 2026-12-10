@@ -7,10 +7,12 @@ struct QuestionCardView: View {
     let isPrimary: Bool
     let submitting: Bool
     let hasError: Bool
+    /// False in a read-only agent log (F32): the open card is shown but cannot be answered from there.
+    var interactive: Bool = true
     let onSubmit: ([String], String?) -> Void
 
     private var q: QuestionDto { card.question }
-    private var locked: Bool { card.locked || submitting }
+    private var locked: Bool { card.locked || submitting || !interactive }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -93,9 +95,11 @@ struct QuestionCardView: View {
             } else if hasError || card.hasError {
                 Text(L("question_error")).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("S7.f")
             }
-            HStack {
-                Spacer()
-                submitButton
+            if interactive {
+                HStack {
+                    Spacer()
+                    submitButton
+                }
             }
         }
     }

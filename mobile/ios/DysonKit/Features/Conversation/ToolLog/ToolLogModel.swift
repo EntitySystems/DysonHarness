@@ -32,7 +32,7 @@ nonisolated enum ToolLog {
         let m = max(ms, 0)
         if m < 10_000 { return "\(m / 1000).\((m % 1000) / 100) s" }
         if m < 60_000 { return "\(m / 1000) s" }
-        return String(format: "%d m %02d s", m / 60_000, (m / 1000) % 60)
+        return String(format: "%ld m %02ld s", m / 60_000, (m / 1000) % 60)
     }
 
     /// Working: `now` minus the start; terminal: completed minus start; nil when a stamp is missing.
@@ -134,7 +134,8 @@ final class ToolLogModel {
             while !Task.isCancelled {
                 let forStatus = call(turnId, callId)?.status
                 guard let repo = repository(), let dto = try? await repo.getToolCall(sessionId, turnId: turnId, callId: callId) else {
-                    details[key] = .unavailable
+                    // A failed refetch keeps the detail already shown; the next status change tries again.
+                    if case .loaded? = details[key] {} else { details[key] = .unavailable }
                     return
                 }
                 details[key] = .loaded(dto, prettyArgs: ToolLog.prettyPrintJson(dto.argumentsJson), forStatus: forStatus ?? "")
