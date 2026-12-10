@@ -322,6 +322,17 @@ nonisolated extension AgentNodeDto {
     }
 }
 
+nonisolated extension AgentNodeDto {
+    /// Depth-first search of a C21 tree by node id.
+    static func find(_ nodes: [AgentNodeDto], id: String) -> AgentNodeDto? {
+        for n in nodes {
+            if n.id == id { return n }
+            if let hit = find(n.children, id: id) { return hit }
+        }
+        return nil
+    }
+}
+
 /// Result of `ListMetaAgents` and payload of `MetaAgentsChanged` (a full snapshot).
 nonisolated struct MetaAgentsDto: Decodable, Equatable, Sendable {
     var agents: [AgentNodeDto]

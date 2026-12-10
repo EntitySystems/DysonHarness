@@ -35,6 +35,19 @@ nonisolated struct A2uiSurfaceData: Equatable, Sendable {
         return d
     }
 
+    /// L4: the feed re-evaluates every surface row on each streamed update; an unchanged `TurnDto.a2ui` reuses its last parse (the
+    /// equality check is one pass, the parse also decodes embedded questions). Main actor only.
+    /// ponytail: one entry per turn id, at most 64 (the feed window is 50); upgrade path: parse once in the store on apply.
+    @MainActor private static var parsed: [String: (dto: JSONValue, data: A2uiSurfaceData)] = [:]
+
+    @MainActor static func cached(_ dto: JSONValue, turnId: String) -> A2uiSurfaceData {
+        if let hit = parsed[turnId], hit.dto == dto { return hit.data }
+        let data = parse(dto)
+        if parsed.count >= 64 { parsed.removeAll() }
+        parsed[turnId] = (dto, data)
+        return data
+    }
+
     /// S6.k2 text: the surface's `lastError`, else the host's action error; nil = no strip.
     static func errorText(lastError: String?, hostError: String?) -> String? {
         guard let e = lastError ?? hostError.flatMap({ $0.isBlank ? nil : $0 }) else { return nil }
@@ -101,7 +114,7 @@ struct A2uiSurface: View {
     }
 
     var body: some View {
-        let data = A2uiSurfaceData.parse(dto)
+        let data = A2uiSurfaceData.cached(dto, turnId: turnId)
         A2uiSurfaceBody(data: data, turnId: turnId, ctx: ctx, renderers: renderers)
             .id(data.stateKey)
     }

@@ -142,7 +142,7 @@ struct ConversationView: View {
                 }
                 LazyVStack(spacing: 0) {
                     ForEach(feed) { e in
-                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary, panel: panel).id(e.id)
+                        FeedEntryRow(entry: e, model: model, primaryQuestionId: primary, panel: panel, onOpenAgent: onOpenAgent).id(e.id)
                     }
                 }
                 .scrollTargetLayout()

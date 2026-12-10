@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// S6 / S7 state of one conversation: Subscribe, load the newest page, follow `TurnUpserted` by id-replace; after every reconnect
 /// Subscribe first, then `GetConversation(sinceTurnId:)` so nothing is lost (docs/remote/README.md catch-up).
@@ -42,6 +43,9 @@ final class ConversationModel {
     /// Bound question ids a surface action answered (accepted or "already answered"): the surface turns read-only even when no turn
     /// in the feed carries that question (an embedded question's turn omits it).
     private(set) var a2uiAnswered: Set<String> = []
+    /// Turn ids whose surface just arrived by push (a new surface id): its nodes fade in once (L6). Cleared after the longest
+    /// entrance schedule (40 slots x 350 ms), so scrolling back later shows it static.
+    private(set) var a2uiLive: Set<String> = []
 
     /// S6.d7: drones the Meta root started while this screen was alive (live-only, newest last).
     private(set) var chips: [AgentChip] = []
@@ -147,6 +151,7 @@ final class ConversationModel {
     private func handle(_ e: HubEvent) {
         switch e {
         case .turnUpserted(let sid, let turn) where sid == sessionId:
+            markLiveSurface(turn)
             apply([turn])
         case .sessionStatus(let sid, let s) where sid == sessionId:
             busy = s.isBusy
@@ -154,6 +159,17 @@ final class ConversationModel {
             if !s.isBusy { composer.sessionBecameIdle() }
         default:
             break
+        }
+    }
+
+    /// A pushed turn whose surface id is new (not a streamed update of the one on screen) gets the entrance fade.
+    private func markLiveSurface(_ turn: TurnDto) {
+        guard let sid = turn.a2ui?["surfaceId"], store.turns.last(where: { $0.id == turn.id })?.a2ui?["surfaceId"] != sid else { return }
+        let id = turn.id
+        a2uiLive.insert(id)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            self?.a2uiLive.remove(id)
         }
     }
 
@@ -314,7 +330,26 @@ final class ConversationModel {
             questionBound: binding.questionBound, answered: binding.answered, busy: a2uiBusy.contains(turnId), error: a2uiErrors[turnId])
         ctx.submittingQuestions = submitting
         ctx.errorQuestions = questionErrors
+        ctx.live = a2uiLive.contains(turnId)
         ctx.questionCard = { [weak self] q in self?.card(for: q) ?? QuestionCardModel(question: q) }
+        let sid = sessionId
+        let supervisor = self.supervisor
+        ctx.pipelineCard = { [weak supervisor] componentId in
+            guard let repo = supervisor?.repository else { throw HubError.closed }
+            return try await repo.getPipelineCard(sid, turnId: turnId, componentId: componentId)
+        }
+        if let files {
+            ctx.workDirectoryId = files.workDirectoryId
+            ctx.listDirectory = { [weak supervisor, weak files] path in
+                guard let repo = supervisor?.repository, let wd = files?.workDirectoryId else { throw HubError.closed }
+                return try await repo.listWorkDirectoryEntries(wd, relativePath: path)
+            }
+            ctx.loadImage = { [weak files] path, media in await files?.loadImage(Self.mediaFile(path, media)) }
+            ctx.mediaPlayer = { [weak files] path, media in
+                guard let files else { return AnyView(EmptyView()) }
+                return AnyView(MediaPlayerView(file: Self.mediaFile(path, media), model: files))
+            }
+        }
         if isMetaRoot {
             ctx.onFunc = { [weak self] fn in
                 guard let route = FuncRouter.route(fn) else { return }
@@ -330,6 +365,14 @@ final class ConversationModel {
             Task { await self?.submit(questionId: questionId, selected: selected, customText: custom) }
         }
         return ctx
+    }
+
+    /// The C30-shaped file of a C37 `@media` decoration (what the S13 image loader and player take).
+    nonisolated static func mediaFile(_ path: String, _ media: A2uiMediaDto) -> WorkFileDto {
+        WorkFileDto(
+            relativePath: path, fileName: FilesModel.leaf(path), kind: media.kind, contentType: media.contentType, size: media.size,
+            modifiedUtc: nil, text: nil, textTruncated: false, lineCount: nil, mediaToken: media.token, etag: media.etag ?? "",
+            width: media.width, height: media.height)
     }
 
     /// Demotes the composer's Send while an unanswered card is the primary action of the visible feed.

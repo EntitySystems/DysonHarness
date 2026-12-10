@@ -155,6 +155,11 @@ final class RemoteRepository {
         try await call("SubmitA2uiAction", [.string(sessionId), .string(turnId), .string(surfaceId), .string(sourceComponentId), localModel])
     }
 
+    /// C36: `[sessionId, turnId, componentId]`, one PipelineRun snapshot (polled by the renderer while `isActive`).
+    func getPipelineCard(_ sessionId: String, turnId: String, componentId: String) async throws -> PipelineCardDto {
+        try await call("GetPipelineCard", [.string(sessionId), .string(turnId), .string(componentId)])
+    }
+
     // MARK: Pushes
 
     /// Parses a push; nil for an unknown or malformed event (C39-C42 pushes included): those are dropped.

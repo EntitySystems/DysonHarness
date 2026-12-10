@@ -9,6 +9,8 @@ struct FeedEntryRow: View {
     let primaryQuestionId: String?
     /// The Meta root's panel (chips, S6.d8 comments); nil elsewhere.
     var panel: MetaPanelModel?
+    /// Opens an agent's log (A2UI SubagentTasks).
+    var onOpenAgent: (AgentNodeDto) -> Void = { _ in }
 
     /// S6.d8: Meta-root bubbles are commentable when a send path is wired (never on agent logs).
     private func commenter(_ turnId: String, fromAgent: Bool) -> ((String) -> Void)? {
@@ -63,7 +65,7 @@ struct FeedEntryRow: View {
         case .actions(_, let a):
             ActionGrid(actions: a, files: model.files)
         case .surface(let turnId, let s):
-            SurfaceRow(turnId: turnId, surface: s, model: model)
+            SurfaceRow(turnId: turnId, surface: s, model: model, panel: panel, onOpenAgent: onOpenAgent)
         }
     }
 }
@@ -73,11 +75,17 @@ private struct SurfaceRow: View {
     let turnId: String
     let surface: JSONValue
     let model: ConversationModel
+    let panel: MetaPanelModel?
+    let onOpenAgent: (AgentNodeDto) -> Void
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         let open = openURL
-        A2uiSurface(dto: surface, turnId: turnId, ctx: model.a2uiContext(turnId: turnId, surface: surface) { open($0) })
+        var ctx = model.a2uiContext(turnId: turnId, surface: surface) { open($0) }
+        let agents = panel?.agents.value ?? []
+        ctx.agents = agents
+        ctx.onOpenAgent = { id in if let a = AgentNodeDto.find(agents, id: id) { onOpenAgent(a) } }
+        return A2uiSurface(dto: surface, turnId: turnId, ctx: ctx)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
     }

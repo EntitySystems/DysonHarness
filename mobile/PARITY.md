@@ -55,16 +55,16 @@ Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason
 | F45 | File viewer (S13): text with line numbers and a 256 KB truncation banner, markdown with a source toggle, image with pinch zoom, info cards for zip / pdf / binary / too large; directory sheet (S13.dir) and scratch sheet (S13.scratch); "Open on PC" / "Open in Explorer" disabled with the PC icon | C29 `GetScratchFile`, C30 `GetWorkFile`, C31 `ListWorkDirectoryEntries` | [S13](LAYOUT.md) | done | done (plan 476) | Plan 464. No syntax highlighting, no download or share, no PDF rendering. iOS: `LazyVStack` text with line numbers, `.sheet` for the directory and scratch sheets |
 | F46 | Streamed media: images recompressed by the PC on every request (≤ 1080 px) with a 64 MiB phone-side LRU temp cache keyed by etag; audio and video streamed through the pinned client with HTTP Range (seekable, nothing downloaded first); "Can't play on phone" when the phone has no decoder | C30 `mediaToken` / `etag`, C32 `GET /api/remote/media/{token}` | [S13](LAYOUT.md) | done | done (plan 476) | Plan 464. Android: `MediaPlayer` + `MediaDataSource` (`RangeDataSource`), no media3, no transcoding. iOS: `AVPlayer` with an `AVAssetResourceLoaderDelegate` serving ranged reads through the pinned `URLSession`; `AVAsset.load(.isPlayable)` for the unplayable check; images cached in `cachesDirectory` |
 | F47 | Share to Dyson: the system share sheet target (text and any files) → pick host (when 2+ are paired) and work directory (most recent first) → edit the prefilled text, review and remove attachments (8 files, 25 MB each) → Send to that directory's root Meta session → the conversation opens | C33 (`POST /api/remote/uploads` + `SendPromptWithUploads`), C25, C11 | [S14](LAYOUT.md) | done | done (plan 479): Share Extension `DysonShare` (`com.apple.share-services`) uploads itself through the pinned client (App Group hosts list + shared Keychain group), then a Sent screen that says to open Dyson Remote, with Done (a share extension cannot open its app) | Plan 465. Images land as user images (S3 URL when the desktop has storage), other files in the desktop `.dyson/composer-uploads/` exactly like desktop composer attachments. Android: `share/` package, `ShareActivity` (`SEND` / `SEND_MULTIPLE`, `*/*`), opens the conversation through the existing `NotificationEvent.Opened` path (no new bus topic) |
-| F48 | A2UI surfaces in the Meta chat: `TurnDto.a2ui` snapshot rendered natively (all catalog components, see the A2UI component matrix), live update by id-replace, delete, newest-50 window, unknown-component card, `lastError` strip | C34 (`TurnDto.a2ui?`; additive, `api` stays 1) | [S6](LAYOUT.md) (S6.k, S6.k1, S6.k2) | done (plan 462) | partial: surface host + Layout/Text/Inputs/Overlay done (plan 477); Data/Tables/Charts/Media/Dyson in Part 6 (plan 478) | Plan 462. Fixtures `hub-event-turn-upserted-a2ui*.json`, `hub-conversation-a2ui.json`, `a2ui-catalog.json`, `a2ui-component-examples.json`, `a2ui-chart-cases.json`. Pipeline card via C36 `GetPipelineCard`. Android: `remote/a2ui/` Compose renderer, no new Gradle dependency |
+| F48 | A2UI surfaces in the Meta chat: `TurnDto.a2ui` snapshot rendered natively (all catalog components, see the A2UI component matrix), live update by id-replace, delete, newest-50 window, unknown-component card, `lastError` strip | C34 (`TurnDto.a2ui?`; additive, `api` stays 1) | [S6](LAYOUT.md) (S6.k, S6.k1, S6.k2) | done (plan 462) | done (plans 477, 478) | Plan 462. Fixtures `hub-event-turn-upserted-a2ui*.json`, `hub-conversation-a2ui.json`, `a2ui-catalog.json`, `a2ui-component-examples.json`, `a2ui-chart-cases.json`. Pipeline card via C36 `GetPipelineCard`. Android: `remote/a2ui/` Compose renderer, no new Gradle dependency |
 | F49 | A2UI bindings and checks: `@path` (RFC 6901, relative scope), templates, `formatString`, `required`/`length`/`email`/`not`, `@checks` (messages after dirty), local writes, number/date formatting, against the shared fixture | C34 | [S6](LAYOUT.md) (S6.k3) | done (plan 462) | done (plan 477; `A2uiBindingCasesTests` runs the shared fixture) | Plan 462. One behaviour spec for both apps: `a2ui-binding-cases.json` is generated from `DysonA2uiBinding` / `DysonA2uiFormat` and checked by `A2uiMobileParityTests.Binding_cases_match_engine` |
-| F50 | A2UI actions: Button/Pressable → `SubmitA2uiAction` (only the component id and local model are sent; the server resolves the event); `QuestionSlot` embeds the native question card; `questionEmbedded` hides the standalone card; non-bound Buttons disabled with a note | C34b (`TurnDto.questionEmbedded?`), C35 (`SubmitA2uiAction`) | [S6](LAYOUT.md) (S6.k4) | done (plan 462) | partial: Button/Pressable → `SubmitA2uiAction` done (plan 477); `QuestionSlot` in Part 6 (plan 478) | Plan 462. Fixtures `hub-event-turn-upserted-a2ui-question.json`, `hub-submit-a2ui-action-args.json`. Errors: `unknown_surface`, `not_question_bound`, `already answered`, `checks_failed` |
-| F51 | A2UI built-in funcs from ActionButton/Link/LinkCard/EntityCard/Citation/Video: `open_plan:` (plan sheet), `open_scratch:` (scratch sheet), `open_file:` (file viewer), `open_folder:` (directory sheet; never the OS file manager), `open_url:` (browser intent), routed through plan 464's func router and viewers; PC-only actions disabled with the PC icon | — (reuses C28–C31) | [S6](LAYOUT.md), [S13](LAYOUT.md) | done (plan 462) | partial: Link (Text) done (plan 477); ActionButton/LinkCard/EntityCard/Citation/Video in Part 6 (plan 478) | Plan 462. The server stays authoritative; the client lexical check is defence in depth |
+| F50 | A2UI actions: Button/Pressable → `SubmitA2uiAction` (only the component id and local model are sent; the server resolves the event); `QuestionSlot` embeds the native question card; `questionEmbedded` hides the standalone card; non-bound Buttons disabled with a note | C34b (`TurnDto.questionEmbedded?`), C35 (`SubmitA2uiAction`) | [S6](LAYOUT.md) (S6.k4) | done (plan 462) | done (plans 477, 478) | Plan 462. Fixtures `hub-event-turn-upserted-a2ui-question.json`, `hub-submit-a2ui-action-args.json`. Errors: `unknown_surface`, `not_question_bound`, `already answered`, `checks_failed` |
+| F51 | A2UI built-in funcs from ActionButton/Link/LinkCard/EntityCard/Citation/Video: `open_plan:` (plan sheet), `open_scratch:` (scratch sheet), `open_file:` (file viewer), `open_folder:` (directory sheet; never the OS file manager), `open_url:` (browser intent), routed through plan 464's func router and viewers; PC-only actions disabled with the PC icon | — (reuses C28–C31) | [S6](LAYOUT.md), [S13](LAYOUT.md) | done (plan 462) | done (plans 477, 478) | Plan 462. The server stays authoritative; the client lexical check is defence in depth |
 | F53 | Meta panel **Questions (N)** tab (after Plans): the Meta root's open question cards, oldest first; each row has the title, a short message preview and the posted time; tap answers inline with the same question card as the chat (S7: choices, multi-select, custom answer, submit); "Show in chat" closes the panel and scrolls the chat to that turn; the row disappears after an answer (also when answered elsewhere) and the count updates live from `TurnUpserted` pushes | C38 (`ListPendingQuestions`; additive, `api` stays 1), C11 (`AnswerQuestion`) | [S10](LAYOUT.md) (S10.g) | done | done (plan 475) | Fixture `hub-pending-questions.json`. No new bus topic: pushes arrive on `Topics.session(id)`. An old server without C38 shows an empty tab |
 | F54 | Meta root: dragging from the start (left) screen edge opens the work directory drawer (S11), same as the S6.a.menu button; the edge strip also claims the system back gesture there; other screens keep normal back-swipe; system back still closes the open drawer | — (client-only) | [S11](LAYOUT.md), [S6](LAYOUT.md) (S6.a.edge) | done | done (plan 479): `EdgeDrawerGesture` pan in the 32 x 200 pt leading band of the Meta root (stack root, no interactive pop); other screens keep the back swipe | iOS: the interactive-pop edge gesture and a drawer edge drag compete; pick one for the Meta root. Android: 32 × 200 dp strip with `systemGestureExclusion` (200 dp system cap per edge) |
 | F55 | Plan sheet floating **Build plan** button (S10.f4): shown under the desktop rule (`DysonMetaPlanDisplayPath.CanBuild`: any status but `Building`, Meta root connected with a send path; also hidden while the body loads or the comment editor is open); tap sends the desktop's build prompt to the Meta root, which calls `BeginBuildPlan`; spinner and disabled while sending, "Build requested" until the `PlansChanged` push shows `Building`, Snackbar on success, inline error with retry on failure; no confirmation and no model picker (the desktop has neither) | C11 `SendPrompt` (Plan build message format note; no new contract, `api` stays 1) | [S10](LAYOUT.md) (S10.f4) | done | done (plan 475) | Fixture `contract-fixtures/v1/plan-build-message.json` (Harness test `FormatBuildPrompt_matches_mobile_plan_build_fixture`; Android `PlanBuildTest`). iOS: the build prompt formatter `formatBuildPrompt` and its fixture test landed in plan 474; the button with the S10.f sheet is plan 475: `.safeAreaInset(edge: .bottom)` `.borderedProminent` capsule over the plan sheet's scroll view, same states and strings `plan_build*`. No new bus topic: the status arrives on `Topics.plans(id)` |
 | F56 | Plan id pill: each S10.d plans-list row and the S10.f plan sheet header show a monospace `#id` pill (muted, like the agent `#subagentId` chip); screen readers hear `meta_plan_id` ("Plan 480"). Matches the desktop plans list and plan viewer | C22 `PlanDto.id` / `PlanDetailDto.id` (already on the wire; no contract change, `api` stays 1) | [S10](LAYOUT.md) (S10.d, S10.f) | done | done (plan 475) | Required on iOS (plans 474/475): a `Text("#\(id)")` capsule with `.monospacedDigit()`, `.accessibilityLabel` from `meta_plan_id`, in the row's supporting line and before the sheet title. Android: `PlanIdChip` (reuses `MonoChip`), `MetaPanelUiTest` |
 | F57 | Agent status badge (plan 480 option B): S10.c1 cards and S10.c2 rows show a glyph badge on the mode tile (running spinning ring / done check / failed cross / blocked pause / stopped square / interrupted broken ring / unknown dot) and the status word in the meta line ("Drone · Running"); screen readers hear the desktop accessible name ("Fix it #3, Drone, Running, 2 of 5 tasks complete"); no running edge, spinner or failed tint; no spin under reduced motion | C21 `AgentNodeDto.status` / `isRunning` (no contract change, `api` stays 1) | [S10](LAYOUT.md) (S10.c1, S10.c2) | done | done (plan 475) | Mapping mirrors desktop `DysonAgentCardText` (Android `AgentCardText.kt`, `AgentCardTextTest`). iOS: plan 475 |
-| F52 | A2UI work-dir media: Image / ImageGallery / AudioPlayer / LocalVideo paths via `@media` tokens decorated into `TurnDto.a2ui` on plan 464's streaming path (1080 px rendition + phone cache, Range-streamed audio/video, no download); `@mediaError` shows the card text; Model3D info card with disabled "Open on PC" | C37 (`@media` / `@mediaError` inside C34), C32 | [S6](LAYOUT.md), [S13](LAYOUT.md) | done (plan 462) | todo (iOS Parts 2–7, plans 474–479) | Plan 462. Remote http(s) media is never loaded (desktop parity); tokens are per-device and short-lived |
+| F52 | A2UI work-dir media: Image / ImageGallery / AudioPlayer / LocalVideo paths via `@media` tokens decorated into `TurnDto.a2ui` on plan 464's streaming path (1080 px rendition + phone cache, Range-streamed audio/video, no download); `@mediaError` shows the card text; Model3D info card with disabled "Open on PC" | C37 (`@media` / `@mediaError` inside C34), C32 | [S6](LAYOUT.md), [S13](LAYOUT.md) | done (plan 462) | done (plan 478) | Plan 462. Remote http(s) media is never loaded (desktop parity); tokens are per-device and short-lived |
 | F58 | AI message marker: assistant messages have no bubble, so each gets 12 dp vertical margin and a small low-contrast robot icon on the right (content description "Sent by AI"); user bubbles unchanged. A2UI containers (Tabs content, Card, Column, Section, Grid/GridItem, Stat, Table family) fill the width their parent gives them; a Table shares the width between columns by content weight (min 80 dp) and wraps `_`-tokens at `_` | — | [S6](LAYOUT.md) (S6.d3, S6.d3a) | done | done (plan 474) | Android only so far; iOS lands with the conversation feed (plan 474) |
 | F59 | Composer rework: one rounded pill with Attach, a borderless 1-to-6-line field and Send/Stop inside it (48 dp targets, bottom aligned, filled accent send circle, muted when empty); model picker is a quiet text row above the pill. Message action buttons (S6.d10) form an equal-size grid (1-3 columns, same width and height, 2-line centred labels); markdown inline code wraps after `_` `/` `,` | - | [S6](LAYOUT.md) (S6.f) | done | done (plans 474, 476) | Android only so far; iOS lands with the conversation feed (plan 474) |
 | F60 | Settings from the drawer: a Settings cog icon button (S11.a.settings, label "Settings", 48 dp) at the top right of the work directory drawer header closes the drawer and slides up S12 Settings as a modal bottom sheet over the Meta root. S12 is now that sheet everywhere (the S1 overflow `hosts_settings` opens the same sheet; no full-screen Settings route): drag handle, swipe down / scrim / back / close dismiss, open state survives rotation | — (client-only) | [S11](LAYOUT.md) (S11.a), [S12](LAYOUT.md) | done | done (plan 479): `WorkDirDrawerView` cog (`gearshape`) and the S1 overflow open the S12 `SettingsSheet` | iOS: plan 479 (settings). Android: `WorkDirDrawerSheet` cog, `SettingsScreen` in an M3 `ModalBottomSheet` (same pattern as S13.dir / S13.scratch), `Route.Settings` removed; tests `WorkDirDrawerUiTest`, `SettingsScreenTest` |
@@ -75,19 +75,19 @@ Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason
 
 ## A2UI component matrix
 
-Plan 462, rule [rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.md): one row per `DysonA2uiCatalog.Components` key (the guard `A2uiMobileParityTests.Parity_matrix_has_a_row_per_component` fails on a missing or extra row or an empty Android cell). Android values: `pending` (not built yet) / `done` / `partial: <reason + follow-up plan>`. iOS uses the same values plus `todo`: Layout, Text, Inputs and Overlay landed in plan 477; Data, Tables, Charts, Media and Dyson stay `todo` until Part 6 (plan 478). LAYOUT.md S6.k and its native rendering notes bind both apps. Mobile note = the mobile limit or fallback; desktop-only dependencies never fail silently.
+Plan 462, rule [rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.md): one row per `DysonA2uiCatalog.Components` key (the guard `A2uiMobileParityTests.Parity_matrix_has_a_row_per_component` fails on a missing or extra row or an empty Android cell). Android values: `pending` (not built yet) / `done` / `partial: <reason + follow-up plan>`. iOS uses the same values: Layout, Text, Inputs and Overlay landed in plan 477; Data, Tables, Charts, Media and Dyson in plan 478, so every component is native on both apps. LAYOUT.md S6.k and its native rendering notes bind both apps. Mobile note = the mobile limit or fallback; desktop-only dependencies never fail silently.
 
 | Component | Group | F-id | Android | iOS | Mobile note |
 | --------- | ----- | ---- | ------- | --- | ----------- |
 | `Accordion` | Layout | F48 | done | done | — |
-| `ActionButton` | Dyson | F51 | done | todo | `open_plan:` plan sheet, `open_scratch:` scratch sheet, `open_file:` file viewer, `open_folder:` directory sheet (not the OS file manager), `open_url:` browser intent; server stays authoritative |
-| `Agenda` | Data | F48 | done | todo | — |
-| `AreaChart` | Charts | F48 | done | todo | — |
-| `AudioPlayer` | Media | F52 | done | todo | `path` Range-streamed over the pinned client, seekable, never downloaded; unplayable shows "Can't play on phone"; public http(s) `url` plays after the user presses play |
-| `Avatar` | Data | F48 | done | todo | Initials circle + status dot; image never loaded (desktop parity) |
-| `AvatarGroup` | Data | F48 | done | todo | Overlapped initials, +N |
+| `ActionButton` | Dyson | F51 | done | done | `open_plan:` plan sheet, `open_scratch:` scratch sheet, `open_file:` file viewer, `open_folder:` directory sheet (not the OS file manager), `open_url:` browser intent; server stays authoritative |
+| `Agenda` | Data | F48 | done | done | — |
+| `AreaChart` | Charts | F48 | done | done | — |
+| `AudioPlayer` | Media | F52 | done | done | `path` Range-streamed over the pinned client, seekable, never downloaded; unplayable shows "Can't play on phone"; public http(s) `url` plays after the user presses play |
+| `Avatar` | Data | F48 | done | done | Initials circle + status dot; image never loaded (desktop parity) |
+| `AvatarGroup` | Data | F48 | done | done | Overlapped initials, +N |
 | `Badge` | Text | F48 | done | done | — |
-| `BarChart` | Charts | F48 | done | todo | x labels skipped/rotated when crowded |
+| `BarChart` | Charts | F48 | done | done | x labels skipped/rotated when crowded |
 | `Blockquote` | Text | F48 | done | done | — |
 | `Bold` | Text | F48 | done | done | — |
 | `Box` | Layout | F48 | done | done | — |
@@ -97,61 +97,61 @@ Plan 462, rule [rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.m
 | `Carousel` | Layout | F48 | done | done | visibleItems capped at 2 on phone; swipe + dots |
 | `CarouselItem` | Layout | F48 | done | done | — |
 | `CarouselMediaItem` | Layout | F48 | done | done | Placeholder card (title, caption, alt); the url is never loaded (desktop parity) |
-| `Chart` | Charts | F48 | done | todo | Port of the chart geometry (shared a2ui-chart-cases.json); height clamped 120..480; tap shows the value label; contentDescription from the geometry description |
+| `Chart` | Charts | F48 | done | done | Port of the chart geometry (shared a2ui-chart-cases.json); height clamped 120..480; tap shows the value label; contentDescription from the geometry description |
 | `CheckBox` | Inputs | F49 | done | done | — |
 | `ChoicePicker` | Inputs | F49 | done | done | — |
-| `Citation` | Media | F51 | done | todo | Index chip; url goes through the func router |
+| `Citation` | Media | F51 | done | done | Index chip; url goes through the func router |
 | `Code` | Text | F48 | done | done | Plain monospace, no highlighting |
 | `CodeBlock` | Text | F48 | done | done | Plain monospace, no highlighting |
 | `Column` | Layout | F48 | done | done | — |
-| `ComparisonTable` | Data | F48 | done | todo | Feature column frozen, options scroll horizontally |
-| `DataTable` | Data | F48 | done | todo | Search field (searchable) and paging (pageSize) |
+| `ComparisonTable` | Data | F48 | done | done | Feature column frozen, options scroll horizontally |
+| `DataTable` | Data | F48 | done | done | Search field (searchable) and paging (pageSize) |
 | `DateTimeInput` | Inputs | F49 | done | done | Material date/time picker dialogs, min/max enforced, writes ISO |
-| `DirectoryView` | Dyson | F51 | done | todo | Inline list from `ListWorkDirectoryEntries`; tap folder navigates, tap file opens the viewer; "Show all" opens the directory sheet; "Open in Explorer" disabled (PC only) |
+| `DirectoryView` | Dyson | F51 | done | done | Inline list from `ListWorkDirectoryEntries`; tap folder navigates, tap file opens the viewer; "Show all" opens the directory sheet; "Open in Explorer" disabled (PC only) |
 | `Divider` | Layout | F48 | done | done | Horizontal or vertical divider |
-| `EntityCard` | Media | F51 | done | todo | At most 3 action buttons through the func router |
-| `Favicon` | Media | F48 | done | todo | Domain initial circle; no network |
+| `EntityCard` | Media | F51 | done | done | At most 3 action buttons through the func router |
+| `Favicon` | Media | F48 | done | done | Domain initial circle; no network |
 | `FlashcardFlip` | Overlay | F48 | done | done | Tap flips the card |
 | `Flow` | Layout | F48 | done | done | — |
 | `FlowItem` | Layout | F48 | done | done | Same as GridItem; rowSpan ignored |
 | `Form` | Inputs | F49 | done | done | — |
-| `Gauge` | Charts | F48 | done | todo | — |
+| `Gauge` | Charts | F48 | done | done | — |
 | `Grid` | Layout | F48 | done | done | Effective columns = min(columns, width / max(minChildWidth, 120 dp)); 4 columns become 2 at 360 dp |
 | `GridItem` | Layout | F48 | done | done | rowSpan is ignored on phone (content kept); span maps to a width fraction |
 | `Heading` | Text | F48 | done | done | — |
-| `Icon` | Media | F48 | done | todo | Fixed icon map (names in a2ui-catalog.json `icons`); unknown name falls back to a generic icon |
-| `Image` | Media | F52 | done | todo | `path` via `@media` token (1080 px rendition, phone cache, tap opens zoom viewer); `url` placeholder only, never fetched; at most 20 MB server cap |
-| `ImageGallery` | Text | F52 | done | partial: slide/caption/Previous-Next/swipe done with placeholders; work-dir `@media` images, remote-consent load and the full-screen viewer in Part 6 (plan 478) | Path images via `@media` token, streamed 1080 px rendition + phone cache; one slide with title band, caption, Previous / "n / N" / Next (clamped) and swipe; public https urls load only after the per-gallery "Load N remote images (host, +N hosts)" tap (private hosts and http never); tap opens the full-screen viewer on that slide (swipe, wrapping Previous / Next, pinch and double-tap zoom); gallery height clamped to 60% of the screen |
+| `Icon` | Media | F48 | done | done | Fixed icon map (names in a2ui-catalog.json `icons`); unknown name falls back to a generic icon |
+| `Image` | Media | F52 | done | done | `path` via `@media` token (1080 px rendition, phone cache, tap opens zoom viewer); `url` placeholder only, never fetched; at most 20 MB server cap |
+| `ImageGallery` | Text | F52 | done | done | Path images via `@media` token, streamed 1080 px rendition + phone cache; one slide with title band, caption, Previous / "n / N" / Next (clamped) and swipe; public https urls load only after the per-gallery "Load N remote images (host, +N hosts)" tap (private hosts and http never); tap opens the full-screen viewer on that slide (swipe, wrapping Previous / Next, pinch and double-tap zoom); gallery height clamped to 60% of the screen |
 | `ImageGrid` | Text | F48 | done | done | Placeholder grid (same as desktop) |
 | `Italic` | Text | F48 | done | done | — |
 | `Kbd` | Text | F48 | done | done | — |
-| `KeyValueList` | Data | F48 | done | todo | Columns capped at 1 below 600 dp |
+| `KeyValueList` | Data | F48 | done | done | Columns capped at 1 below 600 dp |
 | `Label` | Text | F48 | done | done | `for` is ignored |
-| `LineChart` | Charts | F48 | done | todo | Tap shows a value (no hover) |
+| `LineChart` | Charts | F48 | done | done | Tap shows a value (no hover) |
 | `Link` | Text | F51 | done | done | Tap goes through the func router (`open_url:` opens the browser intent); `javascript:` never reaches it |
-| `LinkCard` | Media | F51 | done | todo | Card opens `open_url`; image/favicon never loaded |
+| `LinkCard` | Media | F51 | done | done | Card opens `open_url`; image/favicon never loaded |
 | `List` | Layout | F48 | done | done | Horizontal list scrolls; non-lazy, at most 200 template items |
-| `ListItem` | Data | F48 | done | todo | — |
-| `LocalVideo` | Dyson | F52 | done | todo | Info card with play button; Range-streamed in the viewer; unplayable shows "Can't play on phone" + PC icon; no thumbnail |
-| `Map` | Data | F48 | done | todo | No tiles (same as desktop): Canvas equirectangular plot + marker list; tap selects a row |
+| `ListItem` | Data | F48 | done | done | — |
+| `LocalVideo` | Dyson | F52 | done | done | Info card with play button; Range-streamed in the viewer; unplayable shows "Can't play on phone" + PC icon; no thumbnail |
+| `Map` | Data | F48 | done | done | No tiles (same as desktop): Canvas equirectangular plot + marker list; tap selects a row |
 | `Markdown` | Text | F48 | done | done | Links inert, images as alt text (desktop parity) |
 | `Math` | Text | F48 | done | done | TeX source shown as monospace text |
 | `Modal` | Overlay | F48 | done | done | Bottom sheet, not a centred dialog; maxWidth ignored |
-| `Model3D` | Dyson | F52 | done | todo | Info card (title, file, size, format); "Open on PC" disabled with the PC icon; no in-app 3D and no download |
-| `PieChart` | Charts | F48 | done | todo | At most 24 slices (desktop cap); donut via innerRadius |
-| `PipelineRun` | Dyson | F48 | done | todo | Server snapshot via `GetPipelineCard`, polled every 10 s while active and visible; run url through the func router |
+| `Model3D` | Dyson | F52 | done | done | Info card (title, file, size, format); "Open on PC" disabled with the PC icon; no in-app 3D and no download |
+| `PieChart` | Charts | F48 | done | done | At most 24 slices (desktop cap); donut via innerRadius |
+| `PipelineRun` | Dyson | F48 | done | done | Server snapshot via `GetPipelineCard`, polled every 10 s while active and visible; run url through the func router |
 | `Popover` | Overlay | F48 | done | done | Tap on the trigger opens the content popup |
 | `PopoverContent` | Overlay | F48 | done | done | — |
 | `PopoverTrigger` | Overlay | F48 | done | done | — |
 | `Pressable` | Inputs | F50 | done | done | Same as Button |
-| `Progress` | Data | F48 | done | todo | — |
+| `Progress` | Data | F48 | done | done | — |
 | `PulseIndicator` | Overlay | F48 | done | done | Static when system animations are off |
-| `QuestionSlot` | Dyson | F50 | done | todo | Embeds the native question card for `embeddedQuestions[id]`; withdrawn shows "Question withdrawn."; standalone card hidden via `questionEmbedded` |
+| `QuestionSlot` | Dyson | F50 | done | done | Embeds the native question card for `embeddedQuestions[id]`; withdrawn shows "Question withdrawn."; standalone card hidden via `questionEmbedded` |
 | `Quote` | Text | F48 | done | done | — |
-| `RadialProgress` | Data | F48 | done | todo | — |
+| `RadialProgress` | Data | F48 | done | done | — |
 | `Radio` | Inputs | F49 | done | done | — |
 | `RadioGroup` | Inputs | F49 | done | done | — |
-| `Rating` | Data | F48 | done | todo | Star icons with a Canvas half star |
+| `Rating` | Data | F48 | done | done | Star icons with a Canvas half star |
 | `Row` | Layout | F48 | done | done | Wider than the screen: horizontal scroll; gap/padding 0..12 map to a 4 dp scale |
 | `Section` | Layout | F48 | done | done | — |
 | `SegmentedControl` | Inputs | F49 | done | done | More than 4 options become scrollable chips |
@@ -159,26 +159,26 @@ Plan 462, rule [rules_a2ui_mobile_parity.md](../rules/rules_a2ui_mobile_parity.m
 | `ShimmerText` | Text | F48 | done | done | Static when system animations are off |
 | `Slider` | Inputs | F49 | done | done | — |
 | `Spacer` | Layout | F48 | done | done | size x 4 dp |
-| `Sparkline` | Charts | F48 | done | todo | — |
-| `Stat` | Data | F48 | done | todo | — |
-| `StatGroup` | Data | F48 | done | todo | — |
+| `Sparkline` | Charts | F48 | done | done | — |
+| `Stat` | Data | F48 | done | done | — |
+| `StatGroup` | Data | F48 | done | done | — |
 | `Strikethrough` | Text | F48 | done | done | — |
-| `SubagentTasks` | Dyson | F48 | done | todo | Derived from the C21 agent tree; "Agent #N not found." / "Agent #N was stopped."; tap opens the agent log |
-| `Table` | Data | F48 | done | todo | Horizontal scroll, at most 200 rows rendered non-lazily; cellComponents as nodes |
-| `TableCell` | Data | F48 | done | todo | rowSpan ignored on phone (text kept); colSpan as width multiple |
-| `TableRow` | Data | F48 | done | todo | Rows render in the same grid as Table |
-| `TableSection` | Data | F48 | done | todo | Rows render in the same grid as Table |
+| `SubagentTasks` | Dyson | F48 | done | done | Derived from the C21 agent tree; "Agent #N not found." / "Agent #N was stopped."; tap opens the agent log |
+| `Table` | Data | F48 | done | done | Horizontal scroll, at most 200 rows rendered non-lazily; cellComponents as nodes |
+| `TableCell` | Data | F48 | done | done | rowSpan ignored on phone (text kept); colSpan as width multiple |
+| `TableRow` | Data | F48 | done | done | Rows render in the same grid as Table |
+| `TableSection` | Data | F48 | done | done | Rows render in the same grid as Table |
 | `Tabs` | Layout | F48 | done | done | — |
-| `TagList` | Data | F48 | done | todo | — |
+| `TagList` | Data | F48 | done | done | — |
 | `Text` | Text | F48 | done | done | Variant h1 capped to the phone type ladder |
 | `TextArea` | Inputs | F49 | done | done | — |
 | `TextField` | Inputs | F49 | done | done | longText multi-line, number numeric keyboard, obscured password mask; check messages after dirty |
-| `Timeline` | Data | F48 | done | todo | — |
+| `Timeline` | Data | F48 | done | done | — |
 | `Title` | Text | F48 | done | done | — |
 | `Tooltip` | Text | F48 | done | done | Long-press tooltip (no hover on a phone) |
-| `TreeDiagram` | Dyson | F48 | done | todo | Compose port of the tree layout; horizontal flow scrolls in 2D |
+| `TreeDiagram` | Dyson | F48 | done | done | Compose port of the tree layout; horizontal flow scrolls in 2D |
 | `Underline` | Text | F48 | done | done | — |
-| `Video` | Media | F51 | done | todo | Link card to `open_url` |
+| `Video` | Media | F51 | done | done | Link card to `open_url` |
 | `VideoEmbed` | Text | F51 | done | done | Link card; thumbnail never loaded |
 
-**iOS guard tests** (plan 477, `mobile/ios/DysonKitTests/A2ui/`): `A2uiCatalogTests` (registry + Part 6 pending list equals `a2ui-catalog.json`), `A2uiBindingCasesTests` (runs `a2ui-binding-cases.json` against the Swift port), `A2uiExamplesSmokeTests` (renders every registered `a2ui-component-examples.json` entry). The `a2ui-chart-cases.json` twin lands with the Charts renderers in Part 6 (plan 478).
+**iOS guard tests** (plan 477, `mobile/ios/DysonKitTests/A2ui/`): `A2uiCatalogTests` (registry equals `a2ui-catalog.json`, all 101), `A2uiBindingCasesTests` (runs `a2ui-binding-cases.json` against the Swift port), `A2uiChartCasesTests` (runs every `a2ui-chart-cases.json` case against the Swift `ChartGeometry` port, plan 478), `A2uiExamplesSmokeTests` (renders all 101 `a2ui-component-examples.json` entries).

@@ -342,4 +342,9 @@
         <item quantity="one">, +%d host</item>
         <item quantity="other">, +%d hosts</item>
     </plurals>
+    <!-- Shared-strings twins of the plurals above (iOS picks _one / other itself; Android uses the plurals). -->
+    <string name="a2ui_gallery_load_remote">Load %1$s remote images</string>
+    <string name="a2ui_gallery_load_remote_one">Load 1 remote image</string>
+    <string name="a2ui_gallery_more_hosts">, +%1$s hosts</string>
+    <string name="a2ui_gallery_more_hosts_one">, +1 host</string>
 </resources>

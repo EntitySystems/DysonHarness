@@ -3,16 +3,19 @@ import SwiftUI
 import Testing
 @testable import DysonKit
 
-/// Renders every `a2ui-component-examples.json` entry whose component is registered (`ImageRenderer`, 390 pt wide): no crash and
-/// no S6.k1 unknown card anywhere in the tree.
+/// Renders every `a2ui-component-examples.json` entry (all 101; `ImageRenderer`, 390 pt wide): no crash and no S6.k1 unknown card
+/// anywhere in the tree.
 @MainActor
 struct A2uiExamplesSmokeTests {
     private func examples() throws -> [String: JSONValue] {
         try #require(try TestFixtures.decode(JSONValue.self, "a2ui-component-examples").object)
     }
 
-    @Test func everyRegisteredExampleRenders() throws {
-        for (name, example) in try examples().sorted(by: { $0.key < $1.key }) where A2uiRegistry.renderers[name] != nil {
+    @Test func everyExampleRenders() throws {
+        let all = try examples()
+        #expect(all.count == 101)
+        for (name, example) in all.sorted(by: { $0.key < $1.key }) {
+            #expect(A2uiRegistry.renderers[name] != nil, "\(name) has no renderer")
             let before = A2uiDiagnostics.unknownRenders
             // padding(1): an empty container (children: []) correctly draws 0 pt tall, and ImageRenderer gives nil for an empty image.
             let view = A2uiSurface(dto: example, turnId: "t", ctx: .preview).frame(width: 390).padding(1)

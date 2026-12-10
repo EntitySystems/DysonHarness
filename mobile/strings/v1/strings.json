@@ -331,5 +331,9 @@
   "share_sent": "Sent",
   "common_done": "Done",
   "share_sent_hint": "Open Dyson Remote to follow the reply.",
-  "share_not_paired_hint": "Open Dyson Remote and pair a desktop first."
+  "share_not_paired_hint": "Open Dyson Remote and pair a desktop first.",
+  "a2ui_gallery_load_remote": "Load {1} remote images",
+  "a2ui_gallery_load_remote_one": "Load 1 remote image",
+  "a2ui_gallery_more_hosts": ", +{1} hosts",
+  "a2ui_gallery_more_hosts_one": ", +1 host"
 }

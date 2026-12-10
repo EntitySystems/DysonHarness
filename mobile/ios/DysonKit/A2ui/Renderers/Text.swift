@@ -3,8 +3,8 @@ import SwiftUI
 /// Text group (23). Desktop: A2uiTextNode.razor / A2uiMediaNode.razor; Android: A2uiText.kt. Mobile limits: Text h1 is capped to the
 /// phone type ladder (22 pt, as the chat's markdown h1); Code / CodeBlock / Math show their source in monospace (no highlighting, no
 /// TeX); Markdown links are inert and images show their alt text; Link and VideoEmbed only fire funcs through `A2uiNode.openFunc`
-/// (FuncRouter); VideoEmbed is a link card (no thumbnail); ImageGrid / ImageGallery draw placeholders (nothing is fetched; work-dir
-/// media and remote consent are Part 6). Media-ish views are in TextMedia.swift.
+/// (FuncRouter); VideoEmbed is a link card (no thumbnail); ImageGrid draws placeholders (nothing is fetched, as Android); ImageGallery
+/// loads work-dir `@media` images and remote https images only after the consent tap. Media-ish views are in TextMedia.swift.
 let textRenderers: [String: A2uiRenderer] = [
     "Text": { n in
         let variant = n.literal("variant")

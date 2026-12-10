@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import DysonKit
 
-/// XCTest twin of the desktop `A2uiMobileParityTests` (rules/rules_a2ui_mobile_parity.md): every catalog component has a renderer
-/// (or is listed for Part 6), every icon is mapped, every built-in func prefix routes.
+/// XCTest twin of the desktop `A2uiMobileParityTests` (rules/rules_a2ui_mobile_parity.md): the registry is exactly the catalog,
+/// every icon is mapped, every built-in func prefix routes.
 @MainActor
 struct A2uiCatalogTests {
     struct Catalog: Decodable {
@@ -15,17 +15,12 @@ struct A2uiCatalogTests {
 
     private func catalog() throws -> Catalog { try TestFixtures.decode("a2ui-catalog") }
 
-    @Test func registryPlusPendingPart6IsTheCatalog() throws {
+    @Test func registryIsTheCatalog() throws {
         let names = Set(try catalog().components)
         let registered = Set(A2uiRegistry.renderers.keys)
-        #expect(registered.isDisjoint(with: A2uiRegistry.pendingPart6), "registered and pending: \(registered.intersection(A2uiRegistry.pendingPart6).sorted())")
-        #expect(registered.union(A2uiRegistry.pendingPart6).subtracting(names).sorted() == [], "not in the catalog")
-        #expect(names.subtracting(registered).subtracting(A2uiRegistry.pendingPart6).sorted() == [], "no renderer")
-    }
-
-    @Test func pendingPart6HoldsTheFortyTwoLaterNames() throws {
-        #expect(A2uiRegistry.pendingPart6.count == 42)
-        #expect(A2uiRegistry.pendingPart6.isSubset(of: Set(try catalog().components)))
+        #expect(registered.subtracting(names).sorted() == [], "not in the catalog")
+        #expect(names.subtracting(registered).sorted() == [], "no renderer")
+        #expect(names.count == 101)
     }
 
     @Test func everyIconHasAnExplicitSymbol() throws {

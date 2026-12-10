@@ -133,6 +133,50 @@
         }
       }
     },
+    "a2ui_gallery_load_remote": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load %1$@ remote images"
+          }
+        }
+      }
+    },
+    "a2ui_gallery_load_remote_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load 1 remote image"
+          }
+        }
+      }
+    },
+    "a2ui_gallery_more_hosts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ", +%1$@ hosts"
+          }
+        }
+      }
+    },
+    "a2ui_gallery_more_hosts_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ", +1 host"
+          }
+        }
+      }
+    },
     "a2ui_hide_agents": {
       "extractionState": "manual",
       "localizations": {

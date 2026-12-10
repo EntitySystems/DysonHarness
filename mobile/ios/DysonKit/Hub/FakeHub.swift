@@ -80,6 +80,8 @@ final class FakeHub {
             return pendingQuestions(sid)
         case "GetToolCall":
             return try toolCall(sid, turnId: text(1) ?? "", callId: text(2) ?? "")
+        case "GetPipelineCard":
+            return Self.pipelineCard
         case "SubmitA2uiAction":
             try submitA2uiAction(sid, turnId: text(1) ?? "", surfaceId: text(2) ?? "", model: a.indices.contains(4) ? a[4] : .null)
             return .object(["ok": .bool(true)])
@@ -200,7 +202,7 @@ final class FakeHub {
                 // Before mt-6 so the newest turn (the feed's landing spot in UI tests) stays the S7 question card.
                 a2uiFormTurn(),
                 turn("mt-6", text: "I need a decision before continuing.", started: Self.at(8), completed: Self.at(9), question: branch),
-            ]
+            ] + (ProcessInfo.processInfo.arguments.contains("-DysonFakeDashboard") ? [a2uiDashboardTurn()] : [])
         }
         let first = turn("ct-1", instruction: "List the failing tests", text: "Two tests fail:\n\n- `RetryTests.Backoff`\n- `HubTests.Reconnect`",
                          started: Self.at(10), completed: Self.at(12), tools: 3,
@@ -374,6 +376,49 @@ final class FakeHub {
             ]),
         ]
     }
+
+    /// `-DysonFakeDashboard` (screenshots only, so UI tests keep landing on the question card): a Part 6 surface with data,
+    /// chart, table and Dyson components as the newest turn.
+    private func a2uiDashboardTurn() -> Obj {
+        func c(_ id: String, _ component: String, _ props: Obj = [:]) -> JSONValue {
+            .object(props.merging(["id": .string(id), "component": .string(component)]) { a, _ in a })
+        }
+        func point(_ x: String, _ y: Int) -> JSONValue { .object(["x": .string(x), "y": .int(Int64(y))]) }
+        func stat(_ label: String, _ value: String) -> JSONValue { .object(["label": .string(label), "value": .string(value)]) }
+        let components: [JSONValue] = [
+            c("root", "Column", ["children": .array(["title", "stats", "chart", "progress", "table", "tags", "agents", "pipeline"].map { JSONValue.string($0) }), "gap": .int(2)]),
+            c("title", "Text", ["text": .string("Build dashboard"), "variant": .string("h3")]),
+            c("stats", "StatGroup", ["items": .array([stat("Tests", "452"), stat("Failures", "0"), stat("Coverage", "81%")])]),
+            c("chart", "BarChart", ["title": .string("Tests per part"), "data": .array([point("P1", 120), point("P2", 84), point("P3", 96), point("P4", 61), point("P5", 91)])]),
+            c("progress", "Progress", ["value": .int(72), "label": .string("Plan 478")]),
+            c("table", "Table", ["columns": .array([.string("Group"), .object(["label": .string("Components"), "align": .string("end")])]),
+                                  "rows": .array([.array([.string("Data"), .int(13)]), .array([.string("Charts"), .int(7)]), .array([.string("Media"), .int(8)])])]),
+            c("tags", "TagList", ["tags": .array([.string("ios"), .string("a2ui"), .string("part-6")])]),
+            c("agents", "SubagentTasks", ["agentId": .int(3)]),
+            c("pipeline", "PipelineRun", ["runId": .int(12)]),
+        ]
+        return [
+            "id": .string("mt-8"), "kind": .string("DisplayInfo"), "assistantText": .string("Here is the build dashboard."),
+            "startedUtc": .string(Self.at(10)), "completedUtc": .string(Self.at(10)), "toolCallCount": .int(0),
+            "a2ui": .object(["surfaceId": .string("dashboard"), "revision": .int(1), "components": .array(components), "dataModel": .object([:])]),
+        ]
+    }
+
+    /// C36 snapshot for the dashboard's PipelineRun (the shape of hub-pipeline-card.json).
+    private static let pipelineCard: JSONValue = .object([
+        "isActive": .bool(false),
+        "groups": .array([.object([
+            "run": .object(["runId": .int(12), "header": .string("CI #345"), "title": .string("iOS Part 6"), "meta": .string("dev-bleeding-edge · 1a2b3c4 · push"),
+                            "stateLabel": .string("Success"), "stateClass": .string("success"), "isRunning": .bool(false), "isActive": .bool(false)]),
+            "jobs": .array([
+                .object(["id": .int(101), "name": .string("build"), "stateLabel": .string("Success"), "stateClass": .string("success"),
+                         "isRunning": .bool(false), "isActive": .bool(false), "duration": .string("1m 12s")]),
+                .object(["id": .int(102), "name": .string("test"), "stateLabel": .string("Success"), "stateClass": .string("success"),
+                         "isRunning": .bool(false), "isActive": .bool(false), "duration": .string("4m 3s")]),
+            ]),
+            "hiddenJobs": .int(0),
+        ])]),
+    ])
 
     private var a2uiAnswered = false
 

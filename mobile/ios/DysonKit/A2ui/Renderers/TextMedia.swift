@@ -1,6 +1,8 @@
 import SwiftUI
 
-// Text-group views that stand in for media: Tooltip, VideoEmbed, ImageGrid, ImageGallery. Nothing here loads a url or a file.
+// Text-group views that stand in for media: Tooltip, VideoEmbed, ImageGrid, ImageGallery. Nothing here builds a url or a path:
+// ImageGallery loads work-dir images only through `ctx.loadImage` with the server's `@media` token, and remote https images only
+// through `ChatImageLoader` after the user's consent tap.
 
 /// Long-press shows the tip in a small popover (no hover on a phone); VoiceOver reads it as the hint.
 struct A2uiTooltip: View {
@@ -108,25 +110,54 @@ struct A2uiImageGrid: View {
     }
 }
 
-/// ImageGallery: one slide at a time (title band, caption, Previous / "n / N" / Next clamped, swipe). Every slide is a placeholder
-/// here: urls are never fetched and work-dir paths are not loaded yet. ponytail: `@media` images, the remote-consent button and the
-/// full-screen viewer are Part 6 (plan 478); the height is clamped to 120...400 pt instead of 60% of the screen.
+/// ImageGallery: one slide at a time (title band, caption, Previous / "n / N" / Next clamped, swipe). Work-dir paths load through
+/// the component-level `@media` map (C37, `ctx.loadImage`; a `@mediaError` entry shows its text); public https urls load only after
+/// one "Load N remote images" tap per gallery (consent covers the hosts named on the button; a new remote set asks again). A tap on
+/// a loaded picture opens the full-screen viewer on that slide. ponytail: the height is clamped to 120...480 pt instead of 60% of
+/// the screen height (no screen size without a GeometryReader around the feed).
 struct A2uiImageGallery: View {
     let node: A2uiNode
     @State private var page = 0
+    @State private var consentedKey: String?
+    @State private var viewer: A2uiViewerStart?
+
+    /// One slide's content (inline and in the viewer): an error text, a placeholder tile, or a picture with its load.
+    private func content(_ item: A2uiGalleryItem, consented: Bool) -> A2uiViewerPage.Content {
+        if item.raw.isEmpty { return .error(L("a2ui_image_failed")) }
+        if item.isUrl {
+            guard consented, A2uiMediaMath.isLoadableUrl(item.raw) else { return .note(item.name, A2uiTextMath.host(item.raw)) }
+            let raw = item.raw
+            return .picture(key: raw, load: { await ChatImageLoader.load(raw) })
+        }
+        if let e = A2uiMediaMath.mediaError(node.props, key: item.raw) { return .error(e) }
+        guard let media = A2uiMediaMath.media(node.props, key: item.raw) else { return .note(item.name, "") }
+        let ctx = node.ctx, path = item.raw
+        return .picture(key: path + "|" + (media.etag ?? media.token), load: { await ctx.loadImage(path, media) })
+    }
 
     var body: some View {
         let items = node.mediaElements(max: 50).map(item)
         let title = node.string("title")
+        let remote = items.filter { A2uiMediaMath.isLoadableUrl($0.raw) }
+        let remoteKey = remote.map(\.raw).joined(separator: "\n")
+        let consented = !remote.isEmpty && consentedKey == remoteKey
         if items.isEmpty {
             Text(L("a2ui_no_images")).font(.footnote).foregroundStyle(.secondary)
         } else {
             let index = min(max(page, 0), items.count - 1)
             let cur = items[index]
-            let height = CGFloat(min(max(node.number("height") ?? 320, 120), 400))
+            let height = CGFloat(min(max(node.number("height") ?? 320, 120), 480))
             VStack(alignment: .leading, spacing: 4) {
                 if !title.isBlank { Text(verbatim: title).font(.subheadline.weight(.semibold)) }
-                slide(cur)
+                if !remote.isEmpty && !consented {
+                    Button(A2uiMediaMath.remoteLabel(count: remote.count, hosts: A2uiMediaMath.remoteHosts(items))) {
+                        consentedKey = remoteKey
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("a2ui:ImageGallery.loadRemote")
+                }
+                slide(cur, content(cur, consented: consented)) { viewer = A2uiViewerStart(id: index) }
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -142,6 +173,15 @@ struct A2uiImageGallery: View {
                 if items.count > 1 { nav(index, items.count) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .fullScreenCover(item: $viewer) { start in
+                A2uiImageViewer(
+                    pages: items.map { A2uiViewerPage(content: content($0, consented: consented), name: $0.name, title: $0.title, caption: $0.caption) },
+                    page: min(max(start.id, 0), items.count - 1)
+                ) { last in
+                    viewer = nil
+                    page = last
+                }
+            }
         }
     }
 
@@ -153,15 +193,31 @@ struct A2uiImageGallery: View {
         return A2uiTextMath.galleryItem(string: nil, fields: fields)
     }
 
-    @ViewBuilder private func slide(_ item: A2uiGalleryItem) -> some View {
-        if item.raw.isEmpty {
-            Text(L("a2ui_image_failed")).font(.footnote).foregroundStyle(.red).padding(12)
-        } else {
+    @ViewBuilder private func slide(_ item: A2uiGalleryItem, _ content: A2uiViewerPage.Content, onOpen: @escaping () -> Void) -> some View {
+        switch content {
+        case .error(let text):
+            Text(verbatim: text).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center).padding(12)
+        case .note(let title, let sub):
+            A2uiImagePlaceholder(title: title, caption: sub).padding(12).frame(maxHeight: .infinity)
+        case .picture(let key, let load):
+            A2uiAsyncImage(key: key, load: load) { state in
+                switch state {
+                case .loading:
+                    ProgressView().accessibilityLabel(L("common_loading"))
+                case .failed:
+                    Text(L("a2ui_image_failed")).font(.footnote).foregroundStyle(.secondary)
+                case .done(let img):
+                    picture(item, img, onOpen: onOpen)
+                }
+            }
+        }
+    }
+
+    private func picture(_ item: A2uiGalleryItem, _ img: UIImage, onOpen: @escaping () -> Void) -> some View {
+        Button(action: onOpen) {
             ZStack(alignment: .bottom) {
-                A2uiImagePlaceholder(title: item.name, caption: item.isUrl ? A2uiTextMath.host(item.raw) : "")
-                    .padding(12)
-                    .frame(maxHeight: .infinity)
-                if !item.title.isEmpty && item.title != item.name {
+                Image(uiImage: img).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !item.title.isBlank {
                     Text(verbatim: item.title)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
@@ -175,6 +231,9 @@ struct A2uiImageGallery: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: item.name))
+        .accessibilityIdentifier("a2ui:ImageGallery.image")
     }
 
     private func step(_ delta: Int, _ index: Int, _ count: Int) {

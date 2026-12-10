@@ -9,6 +9,8 @@ import Security
 ///   -DysonFakeNotif ask   the notification permission reads "never asked" (S4.d shows; Allow turns it on without a system
 ///       alert). Default: on (no S4.d). Fake mode never touches UNUserNotificationCenter.
 ///   -DysonFakePanel agents|plans|questions|plan   with `meta`: open the S10 panel on that tab, or plan 14's S10.f sheet
+///   -DysonFakeDashboard   with `meta`: an A2UI dashboard surface (StatGroup, BarChart, Table, SubagentTasks, PipelineRun…)
+///       becomes the newest turn (screenshots; read by `FakeHub`)
 /// The fake hub (`FakeHub`) is stateful: Meta root `meta-<dirId>` with every row kind, classic `s-fix-ci` (busy, 2 queued) and
 /// `s-plan`; a prompt sent while idle runs ~6 s then answers, while busy it is queued; Stop (`CancelPrompt`) ends the running turn only (queued turns stay
 /// queued and the next one starts, as on the desktop).
