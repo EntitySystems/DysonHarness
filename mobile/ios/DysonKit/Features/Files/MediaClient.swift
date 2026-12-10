@@ -30,6 +30,9 @@ nonisolated struct MediaClient: Sendable {
         return try await transport.send(req)
     }
 
+    /// Lets running requests finish, then frees a pinned session (it retains its delegate until invalidated).
+    func invalidate() { (transport as? PinnedMediaTransport)?.session.finishTasksAndInvalidate() }
+
     /// A client over a session pinned to `endpoint.fingerprint`.
     static func live(endpoint: HostEndpoint, bearer: String) -> MediaClient {
         MediaClient(endpoint: endpoint, bearer: bearer, transport: PinnedMediaTransport(delegate: PinnedSessionDelegate(pin: endpoint.fingerprint)))
@@ -55,7 +58,7 @@ private nonisolated struct PinnedMediaTransport: HttpTransport {
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // ponytail: the session retains its delegate until the process ends; the supervisor keeps one client per host and token.
+        // The session retains its delegate until `MediaClient.invalidate` (the supervisor calls it when it drops the client).
         self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         self.delegate = delegate
     }

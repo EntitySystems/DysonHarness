@@ -27,6 +27,14 @@ private nonisolated final class MemoryImages: @unchecked Sendable {
     func clear() { cache.removeAllObjects() }
 }
 
+/// Bumped by every wipe of a directory: a fetch that started before one must not write its picture back.
+private nonisolated final class WipeGeneration: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Int] = [:]
+    func current(_ dir: URL) -> Int { lock.withLock { values[dir.standardizedFileURL.path, default: 0] } }
+    func bump(_ dir: URL) { lock.withLock { values[dir.standardizedFileURL.path, default: 0] += 1 } }
+}
+
 /// Phone cache of the PC's 1080 px image renditions (C32), in `cachesDirectory/work-images`. The file name is
 /// sha256(hostId|workDirectoryId|relativePath|etag) + `.jpg` / `.webp`, so a changed file (new etag) never hits an old entry; it
 /// only orphans it until LRU eviction. A hit (memory, else disk) makes no request and touches the file's modification date. A miss
@@ -38,6 +46,7 @@ final class WorkImageCache {
     nonisolated static let maxBytes = 8 << 20
     nonisolated static let defaultCapBytes = 64 << 20
     nonisolated private static let memory = MemoryImages()
+    nonisolated private static let generation = WipeGeneration()
 
     private let hostId: String
     private let client: () -> MediaClient?
@@ -63,6 +72,7 @@ final class WorkImageCache {
 
     /// Host forget / revoke / 401: deletes every cached file (all hosts) and the decoded images.
     nonisolated static func wipe(directory: URL = defaultDirectory) {
+        generation.bump(directory)
         try? FileManager.default.removeItem(at: directory)
         memory.clear()
     }
@@ -76,20 +86,20 @@ final class WorkImageCache {
 
     func load(workDirectoryId: String, relativePath: String, etag: String, mediaToken: String) async -> WorkImageResult {
         let name = Self.name(hostId: hostId, workDirectoryId: workDirectoryId, relativePath: relativePath, etag: etag)
-        let dir = directory, cap = capBytes, clock = self.now
+        let dir = directory, cap = capBytes, clock = self.now, gen = Self.generation.current(directory)
         if let hit = Self.memory.get(name) {
             await Task.detached { Self.touch(Self.existing(dir, name), clock()) }.value
             return .loaded(hit)
         }
         if case .loaded(let image)? = await Task.detached(operation: { Self.readDisk(dir, name, clock()) }).value {
-            Self.memory.put(image, name)
+            if Self.generation.current(dir) == gen { Self.memory.put(image, name) }
             return .loaded(image)
         }
         guard let client = client() else { return .failed }
         let result = await Task.detached {
-            await Self.fetch(client: client, directory: dir, name: name, etag: etag, mediaToken: mediaToken, capBytes: cap, revalidate: false, now: clock)
+            await Self.fetch(client: client, directory: dir, name: name, etag: etag, mediaToken: mediaToken, capBytes: cap, revalidate: false, now: clock, generation: gen)
         }.value
-        if case .loaded(let image) = result { Self.memory.put(image, name) }
+        if case .loaded(let image) = result, Self.generation.current(dir) == gen { Self.memory.put(image, name) }
         return result
     }
 
@@ -99,7 +109,7 @@ final class WorkImageCache {
     /// `load` passes false: a cold miss would only earn a 304 without a body from the desktop and cost a second round trip.
     nonisolated static func fetch(
         client: MediaClient, directory: URL, name: String, etag: String, mediaToken: String, capBytes: Int, revalidate: Bool,
-        now: @Sendable () -> Date
+        now: @Sendable () -> Date, generation gen: Int? = nil
     ) async -> WorkImageResult {
         var conditional = revalidate
         var retried = false
@@ -126,7 +136,10 @@ final class WorkImageCache {
             case 200..<300:
                 guard data.count <= maxBytes, let image = decode(data) else { return .failed }
                 let ext = (http.value(forHTTPHeaderField: "Content-Type") ?? "").localizedCaseInsensitiveContains("webp") ? "webp" : "jpg"
-                store(data, ext: ext, name: name, directory: directory, capBytes: capBytes, now: now())
+                // ponytail: a wipe between this check and the rename can still leave one file (LRU evicts it later).
+                if gen == nil || gen == generation.current(directory) {
+                    store(data, ext: ext, name: name, directory: directory, capBytes: capBytes, now: now())
+                }
                 return .loaded(image)
             default:
                 return .failed

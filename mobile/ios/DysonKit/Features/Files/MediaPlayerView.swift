@@ -71,7 +71,10 @@ struct MediaPlayerView: View {
                 }
             }
             Button {
-                if playing { player.pause() } else { player.play() }
+                if playing { player.pause(); return }
+                // At the end AVPlayer.play() does nothing: start over.
+                if duration > 0, player.currentTime().seconds >= duration - 0.25 { player.seek(to: .zero) }
+                player.play()
             } label: {
                 Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: 56))
@@ -102,6 +105,9 @@ struct MediaPlayerView: View {
             if !Task.isCancelled { phase = .unplayable }
             return
         }
+        // Playback category: plays with the ring/silent switch on (the default SoloAmbient would mute it).
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         let item = AVPlayerItem(asset: asset)
         let p = AVPlayer(playerItem: item)
         player = p
@@ -119,6 +125,7 @@ struct MediaPlayerView: View {
     }
 
     private func stop() {
+        if player != nil { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         player?.pause()
         loader?.cancel()
         player = nil

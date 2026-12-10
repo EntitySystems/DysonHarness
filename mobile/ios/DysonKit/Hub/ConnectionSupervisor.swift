@@ -217,7 +217,7 @@ final class ConnectionSupervisor {
     private func setState(_ s: ConnState) {
         let changed = s.withoutCountdown != state.withoutCountdown
         state = s
-        if s != .connected { repository = nil; media = nil } // the client is rebuilt on the next `mediaClient` read (new token after a re-pair)
+        if s != .connected { repository = nil; media?.client.invalidate(); media = nil } // the client is rebuilt on the next `mediaClient` read (new token after a re-pair)
         if changed { bus.publish(Topics.connection, .hubConnection(hostId: hostId, state: s, epoch: epoch)) }
     }
 

@@ -156,6 +156,7 @@ private struct ZoomableWorkImage: View {
     @State private var load = ChatImageLoad.loading
     @State private var scale: CGFloat = 1
     @State private var offset: CGSize = .zero
+    @State private var size: CGSize = .zero
     @GestureState private var pinch: CGFloat = 1
     @GestureState private var drag: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -180,6 +181,7 @@ private struct ZoomableWorkImage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .clipped()
         .contentShape(Rectangle())
         .gesture(zoom)
@@ -202,7 +204,7 @@ private struct ZoomableWorkImage: View {
             .updating($pinch) { v, s, _ in s = v.magnification }
             .onEnded { v in
                 scale = min(Self.maxScale, max(1, scale * v.magnification))
-                if scale <= 1 { offset = .zero }
+                offset = clamped(offset)
             }
     }
 
@@ -210,8 +212,13 @@ private struct ZoomableWorkImage: View {
         DragGesture()
             .updating($drag) { v, s, _ in s = v.translation }
             .onEnded { v in
-                offset.width += v.translation.width
-                offset.height += v.translation.height
+                offset = clamped(CGSize(width: offset.width + v.translation.width, height: offset.height + v.translation.height))
             }
+    }
+
+    /// Keeps the zoomed picture over the screen: at most half the extra size each way (zero at 1x).
+    private func clamped(_ o: CGSize) -> CGSize {
+        let mx = size.width * (scale - 1) / 2, my = size.height * (scale - 1) / 2
+        return CGSize(width: min(mx, max(-mx, o.width)), height: min(my, max(-my, o.height)))
     }
 }

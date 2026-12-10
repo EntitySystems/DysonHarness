@@ -219,6 +219,21 @@ struct WorkImageCacheTests {
         #expect(t.requests.count == 2) // neither memory nor disk answered
     }
 
+    @Test func aFetchRunningDuringAWipeIsShownButNotCached() async {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let body = jpeg(red: 0.9)
+        let d = dir
+        let t = FakeTransport { _ in
+            WorkImageCache.wipe(directory: d) // host forgotten while the GET is in flight
+            return .init(status: 200, body: body, headers: ["Content-Type": "image/jpeg"])
+        }
+        let c = cache(t)
+        #expect(isLoaded(await c.load(workDirectoryId: "w", relativePath: "a.jpg", etag: "e1", mediaToken: "tok")))
+        #expect(files().isEmpty)
+        _ = await c.load(workDirectoryId: "w", relativePath: "a.jpg", etag: "e1", mediaToken: "tok")
+        #expect(t.requests.count == 2) // not kept in memory either
+    }
+
     @Test func defaultDirectoryIsWorkImagesInCaches() {
         #expect(WorkImageCache.defaultDirectory.lastPathComponent == "work-images")
         #expect(WorkImageCache.defaultDirectory.path.contains("Caches"))
