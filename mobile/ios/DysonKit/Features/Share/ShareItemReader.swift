@@ -89,7 +89,8 @@ enum ShareItemReader {
     /// ponytail: plain text is put in the message (a `.txt` from Files lands there too); any other data type is a file.
     private static func kind(_ p: NSItemProvider) -> Kind? {
         let types = p.registeredTypeIdentifiers.compactMap { UTType($0) }
-        if let data = types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .plainText) }) {
+        // Text flavours (RTF, HTML, attributed string) conform to .data too: they are text, not a file.
+        if let data = types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) && !$0.conforms(to: .text) }) {
             return .file(data.identifier)
         }
         if types.contains(where: { $0.conforms(to: .fileURL) }) { return .file(UTType.data.identifier) }

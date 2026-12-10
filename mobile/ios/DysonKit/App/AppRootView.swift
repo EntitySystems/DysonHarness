@@ -88,7 +88,8 @@ public struct AppRootView: View {
             for await e in env.bus.subscribe(Topics.notifications) { openTarget(e) }
         }
         .onOpenURL { url in
-            if let e = DeepLink.parse(url) { env.bus.publish(Topics.notifications, e) }
+            // Direct: on a cold start the `.task` subscriber may not exist yet (the bus has no replay).
+            if let e = DeepLink.parse(url) { openTarget(e) }
         }
         .onChange(of: supervisor.state, initial: true) { _, state in
             // Revoked, identity changed or api mismatch replaces everything above S1.
@@ -115,9 +116,7 @@ public struct AppRootView: View {
             case .active:
                 env.bus.publish(Topics.app, AppVisibility(visible: true))
                 supervisor.enterForeground()
-            case .inactive:
-                env.bus.publish(Topics.app, AppVisibility(visible: false))
-            @unknown default: break
+            default: break // .inactive (alerts, Control Center) keeps the screen visible
             }
         }
         .tint(DysonTheme.accent)
@@ -189,6 +188,7 @@ public struct AppRootView: View {
     private var drawerAnimation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.25) }
 
     private func openDrawer(hostId: String, workDir: WorkDirectoryDto) {
+        guard drawer == nil else { return } // the edge pan can fire again under the open drawer
         let model = WorkDirDrawerModel(supervisor: supervisor, currentWorkDirId: workDir.id)
         withAnimation(drawerAnimation) { drawer = Drawer(hostId: hostId, workDir: workDir, model: model) }
     }

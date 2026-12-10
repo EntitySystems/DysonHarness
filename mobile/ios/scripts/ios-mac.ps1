@@ -22,7 +22,7 @@ param(
     [string]$ShotArgs = '-DysonFakeMode',
     [string]$ShotOut = '',
     [string]$MacHost = 'dyson-mac',
-    [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$MacDir = 'dyson-ios'
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*$')][string]$MacDir = 'dyson-ios'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
