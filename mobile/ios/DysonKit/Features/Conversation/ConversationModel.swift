@@ -7,12 +7,16 @@ import Observation
 @Observable @MainActor
 final class ConversationModel {
     static let pageSize = 50
+    /// ponytail: at most 20 agent chips are kept, the oldest drop; upgrade path: a "Show earlier" row if users ask.
+    static let maxAgentChips = 20
 
     let sessionId: String
     let isMetaRoot: Bool
     let workDirName: String?
     /// The session title when the route knew it (a classic session); nil falls back to the agent mode.
     let sessionTitle: String?
+    /// An agent log (a child session opened from the Meta panel): the composer is not offered.
+    let readOnly: Bool
 
     /// The turns and optimistic sends. Mutated through the model's methods; settable only so tests can seed it.
     var store = ConversationStore()
@@ -33,10 +37,18 @@ final class ConversationModel {
     private(set) var submitting: Set<String> = []
     private(set) var questionErrors: Set<String> = []
 
+    /// S6.d7: drones the Meta root started while this screen was alive (live-only, newest last).
+    private(set) var chips: [AgentChip] = []
+    /// S6.d9h: older completed turns whose tool log the user expanded.
+    private(set) var expandedTurnLogs: Set<String> = []
+
     let composer: ComposerModel
     let modelPicker: ModelPickerModel
-    /// S6.d10 file, folder, scratch and plan sheets (Meta root with a known work directory only).
+    /// S6.d10 file, folder and scratch sheets (Meta root with a known work directory only).
     let files: FilesModel?
+    /// S6.d9 expanded rows and their `GetToolCall` details.
+    @ObservationIgnored private(set) lazy var toolLog = ToolLogModel(
+        sessionId: sessionId, repository: { [weak supervisor] in supervisor?.repository }, turns: { [weak self] in self?.store.turns ?? [] })
 
     @ObservationIgnored private let supervisor: ConnectionSupervisor
     @ObservationIgnored private let bus: AppEventBus
@@ -44,8 +56,9 @@ final class ConversationModel {
 
     init(
         supervisor: ConnectionSupervisor, bus: AppEventBus, sessionId: String, isMetaRoot: Bool, workDirName: String?, title: String?,
-        workDirectoryId: String? = nil, newId: @escaping () -> String = { UUID().uuidString }
+        workDirectoryId: String? = nil, readOnly: Bool = false, newId: @escaping () -> String = { UUID().uuidString }
     ) {
+        self.readOnly = readOnly
         self.supervisor = supervisor
         self.bus = bus
         self.sessionId = sessionId
@@ -69,7 +82,11 @@ final class ConversationModel {
     var hasMore: Bool { store.hasMore }
     /// Before the first `SessionStatus`, a trailing unfinished turn is the only busy signal.
     var isBusy: Bool { busy ?? (store.turns.last.map { $0.completedUtc == nil } ?? false) }
-    var feed: [FeedEntry] { Feed.entries(turns: store.turns, pending: store.pending, isMetaRoot: isMetaRoot) }
+    var feed: [FeedEntry] {
+        Feed.entries(
+            turns: store.turns, pending: store.pending, isMetaRoot: isMetaRoot, chips: chips, showToolLog: !isMetaRoot,
+            expandedTurnLogs: expandedTurnLogs)
+    }
     var title: String { conversationTitle(isMetaRoot: isMetaRoot, title: sessionTitle, agentMode: "", workDirName: workDirName) }
     var isEmpty: Bool { store.turns.isEmpty && store.pending.isEmpty }
     /// The empty state needs a finished load; the error state only when nothing is held.
@@ -81,11 +98,34 @@ final class ConversationModel {
     /// topic is made before `GetConversation` so no push between the page and the stream is lost.
     func run() async {
         let events = bus.subscribe(Topics.session(sessionId))
+        // Registered before the first await so a drone started during the load still gets its chip.
+        var startsTask: Task<Void, Never>?
+        if isMetaRoot {
+            let starts = bus.subscribe(Topics.metaAgents(sessionId))
+            startsTask = Task { [weak self] in
+                for await e in starts {
+                    if Task.isCancelled { return }
+                    self?.handle(e)
+                }
+            }
+        }
+        defer { startsTask?.cancel() }
         await resync()
         for await e in events {
             if Task.isCancelled { return }
             handle(e)
         }
+    }
+
+    private func handle(_ e: MetaAgentsEvent) {
+        guard case .started(let sid, let node) = e, sid == sessionId, !chips.contains(where: { $0.id == node.id }) else { return }
+        chips.append(AgentChip(id: node.id, subagentId: node.subagentId, title: node.title, afterTurnId: store.turns.last?.id))
+        if chips.count > Self.maxAgentChips { chips.removeFirst(chips.count - Self.maxAgentChips) }
+    }
+
+    /// S6.d9h header tap: show or hide the calls of an older completed turn.
+    func toggleTurnLog(_ turnId: String) {
+        if !expandedTurnLogs.insert(turnId).inserted { expandedTurnLogs.remove(turnId) }
     }
 
     /// Retry from the error state.
@@ -114,6 +154,7 @@ final class ConversationModel {
     private func apply(_ turns: [TurnDto]) {
         store.apply(turns)
         for t in turns { if let q = t.question { cards[q.id]?.update(q) } }
+        toolLog.turnsChanged(turns)
     }
 
     func resync() async {
@@ -135,7 +176,7 @@ final class ConversationModel {
             return
         }
         error = false
-        Task { await modelPicker.load() }
+        if !readOnly { Task { await modelPicker.load() } } // an agent log has no composer, so no picker
         guard var since = store.catchUpCursor else { return await loadNewest(repo, replace: false) }
         while !Task.isCancelled {
             do {
@@ -161,6 +202,7 @@ final class ConversationModel {
             let r = try await repo.getConversation(sessionId, limit: Self.pageSize)
             if replace { store.replace(with: r.turns, hasMore: r.hasMore) } else { store.apply(r.turns); store.hasMore = r.hasMore }
             for t in r.turns { if let q = t.question { cards[q.id]?.update(q) } }
+            toolLog.turnsChanged(r.turns)
             loading = false
             error = false
             needsResync = false

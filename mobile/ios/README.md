@@ -41,7 +41,7 @@ $pw = <path from WriteSecureDataToFile mac_ssh_password>
 powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile $pw # signed build, install over the app, launch
 ```
 
-- `-DysonFakeMode` runs the app against an in-process fake hub (`Hub/FakeHub.swift`). `-DysonFakeStart <screen>` opens a screen directly: `pairing`, `waiting`, `manual`, `about`, `workdirs` (S4), `sessions` (S5), or `meta` (the Meta root S6 with a markdown transcript, images and an open question). Example: `-ShotArgs '-DysonFakeMode -DysonFakeStart meta'`.
+- `-DysonFakeMode` runs the app against an in-process fake hub (`Hub/FakeHub.swift`). `-DysonFakeStart <screen>` opens a screen directly: `pairing`, `waiting`, `manual`, `about`, `workdirs` (S4), `sessions` (S5), or `meta` (the Meta root S6 with a markdown transcript, images and an open question). With `meta`, `-DysonFakePanel agents|plans|questions|plan` opens the S10 Meta panel on that tab (`plan` opens plan 14's sheet). Example: `-ShotArgs '-DysonFakeMode -DysonFakeStart meta'`.
 - Simulator builds are ad-hoc signed (`CODE_SIGN_IDENTITY=-`), so the app-hosted unit tests keep the Keychain entitlement.
 - `device` / `install` read the login keychain password from stdin (piped from the secret file; never on a command line), unlock the keychain and allow `codesign` to use the key over SSH, then build for `generic/platform=iOS` with automatic signing (`-allowProvisioningUpdates -allowProvisioningDeviceRegistration`, team `HCDTA26Z5A`). `install` runs `xcrun devicectl device install app` (over the existing app: data and Keychain items survive) and `devicectl device process launch --terminate-existing`.
 - The iPhone must be **unlocked** for the install: a locked phone fails with CoreDeviceError 10003 ("The device is currently locked", "developer disk image could not be mounted").
@@ -65,5 +65,7 @@ powershell -File mobile/ios/scripts/ios-mac.ps1 -Action install -PasswordFile $p
 | 2026-12-10 | Install + launch on the iPhone | installed and launched (`-Action install -PasswordFile …`) |
 | 2026-12-10 | Tests (Part 2, plan 474) | 220 pass on iOS 18.4 and 27.0 after two bug-review rounds (197 DysonKit + 23 UI: 7 hosts, 10 navigation, 6 conversation) |
 | — | Part 2 install on the iPhone (S4–S7, S11) | deferred: phone locked overnight; the user runs the device checks |
+| 2026-12-10 | Tests (Part 3, plan 475) | 284 pass on iOS 18.4 and 27.0 after the bug-review fixes (255 DysonKit + 29 UI: adds 6 Meta panel flow tests) |
+| — | Part 3 install on the iPhone (S10, agent logs, tool log, comments) | deferred: phone locked overnight; the plan/chat Comment edit-menu path needs a manual check on the device |
 | — | Live hub upgrade (401 / pin mismatch over `URLSessionWebSocketTask`), real Bonjour, local-network denied card | not run yet: needs a desktop with remote access on the iPhone's network |
 | — | ATS without `NSAllowsLocalNetworking` (connect by raw IP on the iPhone) | not run yet: needs a paired desktop on the device; the key stays |

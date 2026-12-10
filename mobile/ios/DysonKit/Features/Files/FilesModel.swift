@@ -62,18 +62,12 @@ nonisolated struct ScratchState: Equatable, Sendable {
     var scratch: FilesLoad<ScratchFileDto> = .loading
 }
 
-/// The `open_plan:` sheet.
-nonisolated struct PlanState: Equatable, Sendable {
-    var id: Int
-    var plan: FilesLoad<PlanDetailDto> = .loading
-}
-
 nonisolated extension WorkFileDto {
     /// Copy is offered for text kinds with inline text.
     var isTextKind: Bool { text != nil && (kind == "text" || kind == "markdown") }
 }
 
-/// S13 file viewer, S13.dir, S13.scratch and the plan sheet for one work directory (Meta root S6.d10 actions). Plain hub
+/// S13 file viewer, S13.dir and S13.scratch for one work directory (Meta root S6.d10 actions; `open_plan:` goes to `onOpenPlan`). Plain hub
 /// invocations, no bus topic. A file opened from a directory row opens over the directory sheet, which stays underneath.
 @Observable @MainActor
 final class FilesModel {
@@ -81,7 +75,9 @@ final class FilesModel {
     private(set) var file: FileViewerState?
     private(set) var directory: DirectoryState?
     private(set) var scratch: ScratchState?
-    private(set) var plan: PlanState?
+
+    /// `open_plan:<id>`: the owner opens the S10.f plan sheet (the Meta panel's, with Build and comments).
+    @ObservationIgnored var onOpenPlan: (@MainActor (Int) -> Void)?
 
     /// The pinned media client of the connected host (slice A); nil while offline.
     @ObservationIgnored let mediaClient: @MainActor () -> MediaClient?
@@ -106,7 +102,7 @@ final class FilesModel {
         case .openFile(let p): openFile(p)
         case .openFolder(let p): openDirectory(p)
         case .openScratch(let id): openScratch(id)
-        case .openPlan(let id): openPlan(id)
+        case .openPlan(let id): onOpenPlan?(id)
         case .openUrl: break
         }
     }
@@ -117,8 +113,7 @@ final class FilesModel {
         case .openFile(let p): file?.path == p && file?.file.isLoading == true
         case .openFolder(let p): directory?.path == p && directory?.listing.isLoading == true
         case .openScratch(let id): scratch?.id == id && scratch?.scratch.isLoading == true
-        case .openPlan(let id): plan?.id == id && plan?.plan.isLoading == true
-        case .openUrl: false
+        case .openPlan, .openUrl: false
         }
     }
 
@@ -206,24 +201,6 @@ final class FilesModel {
     func closeScratch() {
         tasks["scratch"]?.cancel()
         scratch = nil
-    }
-
-    // MARK: Plan
-
-    func openPlan(_ id: Int) {
-        plan = PlanState(id: id)
-        let wd = workDirectoryId
-        run("plan", { try await $0.getPlan(wd, planId: id) }) { [weak self] r in
-            guard let self, self.plan?.id == id else { return }
-            self.plan?.plan = r
-        }
-    }
-
-    func retryPlan() { if let id = plan?.id { openPlan(id) } }
-
-    func closePlan() {
-        tasks["plan"]?.cancel()
-        plan = nil
     }
 
     // MARK: Helpers

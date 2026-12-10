@@ -66,10 +66,78 @@ final class FakeHub {
         case "GetWorkFile": return try workFile(text(1) ?? "")
         case "ListWorkDirectoryEntries": return listing(text(1) ?? "")
         case "GetScratchFile": return scratchFile(a.indices.contains(1) ? a[1].int ?? 0 : 0)
-        case "GetPlan": return planDetail(a.indices.contains(1) ? a[1].int ?? 0 : 0)
+        case "ListMetaAgents":
+            return Self.agents
+        case "ListPlans":
+            return Self.plans
+        case "GetPlan":
+            guard a.indices.contains(1), let id = a[1].int else { throw HubError.server("unknown_plan") }
+            // Plans outside the panel list (the S6.d10 `open_plan:464` action) get the files-plan detail.
+            guard case .array(let all) = Self.plans, case .object(var plan)? = all.first(where: { $0["id"]?.int == id }) else { return planDetail(id) }
+            plan["markdown"] = .string("# \(plan["title"]?.string ?? "Plan")\n\n## Goal\n\nShip the **Meta panel** on iOS.\n\n- Agents tab\n- Plans tab\n- Questions tab\n")
+            return .object(plan)
+        case "ListPendingQuestions":
+            return pendingQuestions(sid)
+        case "GetToolCall":
+            return try toolCall(sid, turnId: text(1) ?? "", callId: text(2) ?? "")
         default:
             throw HubError.server("not_in_fake_mode")
         }
+    }
+
+    // MARK: Meta panel and tool log
+
+    private static let agents: JSONValue = .object(["agents": .array([
+        .object([
+            "id": .string("ag-1"), "subagentId": .int(3), "agentMode": .string("Meta Agent Drone"), "title": .string("Add the Meta panel"),
+            "status": .string("Active"), "isRunning": .bool(true), "modelLabel": .string("Sonnet 5.5 · Anthropic / claude-sonnet-5-5"),
+            "activity": .string("Editing MetaPanelModel.swift"), "todoDone": .int(2), "todoTotal": .int(5),
+            "children": .array([
+                .object(["id": .string("ag-2"), "subagentId": .int(4), "agentMode": .string("Explore"), "title": .string("Find the plan writers"),
+                         "status": .string("Completed"), "isRunning": .bool(false), "children": .array([])]),
+                .object(["id": .string("ag-3"), "subagentId": .int(5), "agentMode": .string("Drone"), "status": .string("Active"),
+                         "isRunning": .bool(true), "activity": .string("Running the facade tests"), "children": .array([])]),
+            ]),
+        ]),
+        .object(["id": .string("ag-4"), "subagentId": .int(1), "agentMode": .string("Drone"), "title": .string("Typed roster"),
+                 "status": .string("Completed"), "isRunning": .bool(false), "children": .array([])]),
+    ])])
+
+    private static let plans: JSONValue = .array([
+        .object(["id": .int(14), "title": .string("Meta panel on iOS"), "status": .string("Building"), "updatedUtc": .string("2026-12-06T09:40:12Z")]),
+        .object(["id": .int(13), "title": .string("Agent logs"), "status": .string("Draft"), "updatedUtc": .string("2026-12-06T08:15:00Z")]),
+        .object(["id": .int(12), "title": .string("Remote device access"), "status": .string("Completed"), "updatedUtc": .string("2026-12-04T17:02:44Z")]),
+        .object(["id": .int(9), "title": .string("Retired spike"), "status": .string("Stale"), "updatedUtc": .string("2026-11-20T10:00:00Z"),
+                 "archivedUtc": .string("2026-11-28T12:00:00Z")]),
+    ])
+
+    /// C38: the turns of the session that hold an unanswered question.
+    private func pendingQuestions(_ sid: String) -> JSONValue {
+        .array(list(sid).compactMap { t in
+            guard let q = t["question"], q["answer"] == nil, let id = t["id"] else { return nil }
+            return .object(["turnId": id, "message": t["assistantText"] ?? .string(""), "postedUtc": t["startedUtc"] ?? .string(Self.at(0)), "question": q])
+        })
+    }
+
+    /// C27 detail of one call: the listed row plus canned arguments and result.
+    private func toolCall(_ sid: String, turnId: String, callId: String) throws -> JSONValue {
+        guard let t = list(sid).first(where: { $0["id"]?.string == turnId }), let calls = t["toolCalls"]?.array,
+              case .object(var c)? = calls.first(where: { $0["callId"]?.string == callId }) else { throw HubError.server("unknown_call") }
+        c["argumentsJson"] = .string("{\"path\":\"\(c["summary"]?.string ?? "")\",\"stage\":1}")
+        c["result"] = c["resultPreview"]
+        return .object(c)
+    }
+
+    private func calls(_ turnId: String, _ rows: [(String, String, Int, String, String?)]) -> JSONValue {
+        .array(rows.enumerated().map { i, r in
+            var o: Obj = [
+                "callId": .string("\(turnId)-c\(i)"), "name": .string(r.0), "stage": .int(1), "round": .int(Int64(r.2)), "status": .string(r.3),
+                "summary": .string(r.1), "startedUtc": .string(Self.at(10 + i)),
+            ]
+            if r.3 != "Working" { o["completedUtc"] = .string(Self.at(10 + i)) }
+            if let p = r.4 { o["resultPreview"] = .string(p) }
+            return .object(o)
+        })
     }
 
     // MARK: Sessions
@@ -96,7 +164,8 @@ final class FakeHub {
 
     private func turn(
         _ id: String, kind: String = "Normal", instruction: String? = nil, text: String? = nil, started: String, completed: String? = nil,
-        tools: Int = 0, cmid: String? = nil, images: Int = 0, comments: [String] = [], question: JSONValue? = nil
+        tools: Int = 0, cmid: String? = nil, images: Int = 0, comments: [String] = [], question: JSONValue? = nil,
+        toolCalls: JSONValue? = nil, interim: [(Int, String)] = []
     ) -> Obj {
         var t: Obj = ["id": .string(id), "kind": .string(kind), "startedUtc": .string(started), "toolCallCount": .int(Int64(tools))]
         if let instruction { t["instruction"] = .string(instruction) }
@@ -106,6 +175,8 @@ final class FakeHub {
         if images > 0 { t["imageCount"] = .int(Int64(images)) }
         if !comments.isEmpty { t["comments"] = .array(comments.map { JSONValue.string($0) }) }
         if let question { t["question"] = question }
+        if let toolCalls { t["toolCalls"] = toolCalls }
+        if !interim.isEmpty { t["interimTexts"] = .array(interim.map { .object(["round": .int(Int64($0.0)), "text": .string($0.1)]) }) }
         return t
     }
 
@@ -127,8 +198,16 @@ final class FakeHub {
             ]
         }
         let first = turn("ct-1", instruction: "List the failing tests", text: "Two tests fail:\n\n- `RetryTests.Backoff`\n- `HubTests.Reconnect`",
-                         started: Self.at(10), completed: Self.at(12), tools: 3)
-        return sid == "s-fix-ci" ? [first, turn("ct-2", instruction: "Fix them", text: "Looking at RetryTests.Backoff…", started: Self.at(13), tools: 1)] : [first]
+                         started: Self.at(10), completed: Self.at(12), tools: 3,
+                         toolCalls: calls("ct-1", [
+                            ("Grep", "\"Retry\" in src", 0, "Completed", "src/RetryTests.cs:12"),
+                            ("ReadFile", "src/RetryTests.cs", 0, "Completed", "1|using Xunit;"),
+                            ("ShellExecute", "dotnet test", 1, "Failed", "exitCode=1"),
+                         ]), interim: [(0, "Let me look for the retry tests.")])
+        return sid == "s-fix-ci"
+            ? [first, turn("ct-2", instruction: "Fix them", text: "Looking at RetryTests.Backoff…", started: Self.at(13), tools: 1,
+                           toolCalls: calls("ct-2", [("ShellExecute", "dotnet test --filter Backoff", 0, "Working", nil)]))]
+            : [first]
     }
 
     private func list(_ sid: String) -> [Obj] {

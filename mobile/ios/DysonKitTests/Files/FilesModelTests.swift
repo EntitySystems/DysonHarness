@@ -66,15 +66,16 @@ struct FilesModelTests {
         #expect(calls.all == [Call(target: "GetScratchFile", args: [.string("w1"), .int(12)])])
     }
 
-    @Test func planLoadsAndRouteIsLoading() async throws {
-        let (repo, calls) = makeRepo { _, _ in
-            .object(["id": .int(464), "title": .string("Mobile files"), "status": .string("Building"), "updatedUtc": .string("2026-12-07T08:00:00Z"), "markdown": .string("# Plan")])
-        }
+    /// `open_plan:` hands the id to the Meta panel's real plan sheet; this model makes no call and never shows loading.
+    @Test func openPlanRoutesToTheOwner() async throws {
+        let (repo, calls) = makeRepo()
         let m = model(repo)
+        var opened: [Int] = []
+        m.onOpenPlan = { opened.append($0) }
         m.open(.openPlan(464))
-        #expect(m.isLoading(.openPlan(464)) && !m.isLoading(.openPlan(1)))
-        #expect(await eventually { m.plan?.plan.value?.markdown == "# Plan" })
-        #expect(calls.all == [Call(target: "GetPlan", args: [.string("w1"), .int(464)])])
+        #expect(opened == [464] && !m.isLoading(.openPlan(464)))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(calls.all.isEmpty)
     }
 
     @Test func openUrlMakesNoCall() async throws {
@@ -83,7 +84,7 @@ struct FilesModelTests {
         m.open(.openUrl(URL(string: "https://example.com")!))
         #expect(!m.isLoading(.openUrl(URL(string: "https://example.com")!)))
         try await Task.sleep(for: .milliseconds(20))
-        #expect(calls.all.isEmpty && m.file == nil && m.directory == nil && m.scratch == nil && m.plan == nil)
+        #expect(calls.all.isEmpty && m.file == nil && m.directory == nil && m.scratch == nil)
     }
 
     @Test func missingMethodIsUnavailable() async throws {
@@ -92,10 +93,9 @@ struct FilesModelTests {
         m.openFile("a.txt")
         m.openDirectory("")
         m.openScratch(1)
-        m.openPlan(1)
         #expect(await eventually {
             m.file?.file == .failed(.unavailable) && m.directory?.listing == .failed(.unavailable)
-                && m.scratch?.scratch == .failed(.unavailable) && m.plan?.plan == .failed(.unavailable)
+                && m.scratch?.scratch == .failed(.unavailable)
         })
     }
 
