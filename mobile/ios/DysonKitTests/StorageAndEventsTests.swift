@@ -79,14 +79,36 @@ struct KnownHostsStoreTests {
         h = try #require(s.host(id: "h"))
         #expect(h.fingerprint == fp.lowercased() && h.name == "PC2" && h.address == "10.0.0.9" && h.isPaired)
 
+        // A token wipe keeps the host known (paired section) with its pin.
         s.clearPairing(id: "h")
         h = try #require(s.host(id: "h"))
-        #expect(!h.isPaired && h.deviceId == nil && h.fingerprint == fp.lowercased())
+        #expect(h.isPaired && h.deviceId == nil && h.deviceName == nil && h.fingerprint == fp.lowercased())
         #expect(h.endpoint == HostEndpoint(id: "h", address: "10.0.0.9", port: 47101, fingerprint: fp.lowercased()))
 
-        // An unpaired entry is simply replaced.
+        // ...and a later unauthenticated TXT fingerprint never replaces it.
         s.savePendingPin(id: "h", name: "PC3", address: "10.0.0.3", port: 1, fingerprint: String(repeating: "c", count: 64), api: 1)
-        #expect(s.host(id: "h")?.fingerprint == String(repeating: "c", count: 64))
+        h = try #require(s.host(id: "h"))
+        #expect(h.fingerprint == fp.lowercased() && h.name == "PC3" && h.isPaired)
+    }
+
+    @Test func pinnedHostKeepsItsPinUntilRemoved() throws {
+        let (s, d, suite) = try make()
+        defer { d.removePersistentDomain(forName: suite) }
+        let a = String(repeating: "a", count: 64), c = String(repeating: "c", count: 64)
+        s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: a, api: 1)
+        s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: c, api: 1)
+        #expect(s.host(id: "h")?.fingerprint == a)
+        s.remove(id: "h") // Forget / S8.b forget and pair
+        s.savePendingPin(id: "h", name: "PC", address: "10.0.0.2", port: 1, fingerprint: c, api: 1)
+        #expect(s.host(id: "h")?.fingerprint == c)
+    }
+
+    @Test func storedHostsWithoutNewFieldsStillDecode() throws {
+        let (s, d, suite) = try make()
+        defer { d.removePersistentDomain(forName: suite) }
+        let json = #"[{"id":"h","name":"PC","address":"10.0.0.2","port":47100,"fingerprint":"ab","api":1,"pairedUtc":"2026-01-01T00:00:00Z"}]"#
+        d.set(Data(json.utf8), forKey: KnownHostsStore.key)
+        #expect(s.host(id: "h")?.isPaired == true)
     }
 
     @Test func updateRemoveAndCorruptData() throws {

@@ -75,6 +75,10 @@ private final class Wake {
 @Observable @MainActor
 final class ConnectionSupervisor {
     static let unreachableReason = "unreachable"
+    /// `GetServerInfo` must answer within this, or the connection is closed and the loop backs off.
+    static let serverInfoTimeoutMs = 10_000
+    /// Upgrade 401s in a row whose `GET /me` is inconclusive before the loop blocks on `unauthorized` (the token is kept).
+    static let maxUnauthorizedRounds = 3
 
     private(set) var state: ConnState = .idle
     /// Increments on every successful (re)connect, before `state` becomes `connected`; screens resync when it changes.
@@ -101,6 +105,7 @@ final class ConnectionSupervisor {
     @ObservationIgnored private var revoked = false
     @ObservationIgnored private var currentClient: HubClient?
     @ObservationIgnored private var fakeMode = false
+    @ObservationIgnored private var unauthorizedRounds = 0
 
     init(
         bus: AppEventBus,
@@ -256,6 +261,7 @@ final class ConnectionSupervisor {
         defer { if gen == generation { loop = nil } }
         var attempt = 0
         var quick = 0
+        unauthorizedRounds = 0
         wake.clear()
         while gen == generation && !Task.isCancelled {
             if resetBackoff { attempt = 0; quick = 0; resetBackoff = false }
@@ -294,6 +300,9 @@ final class ConnectionSupervisor {
         revoked = false
         let result = await connectAndServe(ep, creds, client, gen: gen)
         if currentClient === client { currentClient = nil }
+        // `.ended` means the events stream finished, which only happens after the client shut down: nothing to close, and no
+        // suspension before `run` publishes `reconnecting` (never `connected` with a repository over a closed client).
+        if case .ended = result { return result }
         await client.close()
         return result
     }
@@ -315,8 +324,14 @@ final class ConnectionSupervisor {
         let repo = RemoteRepository(hostId: ep.id, bus: bus, client: client) { [weak self] in self?.handleRevoked(gen) }
         let startMs = clock.nowMs()
         var dropped = false
+        // A server that never answers `GetServerInfo` must not hold the loop: closing fails the call as `closed` (a backoff).
+        let watchdog = Task { [clock] in
+            guard (try? await clock.sleep(ms: Self.serverInfoTimeoutMs)) != nil else { return }
+            await client.close()
+        }
         do {
             let info = try await repo.getServerInfo()
+            watchdog.cancel()
             if ApiCompatibility.check(serverApi: info.api) != .compatible {
                 block(gen, .incompatible(serverApi: info.api))
                 return .stop
@@ -326,9 +341,11 @@ final class ConnectionSupervisor {
         } catch {
             // The double check is harmless when it cannot run.
         }
+        watchdog.cancel()
         guard gen == generation else { return .stop }
         if !dropped {
             wake.clear() // stale wake-ups must not cut the next wait
+            unauthorizedRounds = 0
             epoch += 1
             repository = repo
             setState(.connected)
@@ -340,7 +357,9 @@ final class ConnectionSupervisor {
         return .ended(livedMs: clock.nowMs() - startMs)
     }
 
-    /// Upgrade 401: `GET /me` tells `revoked` / `invalid_token` (wipe the token, keep the pin) from anything else (retry).
+    /// Upgrade 401: `GET /me` tells `revoked` / `invalid_token` (wipe the token, keep the pin) from a network failure (retry).
+    /// Any other answer (401 with another or no title, 403, 404...) retries, then blocks without wiping after
+    /// `maxUnauthorizedRounds` upgrade 401s in a row.
     private func classifyUnauthorized(_ ep: HostEndpoint, _ creds: StoredCredentials, gen: Int) async -> Attempt {
         let result = await me(ep, creds.token)
         guard gen == generation, !Task.isCancelled else { return .stop }
@@ -354,8 +373,13 @@ final class ConnectionSupervisor {
             return .stop
         case .rateLimited(let s, _):
             return .rateLimited(s)
-        default:
+        case .unreachable, .serverError, .ok:
             return .unreachable
+        default:
+            unauthorizedRounds += 1
+            guard unauthorizedRounds >= Self.maxUnauthorizedRounds else { return .unreachable }
+            block(gen, .unauthorized)
+            return .stop
         }
     }
 

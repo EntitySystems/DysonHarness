@@ -60,8 +60,12 @@ public struct AppRootView: View {
             let route = Route.blocked(hostId: id, reason: reason)
             if path != [route] { path = [route] }
         }
-        .onChange(of: path) { _, path in
+        .onChange(of: path) { old, path in
             if path.isEmpty { hosts.merge() }
+            // Leaving S4 by Back or swipe ends the connection like "Switch desktop"; S8 replacing S4 keeps it for its actions.
+            let onS4 = { (p: [Route]) -> Bool in p.contains { if case .workDirs = $0 { true } else { false } } }
+            let onS8 = { (p: [Route]) -> Bool in p.contains { if case .blocked = $0 { true } else { false } } }
+            if onS4(old), !onS4(path), !onS8(path), supervisor.hostId != nil { supervisor.disconnect(reason: .hosts) }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

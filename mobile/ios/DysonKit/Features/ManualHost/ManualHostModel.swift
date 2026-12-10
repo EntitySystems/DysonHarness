@@ -42,9 +42,13 @@ final class ManualHostModel {
         }
     }
 
-    /// "Fingerprint matches": saves the pin and goes to S3 (or S8.c when the versions differ, F4).
+    /// "Fingerprint matches": saves the pin and goes to S3 (or S8.c when the versions differ, F4). A known host whose pin
+    /// differs goes to S8.b and the store is left alone.
     func confirm() -> Route? {
         guard let f = found else { return nil }
+        if let known = env.hosts.host(id: f.info.id), !Fingerprint.matches(f.fingerprint, known.fingerprint) {
+            return .blocked(hostId: f.info.id, reason: .identityChanged)
+        }
         if let gate = BlockReason.gate(serverApi: f.info.api) { return .blocked(hostId: f.info.id, reason: gate) }
         env.hosts.savePendingPin(id: f.info.id, name: f.info.name, address: f.address, port: f.port, fingerprint: f.fingerprint, api: f.info.api)
         return .pairing(hostId: f.info.id)

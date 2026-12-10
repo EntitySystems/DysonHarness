@@ -1,8 +1,9 @@
 import Foundation
 import os
 
-/// A desktop the user pinned or paired. `fingerprint` is the pin (lowercase hex) and is never replaced silently: a host paired
-/// once keeps its pin until Forget. The token itself lives in `TokenStore`.
+/// A desktop the user pinned or paired. `fingerprint` is the pin (lowercase hex) and is never replaced silently: a known host
+/// keeps its pin until Forget (or S8.b forget and pair). The token itself lives in `TokenStore`; `isPaired` means "paired
+/// once" and survives a token wipe.
 nonisolated struct KnownHost: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var name: String
@@ -42,10 +43,10 @@ nonisolated final class KnownHostsStore: @unchecked Sendable { // UserDefaults i
         }
     }
 
-    /// Remembers a host and its pin before pairing. A host that was paired keeps its pin; an unpaired entry is overwritten.
+    /// Remembers a host and its pin before pairing. A known host keeps its pin (only its name, address and api change).
     func savePendingPin(id: String, name: String, address: String, port: Int, fingerprint: String, api: Int) {
         update { hosts in
-            if let i = hosts.firstIndex(where: { $0.id == id && $0.isPaired }) {
+            if let i = hosts.firstIndex(where: { $0.id == id }) {
                 hosts[i].name = name; hosts[i].address = address; hosts[i].port = port; hosts[i].api = api
             } else {
                 hosts.removeAll { $0.id == id }
@@ -70,10 +71,10 @@ nonisolated final class KnownHostsStore: @unchecked Sendable { // UserDefaults i
         }
     }
 
-    /// Token wiped (revoked / invalid) but the pin is kept: back to "pinned, not paired".
+    /// Token wiped (revoked / invalid): the device is gone, the host stays known (paired section) with its pin.
     func clearPairing(id: String) {
         update { hosts in
-            if let i = hosts.firstIndex(where: { $0.id == id }) { hosts[i].deviceId = nil; hosts[i].deviceName = nil; hosts[i].pairedUtc = nil }
+            if let i = hosts.firstIndex(where: { $0.id == id }) { hosts[i].deviceId = nil; hosts[i].deviceName = nil }
         }
     }
 

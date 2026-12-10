@@ -76,6 +76,50 @@ struct HostsModelTests {
         #expect(saved?.address == "10.0.0.5" && saved?.fingerprint == fpA && saved?.isPaired == false)
     }
 
+    @Test func wipedHostStaysKnownAndPairsAgainWithItsPin() async {
+        let env = makeTestEnv()
+        env.hosts.savePendingPin(id: "h", name: "H", address: "a", port: 1, fingerprint: fpA, api: 1)
+        env.hosts.markPaired(id: "h", deviceId: "d", deviceName: "n")
+        LiveCredentials(tokens: env.tokens, hosts: env.hosts).wipe(hostId: "h") // revoked / invalid_token
+        let model = HostsModel(env: env, supervisor: env.makeSupervisor())
+
+        // Offline: still listed under Paired; the tap pairs again over the kept pin.
+        #expect(model.paired.map(\.id) == ["h"] && model.paired[0].online == false)
+        #expect(await model.open(model.paired[0]) == .pairing(hostId: "h"))
+        // Online with another certificate: identity changed, never listed under "On this network", pin untouched.
+        model.apply(Discovery(hosts: [discovered("h", fp: fpB)], status: .ready))
+        #expect(model.paired.map(\.identityChanged) == [true] && model.onNetwork.isEmpty)
+        #expect(await model.open(model.paired[0]) == .blocked(hostId: "h", reason: .identityChanged))
+        #expect(env.hosts.host(id: "h")?.fingerprint == fpA)
+    }
+
+    @Test func discoveredHostWithAnotherPinIsIdentityChanged() async {
+        let env = makeTestEnv()
+        env.hosts.savePendingPin(id: "h", name: "H", address: "a", port: 1, fingerprint: fpA, api: 1) // pinned, never paired
+        let model = HostsModel(env: env, supervisor: env.makeSupervisor())
+        #expect(await model.open(discovered("h", fp: fpB)) == .blocked(hostId: "h", reason: .identityChanged))
+        #expect(env.hosts.host(id: "h")?.fingerprint == fpA && env.hosts.host(id: "h")?.address == "a")
+        #expect(await model.open(discovered("h", fp: fpA)) == .pairing(hostId: "h"))
+    }
+
+    @Test func manualEntryWithAnotherPinIsIdentityChanged() async {
+        var env = makeTestEnv()
+        let probed = fpB
+        env.probe = { _, _ in .ok(info: InfoDto(id: "h", name: "H", ver: "1.0", api: Contract.apiMajor, fingerprint: probed), fingerprint: probed) }
+        env.hosts.savePendingPin(id: "h", name: "H", address: "a", port: 1, fingerprint: fpA, api: 1)
+        env.hosts.markPaired(id: "h", deviceId: "d", deviceName: "n")
+        let model = ManualHostModel(env: env)
+        model.host = "10.0.0.7"
+        await model.connect()
+        #expect(model.confirm() == .blocked(hostId: "h", reason: .identityChanged))
+        let h = env.hosts.host(id: "h")
+        #expect(h?.fingerprint == fpA && h?.address == "a" && h?.isPaired == true)
+
+        env.hosts.remove(id: "h")
+        #expect(model.confirm() == .pairing(hostId: "h"))
+        #expect(env.hosts.host(id: "h")?.fingerprint == fpB)
+    }
+
     @Test func unresolvableHostStaysOnHosts() async {
         let env = makeTestEnv(resolve: { _ in nil })
         let model = HostsModel(env: env, supervisor: env.makeSupervisor())

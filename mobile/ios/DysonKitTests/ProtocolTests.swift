@@ -147,4 +147,12 @@ struct ContractTests {
         #expect(Contract.sanitizeDeviceName(String(repeating: "x", count: 65)) == nil)
         #expect(Contract.sanitizeDeviceName(String(repeating: "x", count: 64)) != nil)
     }
+
+    @Test func deviceNameLengthIsCountedInUtf16LikeTheServer() {
+        #expect(Contract.sanitizeDeviceName(String(repeating: "😀", count: 32)) != nil) // 64 UTF-16 units
+        #expect(Contract.sanitizeDeviceName(String(repeating: "😀", count: 33)) == nil) // 66 units, 33 characters
+        let family = "👨‍👩‍👧‍👦" // 1 character, 11 UTF-16 units
+        #expect(Contract.sanitizeDeviceName(String(repeating: family, count: 6)) == nil)
+        #expect(Contract.sanitizeDeviceName(String(repeating: family, count: 5)) != nil)
+    }
 }

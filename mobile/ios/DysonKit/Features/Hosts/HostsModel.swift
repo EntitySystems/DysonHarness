@@ -83,12 +83,16 @@ final class HostsModel {
         return env.tokens.load(hostId: h.id) != nil ? .workDirs(hostId: h.id) : .pairing(hostId: h.id)
     }
 
-    /// Tap on a discovered row: incompatible -> S8.c; otherwise remember its pin and go to S3. Nil when it cannot be reached.
+    /// Tap on a discovered row: incompatible -> S8.c; a known pin it does not match -> S8.b; otherwise remember its pin and go
+    /// to S3. Nil when it cannot be reached.
     func open(_ host: DiscoveredHost) async -> Route? {
         unreachable = nil
         guard host.compatible, let fp = host.fp, let api = host.api else {
             // An api mismatch says which side to update; a missing tls/fp means this desktop cannot be paired yet.
             return .blocked(hostId: host.id, reason: BlockReason.gate(serverApi: host.api) ?? .updateDesktop)
+        }
+        if let known = env.hosts.host(id: host.id), !Fingerprint.matches(fp, known.fingerprint) {
+            return .blocked(hostId: host.id, reason: .identityChanged)
         }
         busyId = host.id
         defer { busyId = nil }

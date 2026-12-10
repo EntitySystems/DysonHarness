@@ -57,6 +57,40 @@ struct PairingModelTests {
         #expect(await eventually { m.state == .cancelled })
     }
 
+    @Test func doubleRequestCreatesOneTicket() async {
+        let t = transport(poll: #"{"status":"pending"}"#)
+        let env = makeTestEnv(transport: t)
+        env.hosts.savePendingPin(id: "h", name: "Desk", address: "10.0.0.2", port: 47100, fingerprint: String(repeating: "ab", count: 32), api: 1)
+        let m = PairingModel(env: env, host: env.hosts.host(id: "h")!, deviceName: "Phone", clock: FakeClock(blocking: true))
+        let first = Task { await m.request() }
+        let second = Task { await m.request() } // double tap, or keyboard Go + button
+        await first.value
+        await second.value
+        await m.request() // while the ticket is pending
+        #expect(await eventually { if case .waiting = m.state { true } else { false } })
+        #expect(t.requests.filter { $0.httpMethod == "POST" }.count == 1)
+        await m.leave()
+    }
+
+    @Test func requestAgainCancelsTheOldClient() async {
+        let t = FakeTransport { req in
+            switch req.httpMethod {
+            case "POST": .json(200, #"{"ticketId":"\#(Self.ticket)","pairingCode":"482913","pollAfterMs":1000,"expiresInMs":300000}"#)
+            case "GET": .json(500, "")
+            default: .json(204, "")
+            }
+        }
+        let env = makeTestEnv(transport: t)
+        let m = model(env)
+        await m.request()
+        #expect(await eventually { m.state == .failed })
+        await m.request() // "Request again": the old ticket is deleted, one new one is created
+        #expect(await eventually { t.requests.contains { $0.httpMethod == "DELETE" } })
+        #expect(await eventually { t.requests.filter { $0.httpMethod == "POST" }.count == 2 })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(t.requests.filter { $0.httpMethod == "POST" }.count == 2)
+    }
+
     @Test func invalidDeviceNameDoesNotRequest() async {
         let t = transport(poll: #"{"status":"pending"}"#)
         let env = makeTestEnv(transport: t)

@@ -16,6 +16,7 @@ final class PairingModel {
     @ObservationIgnored private let clock: any AppClock
     @ObservationIgnored private var client: PairingClient?
     @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var feed: AsyncStream<PairingStateMachine.State>.Continuation?
 
     static var defaultDeviceName: String { "\(UIDevice.current.model) (Dyson Remote)" }
 
@@ -37,14 +38,27 @@ final class PairingModel {
     }
 
     /// "Request access" and "Request again": a fresh client with the current device name.
+    /// The guard and `state = .requesting` run before any await: a double tap, Go + button or a queued "Request again" sees
+    /// the request in flight and makes no second ticket.
     func request() async {
-        guard let name = Contract.sanitizeDeviceName(deviceName), !isRequesting else { return }
+        guard let name = Contract.sanitizeDeviceName(deviceName) else { return }
+        switch state {
+        case .requesting, .rateLimited, .waiting, .accepted: return
+        default: break
+        }
         listener?.cancel()
+        feed?.finish()
+        if let old = client { Task { await old.cancel() } }
         let (stream, continuation) = AsyncStream.makeStream(of: PairingStateMachine.State.self)
+        feed = continuation
         let client = env.makePairingClient(host: host, deviceName: name, clock: clock) { continuation.yield($0) }
         self.client = client
+        state = .requesting
         listener = Task { [weak self] in
-            for await s in stream { self?.apply(s) }
+            for await s in stream {
+                guard !Task.isCancelled else { return } // a replaced client's buffered states are dropped
+                self?.apply(s)
+            }
         }
         await client.start()
     }

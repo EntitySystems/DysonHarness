@@ -40,7 +40,8 @@ actor HubClient {
     private let channel: any WebSocketChannel
     private let clock: any AppClock
 
-    private var pending: [String: CheckedContinuation<JSONValue?, any Error>] = [:]
+    /// One-element streams: registered before the frame is sent, so a completion that arrives during the send is buffered.
+    private var pending: [String: AsyncThrowingStream<JSONValue?, any Error>.Continuation] = [:]
     private var handshake: CheckedContinuation<Void, any Error>?
     private var nextId = 0
     private var ready = false
@@ -101,11 +102,12 @@ actor HubClient {
         } catch {
             throw HubError.decoding
         }
-        // ponytail: a cancelled caller still waits for the completion; calls are short and the connection close fails them all.
-        return try await withCheckedThrowingContinuation { c in
-            pending[id] = c
-            Task { await self.transmit(frame) }
-        }
+        let (result, slot) = AsyncThrowingStream<JSONValue?, any Error>.makeStream()
+        pending[id] = slot
+        await transmit(frame) // in call order; a failed send shuts down, which fails `slot`
+        // ponytail: a cancelled caller gets `closed`; its entry stays until the completion or the connection close.
+        for try await value in result { return value }
+        throw HubError.closed
     }
 
     func invoke<T: Decodable & Sendable>(_ target: String, _ arguments: [JSONValue] = [], as type: T.Type = T.self) async throws -> T {
@@ -159,7 +161,7 @@ actor HubClient {
             out.yield(.push(target: target, arguments: arguments))
         case .completion(let id, let result, let error):
             guard let c = pending.removeValue(forKey: id) else { return }
-            if let error { c.resume(throwing: HubError.server(error)) } else { c.resume(returning: result) }
+            if let error { c.finish(throwing: HubError.server(error)) } else { c.yield(result); c.finish() }
         case .ping:
             break
         case .close(let error):
@@ -192,7 +194,7 @@ actor HubClient {
         channel.close()
         handshake?.resume(throwing: handshakeError)
         handshake = nil
-        for c in pending.values { c.resume(throwing: HubError.closed) }
+        for c in pending.values { c.finish(throwing: HubError.closed) }
         pending = [:]
         out.yield(.closed(reason))
         out.finish()

@@ -28,7 +28,6 @@ unlock_keychain() {
     return 0
   fi
   security unlock-keychain -p "$pw" "$KEYCHAIN"
-  security set-keychain-settings -t 3600 "$KEYCHAIN"
   # Lets codesign use the private keys without a GUI prompt over SSH.
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$KEYCHAIN" >/dev/null 2>&1 || true
   pw=""

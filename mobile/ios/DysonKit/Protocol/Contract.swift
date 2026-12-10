@@ -31,10 +31,11 @@ nonisolated enum Contract {
         }
     }
 
-    /// C4: control and bidi characters are stripped, the result is trimmed and must be 1-64 characters; nil otherwise.
+    /// C4: control and bidi characters are stripped, the result is trimmed and must be 1-64 UTF-16 code units (the server
+    /// counts .NET string length); nil otherwise.
     static func sanitizeDeviceName(_ raw: String) -> String? {
         let cleaned = String(String.UnicodeScalarView(raw.unicodeScalars.filter { !isStripped($0) }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (1...maxDeviceNameLength).contains(cleaned.count) ? cleaned : nil
+        return (1...maxDeviceNameLength).contains(cleaned.utf16.count) ? cleaned : nil
     }
 }

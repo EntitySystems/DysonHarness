@@ -40,11 +40,12 @@ private final class Rig {
 
     func waitFor(_ state: ConnState) async -> Bool { await eventually { self.supervisor.state == state } }
 
-    /// Advances virtual time to each next deadline until `condition` holds. Only for backoff waits (no live hub client).
+    /// Advances virtual time to each next deadline until `condition` holds. Only for backoff waits (no live hub client):
+    /// never while connecting, so the `GetServerInfo` timeout does not fire.
     func pump(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<2000 {
             if condition() { return true }
-            if clock.sleeperCount > 0 { clock.advanceToNext() }
+            if clock.sleeperCount > 0 && supervisor.state != .connecting { clock.advanceToNext() }
             try? await Task.sleep(for: .milliseconds(1))
         }
         return condition()
@@ -139,6 +140,52 @@ struct ConnectionSupervisorTests {
         }
     }
 
+    @Test(arguments: [
+        ApiResult<MeDto>.unauthorized(problem: ProblemDetails(title: "something_else")), .unauthorized(problem: nil),
+        .httpError(code: 403, problem: nil), .notFound,
+    ])
+    func inconclusiveUpgrade401BlocksAfterThreeRoundsWithoutWiping(me: ApiResult<MeDto>) async {
+        let rig = Rig(me: me, fallback: { FakeHubServer(connectError: .upgradeRejected(status: 401, retryAfterS: nil)) })
+        rig.start()
+        #expect(await rig.pump { rig.supervisor.state == .unauthorized })
+        #expect(rig.servers.made.count == ConnectionSupervisor.maxUnauthorizedRounds && rig.meCalls.all.count == 3)
+        #expect(rig.creds.wiped.isEmpty)
+        #expect(await rig.stayStopped(connections: 3))
+    }
+
+    @Test func upgrade401RoundsResetOnConnect() async throws {
+        let unauthorized: @Sendable () -> FakeHubServer = { FakeHubServer(connectError: .upgradeRejected(status: 401, retryAfterS: nil)) }
+        let rig = Rig([unauthorized(), unauthorized(), FakeHubServer()], me: .unauthorized(problem: nil), fallback: unauthorized)
+        rig.start()
+        #expect(await rig.pump { rig.supervisor.state == .connected })
+        try #require(rig.servers.made.last).serverClose()
+        #expect(await rig.pump { rig.supervisor.state == .unauthorized })
+        #expect(rig.servers.made.count == 6 && rig.creds.wiped.isEmpty) // 2, a connect, then 3 more
+    }
+
+    @Test func upgrade401WithMeUnreachableKeepsBackingOff() async {
+        let rig = Rig(me: .unreachable, fallback: { FakeHubServer(connectError: .upgradeRejected(status: 401, retryAfterS: nil)) })
+        rig.start()
+        #expect(await rig.pumpUntilConnections(6))
+        #expect(rig.supervisor.state != .unauthorized && rig.creds.wiped.isEmpty)
+    }
+
+    @Test func silentServerInfoTimesOutAndBacksOff() async throws {
+        let rig = Rig([FakeHubServer(serverInfo: .silent)])
+        rig.start()
+        let first = await eventually { rig.servers.made.first?.calls.map(\.target) == ["GetServerInfo"] }
+        #expect(first)
+        #expect(await eventually { rig.clock.sleeperCount >= 2 }) // keep-alive and the 10 s timeout
+        rig.clock.advance(ConnectionSupervisor.serverInfoTimeoutMs - 1)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(rig.supervisor.state == .connecting)
+        rig.clock.advance(1)
+        #expect(await rig.waitFor(.reconnecting(attempt: 1, nextInS: 1)))
+        #expect(try #require(rig.servers.made.first).closeCount >= 1 && rig.supervisor.epoch == 0)
+        #expect(await rig.pump { rig.supervisor.state == .connected })
+        #expect(rig.servers.times == [0, 10_500])
+    }
+
     @Test func wipeKeepsThePin() throws {
         let suite = "test.sup.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -148,7 +195,7 @@ struct ConnectionSupervisorTests {
         hosts.markPaired(id: "h1", deviceId: "dev", deviceName: "Phone")
         LiveCredentials(tokens: TokenStore(service: "test.sup.\(UUID().uuidString)"), hosts: hosts).wipe(hostId: "h1")
         let host = hosts.host(id: "h1")
-        #expect(host?.fingerprint == endpoint.fingerprint && host?.isPaired == false)
+        #expect(host?.fingerprint == endpoint.fingerprint && host?.deviceId == nil && host?.isPaired == true) // stays under Paired
     }
 
     @Test func upgrade429AndServerErrorNeverWipe() async {
