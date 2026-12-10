@@ -192,6 +192,8 @@ function enter(host, slot) {
 }
 
 function unload(key, host) {
+    if (host.slot && host.slot.isConnected)
+        hide(host);
     viewers.delete(host.iframe);
     host.el.remove();
     hosts.delete(key);
@@ -217,8 +219,13 @@ export function attach(key, slot, previewUrl, format, path, threeUrl, viewerUrl)
     }
 
     if (!host) {
-        if (hosts.size >= MAX_HOSTS)
-            return false;
+        if (hosts.size >= MAX_HOSTS) {
+            // Hidden hosts (other tabs, released nodes) never block a visible viewer: unload the oldest one.
+            const idle = [...hosts].find(([, h]) => h.slot === null);
+            if (!idle)
+                return false;
+            unload(idle[0], idle[1]);
+        }
         const el = document.createElement('div');
         el.className = 'a2ui-model3d-host';
         el.style.cssText = layer
@@ -252,17 +259,23 @@ export function attach(key, slot, previewUrl, format, path, threeUrl, viewerUrl)
     if (layer) {
         layer.style.visibility = document.querySelector(OVERLAYS) ? 'hidden' : '';
         place(host);
+    } else {
+        host.el.style.display = '';
     }
     return true;
 }
 
-/** Re-render: the slot is going away but the node is still a Model3D. Hide the host; keep the iframe. */
+/** Re-render or node switch: this slot no longer shows <key>. Hide its host if it still sits here; keep the iframe. */
 export function release(key, slot) {
     const host = hosts.get(key);
-    if (host && host.slot === slot) {
-        host.slot = null;
-        host.el.style.display = 'none';
-    }
+    if (host && host.slot === slot)
+        hide(host);
+}
+
+function hide(host) {
+    host.slot?.removeAttribute('data-ready'); // the slot's own note (loading/error/over cap) shows again
+    host.slot = null;
+    host.el.style.display = 'none';
 }
 
 /** Node removed or replaced: unload the iframe. */

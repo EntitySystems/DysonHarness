@@ -185,6 +185,98 @@ public class OpenAiIncompleteStreamTests
         Assert.Contains("cut off at", failed.Content, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Scheduler_disables_summarize_for_SubmitSubagentReport_before_dispatch()
+    {
+        var turn = new DysonAgentTurn();
+        turn.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("c1", "ReadFile", "{}"));
+        var read = await DysonToolCallScheduler.RunStagedAsync(turn, (call, _) => Task.FromResult(Ok(call)));
+        Assert.True(read.IsSuccess);
+        Assert.True(turn.CanTriggerSummarize);
+
+        bool? seen = null;
+        turn.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("c2", "SubmitSubagentReport", """{"summary":"done"}"""));
+        var run = await DysonToolCallScheduler.RunStagedAsync(
+            turn,
+            (call, _) =>
+            {
+                seen = turn.CanTriggerSummarize;
+                return Task.FromResult(Ok(call));
+            });
+
+        Assert.True(run.IsSuccess);
+        Assert.False(seen);
+        Assert.False(turn.CanTriggerSummarize);
+    }
+
+    [Fact]
+    public async Task Failed_submit_restores_CanTriggerSummarize()
+    {
+        var turn = new DysonAgentTurn();
+        turn.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("c1", "SubmitSubagentReport", """{"summary":"x"}"""));
+        await DysonToolCallScheduler.RunStagedAsync(turn, (call, _) => Task.FromResult(Ok(call, isError: true)));
+        Assert.True(turn.CanTriggerSummarize);
+
+        // Two failing same-stage reports, both in flight before either returns: the flag ends restored.
+        var twoBad = new DysonAgentTurn();
+        twoBad.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("b1", "SubmitSubagentReport", """{"summary":"a"}"""));
+        twoBad.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("b2", "SubmitSubagentReport", """{"summary":"b"}"""));
+        var bothStarted = new TaskCompletionSource();
+        var started = 0;
+        await DysonToolCallScheduler.RunStagedAsync(
+            twoBad,
+            async (call, _) =>
+            {
+                if (Interlocked.Increment(ref started) == 2)
+                    bothStarted.SetResult();
+                await bothStarted.Task;
+                return Ok(call, isError: true);
+            });
+        Assert.True(twoBad.CanTriggerSummarize);
+
+        // Same stage: an accepted sibling wins over a late error, whichever finishes last.
+        foreach (var errorFirst in new[] { true, false })
+        {
+            var raced = new DysonAgentTurn();
+            raced.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("ok", "SubmitSubagentReport", """{"summary":"a"}"""));
+            raced.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("bad", "SubmitSubagentReport", """{"summary":"b"}"""));
+            await DysonToolCallScheduler.RunStagedAsync(
+                raced,
+                async (call, _) =>
+                {
+                    var isBad = call.CallId == "bad";
+                    // The second call returns only once the first result is in ResponseLog.
+                    while (isBad != errorFirst && raced.ResponseLog.IsEmpty)
+                        await Task.Delay(5);
+                    return Ok(call, isError: isBad);
+                });
+            Assert.False(raced.CanTriggerSummarize);
+        }
+
+        // Accepted and error returning at the same moment (no ordering help): the accepted report always wins.
+        for (var i = 0; i < 50; i++)
+        {
+            var tight = new DysonAgentTurn();
+            tight.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("ok", "SubmitSubagentReport", """{"summary":"a"}"""));
+            tight.ToolCalls.Add(OpenAiCompatibleHttp.BuildToolCall("bad", "SubmitSubagentReport", """{"summary":"b"}"""));
+            var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ready = 0;
+            await DysonToolCallScheduler.RunStagedAsync(
+                tight,
+                async (call, _) =>
+                {
+                    if (Interlocked.Increment(ref ready) == 2)
+                        go.SetResult();
+                    await go.Task;
+                    return Ok(call, isError: call.CallId == "bad");
+                });
+            Assert.False(tight.CanTriggerSummarize);
+        }
+    }
+
+    private static DysonToolCallResult Ok(DysonToolCall call, bool isError = false) =>
+        new() { CallId = call.CallId, ToolName = call.ToolName, Stage = call.Stage, IsError = isError, Content = "ok" };
+
     // ---- fake SSE plumbing ----
 
     private static string Event(string type, string json) =>

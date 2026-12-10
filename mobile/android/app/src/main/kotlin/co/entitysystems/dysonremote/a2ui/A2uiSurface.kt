@@ -29,6 +29,8 @@ internal data class A2uiSurfaceData(
     val dataModel: JsonObject,
     val lastError: String?,
     val embedded: Map<String, A2uiEmbeddedQuestion>,
+    /** C34c single-select question shape: a mutuallyExclusive ChoicePicker at `/selected` plus a TextField at `/custom`. */
+    val singleSelectCustom: Boolean = false,
 )
 
 /** Parses `TurnDto.a2ui`. Never throws: malformed parts are skipped (a surface without "root" renders nothing). */
@@ -47,7 +49,7 @@ internal fun parseA2uiSurface(dto: JsonObject): A2uiSurfaceData {
             embedded[id] = A2uiEmbeddedQuestion.Withdrawn
         } else {
             runCatching { DysonJson.decodeFromJsonElement(QuestionDto.serializer(), obj) }
-                .getOrNull()?.let { embedded[id] = A2uiEmbeddedQuestion.Present(it) }
+                .getOrNull()?.let { embedded[id] = A2uiEmbeddedQuestion.Present(it, obj["card"] as? JsonObject) }
         }
     }
     return A2uiSurfaceData(
@@ -57,8 +59,13 @@ internal fun parseA2uiSurface(dto: JsonObject): A2uiSurfaceData {
         dataModel = dto["dataModel"] as? JsonObject ?: JsonObject(emptyMap()),
         lastError = A2uiBinding.asString(dto["lastError"])?.takeIf { it.isNotBlank() },
         embedded = embedded,
+        singleSelectCustom = components.values.any { it.boundAt("ChoicePicker", "/selected") && BindingProp.literal(it["variant"]) == "mutuallyExclusive" } &&
+            components.values.any { it.boundAt("TextField", "/custom") },
     )
 }
+
+private fun JsonObject.boundAt(name: String, pointer: String) =
+    BindingProp.literal(this["component"]) == name && A2uiBinding.asString((this["value"] as? JsonObject)?.get("@path")) == pointer
 
 /**
  * Entrance schedule of one live surface (port of the desktop `A2uiEnter`): component ids in depth-first order from "root", 350 ms

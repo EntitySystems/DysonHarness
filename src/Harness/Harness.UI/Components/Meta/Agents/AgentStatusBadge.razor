@@ -1,0 +1,42 @@
+@namespace Harness.UI.Components.Meta.Agents
+@using DysonHarness
+
+@* Status cue glyph. Decorative: the status word next to it (or the owner's aria-label) carries the meaning. *@
+<span class="agent-status-badge@(Inline ? " agent-status-badge--inline" : null)"
+      data-cue="@DysonAgentCardText.CueToken(Cue)"
+      aria-hidden="true">
+    <svg class="agent-status-badge__glyph" viewBox="0 0 16 16" focusable="false">
+        @switch (Cue)
+        {
+            case DysonAgentCue.Running:
+                <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="2" stroke-opacity="0.3" />
+                <path d="M8 2.75a5.25 5.25 0 0 1 5.25 5.25" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                break;
+            case DysonAgentCue.Completed:
+                <path d="M4.6 8.3l2.2 2.2 4.6-4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                break;
+            case DysonAgentCue.Failed:
+                <path d="M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                break;
+            case DysonAgentCue.Blocked:
+                <path d="M6.3 5.2v5.6M9.7 5.2v5.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                break;
+            case DysonAgentCue.Stopped:
+                <rect x="4.75" y="4.75" width="6.5" height="6.5" rx="1" fill="currentColor" />
+                break;
+            case DysonAgentCue.Interrupted:
+                <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4.1 2.6" />
+                break;
+            default:
+                <circle cx="8" cy="8" r="2.5" fill="currentColor" />
+                break;
+        }
+    </svg>
+</span>
+
+@code {
+    [Parameter] public DysonAgentCue Cue { get; set; }
+
+    /// <summary>In-flow (child rows) instead of pinned to the bottom-right of a mode tile.</summary>
+    [Parameter] public bool Inline { get; set; }
+}

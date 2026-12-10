@@ -79,6 +79,14 @@ class A2uiBindingTest {
                 )
             }
             "formatDate" -> assertEquals(expected!!.jsonPrimitive.content, A2uiFormat.date(input!!.jsonPrimitive.content))
+            "questionCoupling" -> {
+                val i = input!!.jsonObject
+                val result = A2uiBinding.questionCoupling(
+                    model, i["pointer"]!!.jsonPrimitive.content, i["value"],
+                    i["multiSelect"]!!.jsonPrimitive.booleanOrNull!!, i["hasCustom"]!!.jsonPrimitive.booleanOrNull!!,
+                )
+                assertEquals(expected, (result as A2uiWriteResult.Ok).model)
+            }
             else -> throw AssertionError("unknown op $op: add it to A2uiBindingTest")
         }
     }
@@ -87,7 +95,7 @@ class A2uiBindingTest {
     fun everyOpInTheFixtureIsCovered() {
         val ops = cases.map { it.jsonObject["op"]!!.jsonPrimitive.content }.toSet()
         assertEquals(
-            setOf("resolveString", "resolveNumber", "resolveBool", "resolveStringList", "evaluate", "failedChecks", "expandChildren", "write", "formatNumber", "formatDate"),
+            setOf("resolveString", "resolveNumber", "resolveBool", "resolveStringList", "evaluate", "failedChecks", "expandChildren", "write", "formatNumber", "formatDate", "questionCoupling"),
             ops,
         )
     }

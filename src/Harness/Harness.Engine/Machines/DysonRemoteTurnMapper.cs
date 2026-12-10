@@ -99,7 +99,9 @@ public static class DysonRemoteTurnMapper
         {
             DysonA2uiSurface? surface = null;
             IReadOnlyDictionary<Guid, DysonUserQuestion?> embedded = MetaChatItems.NoEmbeddedQuestions;
-            if (turn.A2ui is { } wire)
+            // C34c: a derived question card is the phone's drawing of `question`; the desktop derives its own card from it.
+            if (turn.A2ui is { } wire
+                && wire["surfaceId"]?.GetValue<string>()?.StartsWith(DysonA2uiProtocol.QuestionSurfacePrefix, StringComparison.Ordinal) != true)
                 (surface, embedded, media) = ReadSurface(wire);
 
             var rendered = surface is { Components.Count: > 0 };
@@ -218,6 +220,7 @@ public static class DysonRemoteTurnMapper
                     continue;
                 }
 
+                // `card` (C34c) is not a QuestionDto member and is ignored: the desktop derives the same card itself.
                 var dto = item.Deserialize<QuestionDto>(Options);
                 if (dto is not null)
                     embedded[dto.Id] = ToQuestion(dto);

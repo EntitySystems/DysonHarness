@@ -1,6 +1,6 @@
 /* Subagent card (moved whole from app.css in the UI refresh). The icon tint classes
    (.subagent-card__icon--*) and .subagent-card__spinner stay global in app.css because
-   MetaAgentChildRow reuses them. */
+   the Meta/Agents components reuse them. The status cue is Meta/Agents/AgentStatusBadge. */
 .subagent-card {
   display: flex;
   align-items: flex-start;
@@ -29,7 +29,7 @@
   box-shadow: var(--focus-ring);
 }
 
-/* 26px tinted tile around the mask icon; carries the status dot. */
+/* 26px tinted tile around the mask icon; carries the status badge (bottom-right). */
 .subagent-card__tile {
   position: relative;
   flex: 0 0 auto;
@@ -59,50 +59,6 @@
   background-color: var(--text-muted);
   -webkit-mask: var(--subagent-mode-icon) center / contain no-repeat;
   mask: var(--subagent-mode-icon) center / contain no-repeat;
-}
-
-/* Status dot (bottom-right of the tile). Idle/Active: hollow accent ring. */
-.subagent-card__tile::after,
-.subagent-card__tile::before {
-  content: "";
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 9px;
-  height: 9px;
-  box-sizing: border-box;
-  border-radius: var(--radius-full);
-}
-
-.subagent-card__tile::after {
-  border: 2px solid var(--accent-border);
-  background: var(--surface-raised);
-}
-
-.subagent-card[data-status="Completed"] .subagent-card__tile::after {
-  border-color: var(--surface-raised);
-  background: var(--success);
-}
-
-.subagent-card[data-status="Failed"] .subagent-card__tile::after {
-  border-color: var(--surface-raised);
-  background: var(--danger);
-}
-
-.subagent-card[data-status="Stopped"] .subagent-card__tile::after,
-.subagent-card[data-status="Interrupted"] .subagent-card__tile::after {
-  border-color: var(--text-dim);
-}
-
-.subagent-card[data-running] .subagent-card__tile::after {
-  border-color: var(--surface-raised);
-  background: var(--accent);
-}
-
-/* A7: running halo (opacity + scale on a pseudo-element only). */
-.subagent-card[data-running] .subagent-card__tile::before {
-  background: var(--accent);
-  animation: dyson-status-pulse var(--motion-pulse) var(--ease-standard) infinite;
 }
 
 .subagent-card__text {

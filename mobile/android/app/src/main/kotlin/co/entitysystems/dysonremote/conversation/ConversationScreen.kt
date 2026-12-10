@@ -117,14 +117,18 @@ internal fun splitChips(turns: List<TurnDto>, chips: List<AgentChip>): Pair<Map<
     return anchored.groupBy { it.afterTurnId!! } to orphans
 }
 
+/** C34c: [TurnDto.a2ui] is this turn's question card (bound form or host-derived card), so the feed draws no other card. */
+internal fun TurnDto.a2uiIsQuestionCard(): Boolean {
+    val q = question ?: return false
+    return (a2ui?.get("questionId") as? JsonPrimitive)?.contentOrNull == q.id
+}
+
 /**
- * The lowest open (unanswered, not submitting) question card among the visible feed items, by turn id; null if none.
- * Pure so the primary-action rule can be tested without a layout.
+ * The lowest open (unanswered) question card among the visible feed items, by question id; null if none. The card is the turn's
+ * A2UI surface item ("k-<id>", C34c). Pure so the primary-action rule can be tested without a layout.
  */
-internal fun lowestVisibleOpenQuestion(visibleKeys: List<Any>, turns: List<TurnDto>, submitting: Set<String>): String? {
-    val open = turns.filter { it.question != null && it.question.isOpen() && it.question.id !in submitting }
-    // The card sits in the single turn item, or in the tail item ("a-<id>") of a split classic turn.
-    val openByKey = open.associate { turnKey(it) to it.question!!.id } + open.associate { tailKey(it) to it.question!!.id }
+internal fun lowestVisibleOpenQuestion(visibleKeys: List<Any>, turns: List<TurnDto>): String? {
+    val openByKey = turns.filter { it.a2uiIsQuestionCard() && it.question!!.isOpen() }.associate { surfaceKey(it) to it.question!!.id }
     return visibleKeys.mapNotNull { openByKey[it] }.lastOrNull()
 }
 
@@ -141,7 +145,7 @@ internal sealed interface FeedEntry {
     val key: String
     val type: String
 
-    /** The user bubble and comments; with [withTail] (no tool log: Meta root) also the agent message and question card, as one item. */
+    /** The user bubble and comments; with [withTail] (no tool log: Meta root) also the agent message and question note, as one item. */
     data class TurnHead(val turn: TurnDto, val withTail: Boolean) : FeedEntry {
         override val key get() = turnKey(turn)
         override val type get() = if (withTail) "turn" else "head"
@@ -165,7 +169,7 @@ internal sealed interface FeedEntry {
         override val type get() = "header"
     }
 
-    /** S6.d3 + S6.d4 of a split turn. */
+    /** S6.d3 + the S6.d4 fallback note of a split turn. */
     data class TurnTail(val turn: TurnDto) : FeedEntry {
         override val key get() = tailKey(turn)
         override val type get() = "tail"
@@ -230,7 +234,7 @@ internal fun feedEntries(
                     }
                 }
             }
-            if (!turn.assistantText.isNullOrBlank() || turn.question != null) out += FeedEntry.TurnTail(turn)
+            if (!turn.assistantText.isNullOrBlank() || (turn.question != null && turn.a2ui == null)) out += FeedEntry.TurnTail(turn)
         }
         turn.a2ui?.let { out += FeedEntry.Surface(turn, it) }
         if (turn.actions.isNotEmpty()) out += FeedEntry.Actions(turn, turn.actions)
@@ -338,7 +342,6 @@ fun ConversationScreen(
     onStop: () -> Unit,
     onRetrySend: (String) -> Unit,
     onLoadOlder: () -> Unit,
-    onAnswer: (questionId: String, selected: List<String>, customText: String?) -> Unit,
     modifier: Modifier = Modifier,
     /** Non-null only for Meta roots: adds the S6.g toggle and hosts the S10 panel. */
     meta: MetaPanelUi? = null,
@@ -375,10 +378,8 @@ fun ConversationScreen(
         meta?.actions?.onScrolledToTurn?.invoke()
     }
     // The first load lands at the newest turn; later growth follows only while the user is at the bottom.
-    val openCardId by remember(state.turns, state.submitting) {
-        derivedStateOf {
-            lowestVisibleOpenQuestion(listState.layoutInfo.visibleItemsInfo.map { it.key }, state.turns, state.submitting)
-        }
+    val openCardId by remember(state.turns) {
+        derivedStateOf { lowestVisibleOpenQuestion(listState.layoutInfo.visibleItemsInfo.map { it.key }, state.turns) }
     }
     val screen: @Composable () -> Unit = { Scaffold(
         modifier = modifier.testTag("S6"),
@@ -428,7 +429,7 @@ fun ConversationScreen(
                     // Held turns stay visible on a resync/subscribe error; the S0.b row sits above them.
                     else -> Column(Modifier.fillMaxSize()) {
                         if (state.error) ErrorRow(stringResource(R.string.common_server_error), onRetryLoad)
-                        Box(Modifier.weight(1f)) { Feed(state, listState, openCardId, onLoadOlder, onRetrySend, onAnswer, readOnly, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null, onAction = onAction, loadingAction = loadingAction, a2uiContext = a2uiContext) }
+                        Box(Modifier.weight(1f)) { Feed(state, listState, onLoadOlder, onRetrySend, onAgentChip, onComment, chatSnackbar, actions, showToolLog = meta == null, onAction = onAction, loadingAction = loadingAction, a2uiContext = a2uiContext, onOpenQuestions = meta?.let { m -> { m.actions.onSelectTab(MetaTab.Questions); if (!m.state.panelOpen) m.actions.onToggle() } }) }
                     }
                 }
                 // S6.i / S6.j: floats at the feed's bottom-left, above the composer (this box ends where the composer starts, so it follows the keyboard).
@@ -473,11 +474,8 @@ fun ConversationScreen(
 private fun Feed(
     state: ConversationUiState,
     listState: LazyListState,
-    openCardId: String?,
     onLoadOlder: () -> Unit,
     onRetrySend: (String) -> Unit,
-    onAnswer: (String, List<String>, String?) -> Unit,
-    readOnly: Boolean = false,
     onAgentChip: ((String) -> Unit)? = null,
     /** Non-null only on a Meta root that can send: (turnId, fromAgent, quoted text). */
     onComment: ((String, Boolean, String) -> Unit)? = null,
@@ -488,6 +486,8 @@ private fun Feed(
     onAction: ((FuncRoute) -> Unit)? = null,
     loadingAction: FuncRoute? = null,
     a2uiContext: ((TurnDto) -> A2uiContext)? = null,
+    /** S6.d4 note tap: opens the S10 Questions tab (Meta root); null = the note is plain text. */
+    onOpenQuestions: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val chips = if (onAgentChip != null) state.agentChips else emptyList()
@@ -610,17 +610,16 @@ private fun Feed(
                                     toolChip = !showToolLog || legacy,
                                 )
                             }
-                            turn.question?.let { q ->
-                                Box(Modifier.testTag("S6.d4")) {
-                                    QuestionCard(
-                                        question = q,
-                                        submitting = q.id in state.submitting,
-                                        hasError = q.id in state.questionErrors,
-                                        primary = q.id == openCardId,
-                                        onSubmit = { selected, custom -> if (!readOnly) onAnswer(q.id, selected, custom) },
-                                        interactive = !readOnly,
-                                    )
-                                }
+                            // C34c: a question is drawn only through its A2UI card (the k- item); no a2ui (an old server) = the note.
+                            if (turn.question != null && turn.a2ui == null) {
+                                Text(
+                                    stringResource(R.string.conv_question_answer_in_panel),
+                                    Modifier.fillMaxWidth()
+                                        .then(if (onOpenQuestions != null) Modifier.clickable(onClick = onOpenQuestions) else Modifier)
+                                        .padding(vertical = 8.dp).testTag("S6.d4"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (onOpenQuestions != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                     }
 

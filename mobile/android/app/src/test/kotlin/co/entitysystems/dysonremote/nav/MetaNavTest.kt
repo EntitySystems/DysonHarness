@@ -2,6 +2,7 @@ package co.entitysystems.dysonremote.nav
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
@@ -18,6 +19,9 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
+import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import co.entitysystems.dysonremote.hub.HubResult
 import co.entitysystems.dysonremote.protocol.SessionDto
@@ -123,6 +127,7 @@ class WorkDirDrawerUiTest {
             WorkDirDrawerSheet(
                 hostName = "Desk", dirs = dirs, currentWorkDirId = "w2", openingId = opening, openFailed = failed,
                 onPick = { calls += "pick:${it.id}" }, onAllSessions = { calls += "sessions" }, onHosts = { calls += "hosts" },
+                onSettings = { calls += "settings" },
             )
         }
     }
@@ -138,7 +143,8 @@ class WorkDirDrawerUiTest {
         compose.onNodeWithText("Alpha").performClick()
         compose.onNodeWithTag("S11.c").performClick()
         compose.onNodeWithTag("S11.d").performClick()
-        assertEquals(listOf("pick:w1", "sessions", "hosts"), calls)
+        compose.onNodeWithTag("S11.a.settings").performClick()
+        assertEquals(listOf("pick:w1", "sessions", "hosts", "settings"), calls)
     }
 
     @Test
@@ -164,7 +170,7 @@ class WorkDirDrawerUiTest {
         var open by androidx.compose.runtime.mutableStateOf(false)
         compose.setContent {
             DysonTheme {
-                WorkDirDrawerHost(open, { open = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) }, content = { androidx.compose.material3.Text("body") })
+                WorkDirDrawerHost(open, { open = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}, {}) }, content = { androidx.compose.material3.Text("body") })
             }
         }
         compose.waitForIdle()
@@ -184,7 +190,7 @@ class WorkDirDrawerUiTest {
         DysonTheme {
             WorkDirDrawerHost(
                 open = open.value, onClose = { open.value = false }, onOpen = { open.value = true },
-                drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) },
+                drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}, {}) },
                 content = { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) { androidx.compose.material3.Text("body") } },
             )
         }
@@ -210,7 +216,7 @@ class WorkDirDrawerUiTest {
             DysonTheme {
                 WorkDirDrawerHost(
                     open = open.value, onClose = { open.value = false }, onOpen = { open.value = true },
-                    drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) },
+                    drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}, {}) },
                     content = { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body").clickable { taps++ }) },
                 )
             }
@@ -230,7 +236,7 @@ class WorkDirDrawerUiTest {
         val open = androidx.compose.runtime.mutableStateOf(false)
         compose.setContent {
             DysonTheme {
-                WorkDirDrawerHost(open.value, { open.value = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}) }, onOpen = null) {
+                WorkDirDrawerHost(open.value, { open.value = false }, drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}, {}) }, onOpen = null) {
                     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().testTag("body"))
                 }
             }
@@ -265,6 +271,7 @@ class WorkDirDrawerUiTest {
                         onPick = { calls += "pick:${it.id}"; openState.value = false },
                         onAllSessions = { calls += "sessions"; openState.value = false },
                         onHosts = { calls += "hosts"; openState.value = false },
+                        onSettings = { calls += "settings"; openState.value = false },
                     )
                 },
                 content = { androidx.compose.material3.Text("body") },
@@ -327,4 +334,50 @@ class WorkDirDrawerUiTest {
 
     @Test
     fun choosingSwitchDesktopClosesTheDrawer() = pickAndExpectClosed { compose.onNodeWithTag("S11.d").performClick() }
+
+    @Test
+    fun theHeaderCogIsLabelledSettingsWithA48dpTarget() {
+        openHost(mutableListOf(), androidx.compose.runtime.mutableStateOf(true))
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11.a.settings")
+            .assertIsDisplayed()
+            .assert(androidx.compose.ui.test.hasContentDescription("Settings"))
+            .assert(androidx.compose.ui.test.hasClickAction())
+            .assertTouchHeightIsEqualTo(48.dp)
+            .assertTouchWidthIsEqualTo(48.dp)
+    }
+
+    /** Mirrors AppNav's ConversationRoute: the cog closes the drawer and shows the S12 sheet over the Meta root. */
+    @Test
+    fun tappingTheCogClosesTheDrawerAndSlidesUpTheSettingsSheet() {
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        val settings = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            DysonTheme {
+                WorkDirDrawerHost(
+                    open = open.value,
+                    onClose = { open.value = false },
+                    drawerContent = { WorkDirDrawerSheet("Desk", dirs, "w1", null, null, {}, {}, {}, onSettings = { open.value = false; settings.value = true }) },
+                    content = { androidx.compose.material3.Text("body") },
+                )
+                if (settings.value) {
+                    co.entitysystems.dysonremote.settings.SettingsScreen(
+                        settings = co.entitysystems.dysonremote.storage.AppSettings(), system = co.entitysystems.dysonremote.settings.SettingsSystem(),
+                        onClose = { settings.value = false },
+                        onKeepConnected = {}, onAutoReconnect = {}, onInterval = {}, onNotifyAttention = {}, onExactAlarm = {}, onNotifications = {}, onBattery = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("S11.a.settings").performClick()
+        compose.waitForIdle()
+        assertEquals(false, open.value)
+        compose.onAllNodesWithTag("S11").assertCountEquals(0)
+        compose.onNodeWithTag("S12").assertIsDisplayed()
+        compose.onNodeWithTag("S12.b1").assertExists()
+        compose.onNodeWithTag("S12.a.close").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S12").assertCountEquals(0)
+    }
 }

@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import co.entitysystems.dysonremote.R
-import co.entitysystems.dysonremote.conversation.QuestionCard
 import co.entitysystems.dysonremote.files.PcOnlyButton
 import co.entitysystems.dysonremote.hub.HubResult
 import co.entitysystems.dysonremote.protocol.PipelineCardDto
@@ -98,14 +97,22 @@ private fun ActionButtonView(n: A2uiNode) {
 @Composable
 private fun QuestionSlotView(n: A2uiNode) {
     val id = n.string("questionId")
-    when (val q = n.embeddedQuestion(id)) {
-        is A2uiEmbeddedQuestion.Present -> QuestionCard(
-            q.question,
-            submitting = id in n.ctx.submittingQuestions,
-            hasError = id in n.ctx.errorQuestions,
-            primary = false,
-            onSubmit = { selected, custom -> n.ctx.onAnswer(id, selected, custom) },
-        )
+    val q = n.embeddedQuestion(id)
+    val present = q as? A2uiEmbeddedQuestion.Present
+    val card = present?.card
+    when {
+        // C34c: the slot draws the host-derived card with the generic renderer; its action goes out under the card's own surface id.
+        present != null && card != null -> {
+            val cardId = A2uiBinding.asString(card["surfaceId"]).orEmpty()
+            val ctx = n.ctx
+            A2uiSurface(
+                card, n.turnId,
+                ctx.copy(questionBound = true, answered = present.question.answer != null, error = null, onAction = { src, m -> ctx.onCardAction(cardId, src, m) }),
+            )
+        }
+        // An old server sends no card: the note points at the Questions tab, as in the feed (S6.d4).
+        present != null ->
+            Text(stringResource(R.string.conv_question_answer_in_panel), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         else -> Text(stringResource(R.string.a2ui_question_withdrawn), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

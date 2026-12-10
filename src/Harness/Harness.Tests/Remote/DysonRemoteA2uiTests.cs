@@ -136,6 +136,177 @@ public class DysonRemoteA2uiTests
         Assert.Null(dto.A2ui["embeddedQuestions"]);
     }
 
+    // ---- C34c question cards ----------------------------------------------------------------
+
+    private static string Canon(JsonNode? n) => JsonNode.Parse(n!.ToJsonString())!.ToJsonString();
+
+    private static JsonObject DerivedCard(DysonUserQuestion q) =>
+        (JsonObject)JsonNode.Parse(DysonA2uiSurfaceSerializer.Serialize(DysonA2uiQuestionCard.Build(q).Value)!)!;
+
+    private static DysonAgentTurn ActionsTurn(DysonUserQuestion? q, DysonA2uiSurface? surface = null)
+    {
+        var turn = DisplayTurn("Which?", surface, q);
+        turn.RestoreConversationActions([new DysonConversationAction("Plan", "open_plan:1")]);
+        return turn;
+    }
+
+    [Fact]
+    public void A_plain_question_turn_gets_the_derived_card_and_keeps_question_and_actions()
+    {
+        var q = NewQuestion();
+
+        var dto = Dto([ActionsTurn(q)], 0);
+
+        Assert.Equal("dyson_question_" + q.Id.ToString("N"), dto.A2ui!["surfaceId"]!.GetValue<string>());
+        Assert.Equal(q.Id.ToString("D"), dto.A2ui["questionId"]!.GetValue<string>());
+        Assert.Equal(Canon(DerivedCard(q)), Canon(dto.A2ui));
+        Assert.Equal(q.Id, dto.Question!.Id);
+        Assert.Single(dto.Actions!);
+        Assert.Null(dto.QuestionEmbedded);
+    }
+
+    [Fact]
+    public void A_bound_form_is_the_card_and_suppresses_actions_but_a_stub_or_aged_out_form_falls_back_to_the_derived_card()
+    {
+        var q = NewQuestion();
+        var bound = new DysonA2uiSurface("form", q.Id, TextSurface().Components, new JsonObject(), 2, null);
+        var form = Dto([ActionsTurn(q, bound)], 0);
+        Assert.Equal("form", form.A2ui!["surfaceId"]!.GetValue<string>());
+        Assert.Null(form.Actions);
+        Assert.NotNull(form.Question);
+
+        var stub = Dto([ActionsTurn(q, new DysonA2uiSurface("form", q.Id, new Dictionary<string, JsonObject>(), new JsonObject(), 0, "boom"))], 0);
+        Assert.Equal("dyson_question_" + q.Id.ToString("N"), stub.A2ui!["surfaceId"]!.GetValue<string>());
+        Assert.Equal("boom", stub.A2ui["lastError"]!.GetValue<string>());
+        Assert.Single(stub.Actions!);
+
+        var turns = new List<DysonAgentTurn> { ActionsTurn(q, bound) };
+        turns.AddRange(Enumerable.Range(0, DysonA2uiProtocol.MaxRenderedSurfaces).Select(i => DisplayTurn("t" + i, TextSurface("s" + i))));
+        var aged = Dto(turns, 0);
+        Assert.Equal("dyson_question_" + q.Id.ToString("N"), aged.A2ui!["surfaceId"]!.GetValue<string>());
+        Assert.Single(aged.Actions!);
+    }
+
+    [Fact]
+    public void An_embedded_question_has_no_a2ui_and_its_slot_entry_carries_the_card()
+    {
+        var open = NewQuestion();
+        var openTurn = DisplayTurn("Which?", question: open);
+        var layout = DisplayTurn("Layout", SlotLayout(open.Id));
+        IReadOnlyList<DysonAgentTurn> turns = [openTurn, layout];
+
+        var card = Dto(turns, 0);
+        Assert.Null(card.A2ui);
+        Assert.True(card.QuestionEmbedded);
+        Assert.Null(card.Question);
+
+        var entry = Dto(turns, 1).A2ui!["embeddedQuestions"]![0]!;
+        Assert.Equal(Canon(DerivedCard(open)), Canon(entry["card"]));
+    }
+
+    [Fact]
+    public void A_withdrawn_or_voice_question_turn_has_no_a2ui()
+    {
+        var q = NewQuestion();
+        var withdrawn = DisplayTurn("Which?\n(withdrawn)");
+        var voice = DisplayTurn(DysonVoiceMode.InputPrefix + "hello", question: q);
+
+        Assert.Null(Dto([withdrawn], 0).A2ui);
+        Assert.Null(Dto([voice], 0).A2ui);
+        Assert.Null(DysonRemoteSessionFacade.ToTurnDto(ActionsTurn(q), null, metaRoot: false, DysonA2uiFeedProjection.Build([ActionsTurn(q)])).A2ui);
+    }
+
+    [Fact]
+    public void An_answered_card_has_no_submit_and_a_new_deterministic_revision_that_changes_with_the_question()
+    {
+        var q = NewQuestion();
+        var answered = q with { Answer = new DysonUserQuestionAnswer(["A"], null, DateTime.UtcNow) };
+
+        var open = DysonA2uiQuestionCard.Build(q).Value;
+        var done = Dto([DisplayTurn("Which?", question: answered)], 0).A2ui!;
+
+        Assert.Equal(open.Revision, DysonA2uiQuestionCard.Build(q).Value.Revision);
+        Assert.True(open.Revision >= 1);
+        Assert.NotEqual(open.Revision, done["revision"]!.GetValue<int>());
+        Assert.DoesNotContain(done["components"]!.AsArray(), c => c!["id"]!.GetValue<string>() == "submit");
+        Assert.Equal(["A"], done["dataModel"]!["selected"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.NotEqual(open.Revision, DysonA2uiQuestionCard.Build(q with { Question = "Other?" }).Value.Revision);
+    }
+
+    [Fact]
+    public async Task SubmitA2uiAction_answers_a_derived_card_once_and_the_answer_shows_everywhere()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var q = NewQuestion();
+        f.Root.AppendDisplayInfoTurn("body", userQuestion: q);
+        var surfaceId = DysonA2uiQuestionCard.SurfaceIdFor(q.Id);
+        var model = new JsonObject { ["selected"] = new JsonArray("B"), ["custom"] = "" };
+
+        var ok = await f.Facade.SubmitA2uiActionAsync(f.RootId, Guid.NewGuid(), surfaceId, "submit", model);
+
+        Assert.True(ok.IsSuccess, ok.IsError ? ok.Error : null);
+        Assert.Equal(["B"], f.Root.FindUserQuestion(q.Id)!.Answer!.SelectedChoices);
+        var again = await f.Facade.SubmitA2uiActionAsync(f.RootId, Guid.NewGuid(), surfaceId, "submit", model);
+        Assert.Equal(DysonRemoteSessionFacade.AlreadyAnsweredError, again.Error);
+        Assert.DoesNotContain(f.Root.ListUserQuestions(includeAnswered: false), i => i.Id == q.Id);
+        Assert.Contains(f.Root.ListUserQuestions(includeAnswered: true), i => i.Id == q.Id);
+
+        var turns = f.Root.Turns.ToList();
+        var dto = Dto(turns, turns.Count - 1);
+        Assert.NotNull(dto.Question!.Answer);
+        Assert.DoesNotContain(dto.A2ui!["components"]!.AsArray(), c => c!["id"]!.GetValue<string>() == "submit");
+    }
+
+    [Fact]
+    public async Task A_Questions_path_answer_on_a_bound_form_locks_the_bound_surface_through_question_answer()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var q = NewQuestion(multi: true);
+        f.Root.AppendDisplayInfoTurn("body", userQuestion: q);
+        Assert.False(f.Root.TryApplyA2ui(Parse(FormSurface("deploy_form")), q.Id, null).IsError);
+
+        var answered = await f.Facade.AnswerQuestionAsync(f.RootId, q.Id, ["A"], null);
+
+        Assert.True(answered.IsSuccess, answered.IsError ? answered.Error : null);
+        var turns = f.Root.Turns.ToList();
+        var dto = Dto(turns, turns.FindIndex(t => t.UserQuestion?.Id == q.Id));
+        Assert.Equal("deploy_form", dto.A2ui!["surfaceId"]!.GetValue<string>());
+        Assert.NotNull(dto.Question!.Answer);
+    }
+
+    [Fact]
+    public void Question_card_fixtures_match_engine_output()
+    {
+        var q = new DysonUserQuestion(Guid.Parse("b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e"), "Which region?", ["eu-west", "us-east"], false, true, null);
+        var at = new DateTime(2026, 12, 10, 9, 40, 0, DateTimeKind.Utc);
+        foreach (var (file, question) in new[]
+                 {
+                     ("hub-event-turn-upserted-question-card.json", q),
+                     ("hub-event-turn-upserted-question-card-answered.json", q with { Answer = new DysonUserQuestionAnswer(["eu-west"], null, at.AddMinutes(1)) }),
+                 })
+        {
+            var turn = new DysonAgentTurn
+            {
+                Id = Guid.Parse("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"),
+                Kind = DysonAgentTurnKind.DisplayInfo,
+                AssistantText = "Which region should the deploy go to?",
+                StartedUtc = at,
+                CompletedUtc = at,
+                UserQuestion = question,
+            };
+            turn.RestoreConversationActions([new DysonConversationAction("Open plan", "open_plan:464")]);
+            var actual = JsonSerializer.SerializeToNode(Dto([turn], 0), DysonRemoteToolCallsTests.HubJson)!;
+            var fixture = DysonRemoteToolCallsTests.Parse(file).AsArray()[1]!;
+
+            Assert.True(Canon(fixture) == Canon(actual), file + " drifted from the engine: " + Canon(actual));
+        }
+
+        var embedded = DysonRemoteToolCallsTests.Parse("hub-event-turn-upserted-a2ui-question.json").AsArray()[1]!;
+        var entry = embedded["a2ui"]!["embeddedQuestions"]![0]!;
+        var embeddedQuestion = new DysonUserQuestion(Guid.Parse((string)entry["id"]!), (string)entry["question"]!, ["staging", "production"], false, true, null);
+        Assert.Equal(Canon(DerivedCard(embeddedQuestion)), Canon(entry["card"]));
+    }
+
     // ---- C34 push ---------------------------------------------------------------------------
 
     [Fact]
@@ -154,6 +325,26 @@ public class DysonRemoteA2uiTests
         var repushed = rec.Turns.Last(t => t.Id == card.Id);
         Assert.Null(repushed.Question);
         await Recorder.WaitUntilAsync(() => rec.Turns.Any(t => t.A2ui?["embeddedQuestions"] is JsonArray { Count: 1 }));
+    }
+
+    [Fact]
+    public async Task Answering_an_embedded_question_re_pushes_its_layout_with_the_answered_card()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var question = NewQuestion();
+        f.Root.AppendDisplayInfoTurn("Which?", userQuestion: question);
+        var applied = f.Root.TryApplyA2ui(Parse(SlotSurface("lay", question.Id)), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        var layoutId = applied.Value.TurnId;
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeSessionAsync(f.RootId, rec.OnTurn, rec.OnStatus)).Value;
+
+        Assert.True((await f.Facade.AnswerQuestionAsync(f.RootId, question.Id, ["A"], null)).IsSuccess);
+
+        await Recorder.WaitUntilAsync(() => rec.Turns.Any(t => t.Id == layoutId
+            && t.A2ui?["embeddedQuestions"]?[0]?["answer"] is not null));
+        var entry = rec.Turns.Last(t => t.Id == layoutId).A2ui!["embeddedQuestions"]![0]!;
+        Assert.Null(entry["card"]!["components"]!.AsArray().FirstOrDefault(c => (string?)c!["id"] == "submit"));
     }
 
     // ---- C35 --------------------------------------------------------------------------------
@@ -375,6 +566,8 @@ public class DysonRemoteA2uiTests
                      "hub-event-turn-upserted-a2ui.json",
                      "hub-event-turn-upserted-a2ui-question.json",
                      "hub-event-turn-upserted-a2ui-deleted.json",
+                     "hub-event-turn-upserted-question-card.json",
+                     "hub-event-turn-upserted-question-card-answered.json",
                  })
         {
             var node = DysonRemoteToolCallsTests.Parse(file);

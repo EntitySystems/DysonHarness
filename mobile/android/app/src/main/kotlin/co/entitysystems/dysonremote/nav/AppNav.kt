@@ -100,7 +100,7 @@ import kotlinx.serialization.json.contentOrNull
 @Serializable
 enum class BlockReason { Revoked, IdentityChanged, UpdateApp, UpdateDesktop }
 
-/** Navigation 3 back stack keys (mobile/LAYOUT.md navigation graph). S2 Manual entry and S9 About are sheets on [Hosts]. */
+/** Navigation 3 back stack keys (mobile/LAYOUT.md navigation graph). S2 Manual entry, S9 About and S12 Settings are sheets, not routes. */
 @Serializable
 sealed interface Route : NavKey {
     @Serializable data object Hosts : Route                                                 // S1
@@ -112,7 +112,6 @@ sealed interface Route : NavKey {
     /** S6 read-only: an agent's session log opened from S10 ([title] is carried because a child is not in ListSessions). */
     @Serializable data class AgentLog(val hostId: String, val workDirId: String, val sessionId: String, val title: String) : Route // S6 read-only
     @Serializable data class Blocked(val hostId: String, val reason: BlockReason) : Route   // S8
-    @Serializable data object Settings : Route                                              // S12
 }
 
 /** Replaces the whole stack with [routes] (revoked / identity changed / api mismatch replace everything above S1). */
@@ -172,7 +171,6 @@ fun AppNav(container: AppContainer, modifier: Modifier = Modifier) {
             entry<Route.Conversation> { key -> ConversationRoute(container, backStack, key.hostId, key.workDirId, key.sessionId, key.isMeta, readOnly = false, logTitle = null) }
             entry<Route.AgentLog> { key -> ConversationRoute(container, backStack, key.hostId, key.workDirId, key.sessionId, false, readOnly = true, logTitle = key.title) }
             entry<Route.Blocked> { key -> BlockedRoute(container, backStack, key) }
-            entry<Route.Settings> { SettingsEntry(container, backStack) }
         },
     )
 }
@@ -296,6 +294,7 @@ private fun ConversationRoute(
     // The attention notifier only gets session ids from the hub; it learns the work directory and title here (tap target, text).
     LaunchedEffect(sessionId, workDirId, title) { if (!readOnly) container.sessionRefs[sessionId] = SessionRef(workDirId, title) }
     var menuOpen by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val opener = remember(container, hostId) {
         MetaOpener(scope, container.hub::openMetaSession, onUnsupported = { dir -> menuOpen = false; backStack.open(Route.Sessions(hostId, dir.id)) }) { dir, meta ->
@@ -395,9 +394,7 @@ private fun ConversationRoute(
             error = state.a2uiErrors[turn.id]?.let { when (it) { A2UI_UNAVAILABLE -> unavailableText; A2UI_NOT_CONNECTED -> offlineText; else -> it } },
             onAction = { sourceId, localModel -> vm.onA2uiAction(turn.id, surfaceId, sourceId, localModel) },
             onFunc = a2uiFuncHandler(onAction),
-            onAnswer = vm::onAnswer,
-            submittingQuestions = state.submitting,
-            errorQuestions = state.questionErrors,
+            onCardAction = { cardId, sourceId, localModel -> vm.onA2uiAction(turn.id, cardId, sourceId, localModel) },
             media = a2uiMedia,
             listDirectory = { path -> container.hub.listWorkDirectoryEntries(workDirId, path) },
             pipelineCard = { componentId -> vm.pipelineCard(turn.id, componentId) },
@@ -421,7 +418,6 @@ private fun ConversationRoute(
             onStop = vm::onStop,
             onRetrySend = vm::onRetrySend,
             onLoadOlder = vm::onLoadOlder,
-            onAnswer = vm::onAnswer,
             actions = vm.actions(),
             onMenu = if (isMeta) ({ menuOpen = true }) else null,
             readOnly = readOnly,
@@ -451,10 +447,13 @@ private fun ConversationRoute(
                 // Non-Meta sessions stay reachable: S5 on top of the Meta root; back returns here.
                 onAllSessions = { menuOpen = false; backStack.open(Route.Sessions(hostId, workDirId)) },
                 onHosts = { menuOpen = false; backStack.resetTo(Route.Hosts) },
+                // S12 slides up over the Meta root; the drawer closes underneath it.
+                onSettings = { menuOpen = false; showSettings = true },
             )
         },
         content = screen,
     )
+    if (showSettings) SettingsSheet(container, onClose = { showSettings = false })
 }
 
 /** The agent with [id] anywhere in the C21 tree, or null. */
@@ -477,6 +476,7 @@ private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>)
     LaunchedEffect(pendingNav) { pendingNav?.let { backStack.add(it); vm.onNavHandled() } }
     var showManual by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     HostsScreen(
         state = state,
         onPairedClick = vm::onPairedClick,
@@ -485,7 +485,7 @@ private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>)
         onEnterAddress = { showManual = true },
         onAbout = { showAbout = true },
         onRetryDiscovery = vm::onRetryDiscovery,
-        onSettings = { backStack.add(Route.Settings) },
+        onSettings = { showSettings = true },
     )
     if (showManual) {
         val mvm: ManualHostViewModel = viewModel(
@@ -511,13 +511,14 @@ private fun HostsRoute(container: AppContainer, backStack: NavBackStack<NavKey>)
         )
     }
     if (showAbout) AboutSheet(BuildConfig.VERSION_NAME, BuildConfig.API_MAJOR, onClose = { showAbout = false })
+    if (showSettings) SettingsSheet(container, onClose = { showSettings = false })
 }
 
-/** S12. Opened from the S1 overflow; back returns to S1. */
+/** S12, the one way Settings is shown: a slide-up sheet from the S1 overflow or the S11 cog. Dismissing it returns to that screen. */
 @Composable
-private fun SettingsEntry(container: AppContainer, backStack: NavBackStack<NavKey>) {
-    val vm: SettingsViewModel = viewModel(factory = viewModelFactory { initializer { SettingsViewModel(container.settingsStore) } })
-    SettingsRoute(vm, onBack = { backStack.removeLastOrNull() })
+private fun SettingsSheet(container: AppContainer, onClose: () -> Unit) {
+    val vm: SettingsViewModel = viewModel(key = "settings", factory = viewModelFactory { initializer { SettingsViewModel(container.settingsStore) } })
+    SettingsRoute(vm, onClose = onClose)
 }
 
 /** S3. Accepted replaces S3 with S4; a gate or pin failure replaces everything above S1 with S8. */

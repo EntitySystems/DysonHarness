@@ -1,0 +1,207 @@
+import Foundation
+import Testing
+@testable import DysonKit
+
+nonisolated func turnJSON(_ id: String, minute: Int, completed: Bool = true, question: JSONValue? = nil) -> JSONValue {
+        let t = String(format: "2026-12-06T08:%02d:00Z", minute)
+        var o: [String: JSONValue] = ["id": .string(id), "kind": .string("Normal"), "startedUtc": .string(t), "instruction": .string(id)]
+        if completed { o["completedUtc"] = .string(t) }
+        if let question { o["question"] = question }
+        return .object(o)
+}
+
+nonisolated func page(_ turns: [JSONValue], hasMore: Bool = false) -> JSONValue { .object(["turns": .array(turns), "hasMore": .bool(hasMore)]) }
+
+@MainActor
+struct ConversationModelTests {
+
+    private func model(_ reply: @escaping @Sendable (String, [JSONValue]) throws -> JSONValue?, meta: Bool = false)
+        -> (ConversationModel, Box<Call>, RemoteRepository, AppEventBus) {
+        let bus = AppEventBus()
+        let (repo, calls) = makeRepo(bus: bus, reply: reply)
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        return (ConversationModel(supervisor: sup, bus: bus, sessionId: "s", isMetaRoot: meta, workDirName: "Site", title: nil), calls, repo, bus)
+    }
+
+    private func seed(_ m: ConversationModel, _ turns: [JSONValue]) throws {
+        for t in turns { m.store.apply(try t.decoded(TurnDto.self)) }
+    }
+
+    @Test func subscribesBeforeLoadingTheNewestPage() async throws {
+        let (m, calls, _, _) = model { t, _ in t == "GetConversation" ? page([turnJSON("a", minute: 1)], hasMore: true) : nil }
+        await m.resync()
+        // The model-picker load (GetSessionModel) runs concurrently, so ignore it when checking the order.
+        let feedCalls = calls.all.filter { $0.target != "GetSessionModel" }
+        #expect(Array(feedCalls.map(\.target).prefix(2)) == ["Subscribe", "GetConversation"])
+        #expect(feedCalls[1].args == [.string("s"), .null, .null, .int(50)])
+        #expect(m.turns.map(\.id) == ["a"] && m.hasMore && !m.loading && !m.error)
+    }
+
+    @Test func reconnectCatchesUpFromOldestUnfinishedAndLoopsWhileHasMore() async throws {
+        let n = Box<Int>()
+        let (m, calls, _, _) = model { t, a in
+            guard t == "GetConversation" else { return nil }
+            n.append(1)
+            return n.all.count == 1
+                ? page([turnJSON("b", minute: 2), turnJSON("c", minute: 3)], hasMore: true) // b finished meanwhile
+                : page([turnJSON("d", minute: 4)])
+        }
+        try seed(m, [turnJSON("a", minute: 1), turnJSON("b", minute: 2, completed: false)])
+        await m.resync()
+        let gets = calls.all.filter { $0.target == "GetConversation" }
+        #expect(gets.map { $0.args[2] } == [.string("b"), .string("c")]) // since = oldest unfinished, then the last returned id
+        #expect(m.turns.map(\.id) == ["a", "b", "c", "d"])
+        #expect(m.turns[1].completedUtc != nil)
+    }
+
+    @Test func unknownTurnReloadsTheNewestPageWithReplace() async throws {
+        let (m, calls, _, _) = model { t, a in
+            guard t == "GetConversation" else { return nil }
+            if a[2] != .null { throw HubError.server("An unexpected error: unknown_turn") }
+            return page([turnJSON("x", minute: 9)])
+        }
+        try seed(m, [turnJSON("a", minute: 1)])
+        await m.resync()
+        #expect(calls.all.filter { $0.target == "GetConversation" }.count == 2)
+        #expect(m.turns.map(\.id) == ["x"])
+    }
+
+    @Test func resyncResetsBusyAndQueuedAndFallsBackToTheLastTurn() async throws {
+        let (m, _, repo, _) = model { t, _ in t == "GetConversation" ? page([turnJSON("a", minute: 1, completed: false)]) : nil }
+        let task = Task { await m.run() }
+        #expect(await eventually { !m.loading })
+        #expect(m.isBusy) // derived: the last turn has no completedUtc
+        repo.route(target: "SessionStatus", arguments: [.string("s"), .object(["status": .string("Active"), "isBusy": .bool(false), "queuedCount": .int(3)])])
+        #expect(await eventually { m.busy == false })
+        #expect(m.queuedCount == 3 && !m.isBusy)
+        await m.resync()
+        #expect(m.busy == nil && m.queuedCount == 0 && m.isBusy)
+        repo.route(target: "TurnUpserted", arguments: [.string("s"), turnJSON("b", minute: 2)])
+        #expect(await eventually { m.turns.count == 2 })
+        repo.route(target: "TurnUpserted", arguments: [.string("other"), turnJSON("z", minute: 3)])
+        task.cancel()
+        #expect(m.turns.map(\.id) == ["a", "b"])
+    }
+
+    @Test func loadOlderUsesBeforeTurnIdAndPageSize() async throws {
+        let (m, calls, _, _) = model { t, _ in t == "GetConversation" ? page([turnJSON("a", minute: 1)]) : nil }
+        try seed(m, [turnJSON("b", minute: 2)])
+        m.store.hasMore = true
+        await m.loadOlder()
+        #expect(calls.all.last?.args == [.string("s"), .string("b"), .null, .int(50)])
+        #expect(m.turns.map(\.id) == ["a", "b"] && !m.hasMore)
+    }
+
+    /// C34c: the turn's derived question card answers through C35 (`SubmitA2uiAction` under `dyson_question_<N>`), then the turn is
+    /// refetched; the card reads answered at once, and the server's answered copy replaces it.
+    @Test func questionCardAnswersThroughSubmitA2uiAction() async throws {
+        let open = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-question-card")[1]
+        let answered = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-question-card-answered")[1]
+        let (m, calls, _, _) = model({ t, _ in t == "GetConversation" ? page([answered]) : t == "SubmitA2uiAction" ? .object(["ok": .bool(true)]) : nil }, meta: true)
+        try seed(m, [open])
+        let t = m.turns[0]
+        let surface = try #require(t.a2ui)
+        let sid = try #require(surface["surfaceId"]?.string)
+        let ctx = m.a2uiContext(turnId: t.id, surface: surface) { _ in }
+        #expect(ctx.questionBound && !ctx.answered && ctx.onAction != nil)
+        let local: JSONValue = .object(["selected": .array([.string("eu-west")]), "custom": .string("")])
+        await m.submitA2uiAction(turnId: t.id, surfaceId: sid, sourceComponentId: "submit", localModel: local)
+        let submit = try #require(calls.all.first { $0.target == "SubmitA2uiAction" })
+        #expect(submit.args == [.string("s"), .string(t.id), .string(sid), .string("submit"), local])
+        let qid = try #require(t.question?.id)
+        #expect(calls.all.last?.target == "GetConversation" && m.a2uiAnswered.contains(qid))
+        #expect(m.turns[0].question?.answer?.selected == ["eu-west"] && m.turns[0].a2ui?["components"]?.array?.count == 5)
+        #expect(m.a2uiContext(turnId: t.id, surface: try #require(m.turns[0].a2ui)) { _ in }.answered)
+    }
+
+    /// A QuestionSlot card answers under its own surface id on the host turn; its question (not the layout's) is marked answered.
+    @Test func questionSlotCardMarksItsOwnQuestionAnswered() async throws {
+        let pair = try TestFixtures.decode([JSONValue].self, "hub-event-turn-upserted-a2ui-question")
+        let (m, calls, _, _) = model({ t, _ in t == "SubmitA2uiAction" ? .object(["ok": .bool(true)]) : t == "GetConversation" ? page([]) : nil }, meta: true)
+        try seed(m, [pair[1]])
+        let t = m.turns[0]
+        let surface = try #require(t.a2ui)
+        let ctx = m.a2uiContext(turnId: t.id, surface: surface) { _ in }
+        let cardId = "dyson_question_7c8d9e0f1a2b4c3d8e4f5a6b7c8d9e0f"
+        ctx.onCardAction?(cardId, "submit", .object(["selected": .array([.string("staging")])]))
+        #expect(await eventually { calls.all.contains { $0.target == "GetConversation" } && m.a2uiBusy.isEmpty })
+        let submit = try #require(calls.all.first { $0.target == "SubmitA2uiAction" })
+        #expect(submit.args[1] == .string(t.id) && submit.args[2] == .string(cardId))
+        #expect(m.a2uiAnswered == ["7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"])
+    }
+
+    @Test func agentLogContextHasNoActions() throws {
+        let bus = AppEventBus()
+        let (repo, _) = makeRepo(bus: bus) { _, _ in nil }
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        let m = ConversationModel(supervisor: sup, bus: bus, sessionId: "s", isMetaRoot: false, workDirName: nil, title: nil, readOnly: true)
+        let ctx = m.a2uiContext(turnId: "t", surface: .object(["surfaceId": .string("f"), "questionId": .string("q")])) { _ in }
+        #expect(ctx.onAction == nil && ctx.onCardAction == nil)
+    }
+
+    @Test func loadOlderFailureSetsTheErrorAndTheNextAttemptClearsIt() async throws {
+        let gets = Box<Int>()
+        let (m, _, _, _) = model { t, _ in
+            if t == "GetConversation" {
+                gets.append(1)
+                if gets.all.count == 1 { throw HubError.closed } // only the first attempt fails
+                return page([turnJSON("a", minute: 1)])
+            }
+            return nil
+        }
+        try seed(m, [turnJSON("b", minute: 2)])
+        m.store.hasMore = true
+        await m.loadOlder()
+        #expect(m.olderError != nil && m.turns.map(\.id) == ["b"] && m.hasMore)
+        await m.loadOlder()
+        #expect(m.olderError == nil && m.turns.map(\.id) == ["a", "b"])
+    }
+
+    @Test func catchUpFailureOtherThanUnknownTurnMarksNeedsResync() async throws {
+        let ok = Box<Bool>()
+        let (m, _, _, _) = model { t, _ in
+            guard t == "GetConversation" else { return nil }
+            if ok.all.isEmpty { throw HubError.server("boom") }
+            return page([turnJSON("a", minute: 1)])
+        }
+        try seed(m, [turnJSON("a", minute: 1, completed: false)])
+        await m.resync()
+        #expect(m.needsResync && m.turns.map(\.id) == ["a"] && !m.loading)
+        ok.append(true)
+        await m.resync()
+        #expect(!m.needsResync)
+    }
+
+    @Test func subscribeFailureKeepsHeldTurnsAndMarksNeedsResync() async throws {
+        let (empty, _, _, _) = model { t, _ in if t == "Subscribe" { throw HubError.closed }; return nil }
+        await empty.resync()
+        #expect(empty.error && !empty.needsResync && empty.showsError)
+
+        let (m, _, _, _) = model { t, _ in if t == "Subscribe" { throw HubError.closed }; return nil }
+        try seed(m, [turnJSON("a", minute: 1)])
+        m.store.hasMore = true
+        await m.loadOlder() // fails: GetConversation answers nil
+        await m.resync()
+        #expect(m.needsResync && !m.error && !m.showsError && m.olderError == nil && m.turns.map(\.id) == ["a"])
+    }
+
+    @Test func idleStatusClearsAFailedStop() async throws {
+        let (m, _, repo, _) = model { t, _ in
+            if t == "CancelPrompt" { throw HubError.closed }
+            return t == "GetConversation" ? page([turnJSON("a", minute: 1, completed: false)]) : nil
+        }
+        let task = Task { await m.run() }
+        #expect(await eventually { !m.loading })
+        await m.composer.stop()?.value
+        #expect(m.composer.stopError)
+        repo.route(target: "SessionStatus", arguments: [.string("s"), .object(["status": .string("Active"), "isBusy": .bool(false), "queuedCount": .int(0)])])
+        #expect(await eventually { !m.composer.stopError })
+        task.cancel()
+    }
+
+    @Test func titleAndFeedFollowTheRoute() throws {
+        let (m, _, _, _) = model({ _, _ in nil }, meta: true)
+        #expect(m.title == "Meta - Site")
+        #expect(m.isEmpty && m.feed.isEmpty)
+    }
+}

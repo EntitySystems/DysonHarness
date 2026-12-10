@@ -9,6 +9,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
@@ -60,6 +68,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -95,12 +105,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -111,7 +134,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -146,14 +173,6 @@ internal fun agentKind(agentMode: String): AgentKind = when {
     agentMode.contains("drone", ignoreCase = true) -> AgentKind.Drone
     else -> AgentKind.Other
 }
-
-/** Port of the desktop NestedStatusText: the latest step while running, otherwise the status name. */
-internal fun nestedStatusText(step: String?, status: String, running: Boolean): String =
-    if (running && !step.isNullOrBlank()) step else status
-
-/** The nested model label is shown only when it differs from the parent's (desktop ShowNestedModelLabel). */
-internal fun showNestedModelLabel(child: AgentNodeDto, parent: AgentNodeDto): Boolean =
-    !child.modelLabel.isNullOrBlank() && child.modelLabel != parent.modelLabel
 
 /** Title of the read-only agent log (S6 opened from S10): the agent title, else "#subagentId" (the child is not in ListSessions). */
 internal fun agentLogTitle(agent: AgentNodeDto): String = agent.title?.takeIf { it.isNotBlank() } ?: "#${agent.subagentId}"
@@ -307,7 +326,7 @@ fun MetaPanelContent(state: MetaPanelUiState, actions: MetaPanelActions, modifie
             }
         }
     }
-    state.planSheet?.let { PlanSheet(it, state.commentDrafts[CommentTarget.Plan(it.planId)].orEmpty(), state.commentsEnabled, actions) }
+    state.planSheet?.let { PlanSheet(it, state.commentDrafts[CommentTarget.Plan(it.planId)].orEmpty(), state.commentsEnabled, state.planBuildShown(), actions) }
 }
 
 @Composable
@@ -343,12 +362,39 @@ private fun AgentsList(agents: List<AgentNodeDto>, state: MetaPanelUiState, acti
     }
 }
 
+/** Cue colour (desktop AgentStatusBadge tones): accent, success, danger, warning; the rest dim. */
 @Composable
-private fun statusColor(status: String): Color = when (status) {
-    "Active" -> LocalDysonColors.current.success
-    "Blocked" -> LocalDysonColors.current.warning
-    "Failed" -> MaterialTheme.colorScheme.error
+private fun cueTone(cue: AgentCue): Color = when (cue) {
+    AgentCue.Running -> MaterialTheme.colorScheme.primary
+    AgentCue.Completed -> LocalDysonColors.current.success
+    AgentCue.Failed -> MaterialTheme.colorScheme.error
+    AgentCue.Blocked -> LocalDysonColors.current.warning
     else -> MaterialTheme.colorScheme.outline
+}
+
+/** Status word ink: accent text while running, the cue mixed 78% toward the text for done/failed/blocked, else muted. */
+@Composable
+private fun cueInk(cue: AgentCue): Color = when (cue) {
+    AgentCue.Running -> LocalDysonColors.current.accentText
+    AgentCue.Completed, AgentCue.Failed, AgentCue.Blocked -> lerp(MaterialTheme.colorScheme.onSurface, cueTone(cue), 0.78f)
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+/** "{Mode} · {Status}" with the status word inked per cue, plus an optional trailing " · {extra}". */
+@Composable
+private fun metaLineText(agent: AgentNodeDto, extra: String? = null): AnnotatedString {
+    val res = LocalResources.current
+    val cue = agent.cue
+    val ink = cueInk(cue)
+    return buildAnnotatedString {
+        append(agentModeLabel(res, agent.agentMode))
+        append(" · ")
+        withStyle(SpanStyle(color = ink, fontWeight = FontWeight.Medium)) { append(agentStatusLabel(res, cue, agent.status)) }
+        if (extra != null) {
+            append(" · ")
+            append(extra)
+        }
+    }
 }
 
 internal fun kindIcon(kind: AgentKind): ImageVector = when (kind) {
@@ -358,17 +404,76 @@ internal fun kindIcon(kind: AgentKind): ImageVector = when (kind) {
     AgentKind.Other -> Icons.Rounded.Settings
 }
 
-/** Mode icon with a status dot; the dot carries the status as its state description (color is never the only signal: the status is also text elsewhere). */
+/**
+ * Tinted mode tile with the status badge at its bottom-end (desktop MetaAgentCard tile). Decorative: the status word in the
+ * meta line and the owner's content description carry the meaning, so colour is never the only signal.
+ */
 @Composable
-private fun ModeIcon(agent: AgentNodeDto, size: androidx.compose.ui.unit.Dp) {
-    Box(Modifier.size(size + 6.dp)) {
-        Icon(kindIcon(agentKind(agent.agentMode)), contentDescription = null, modifier = Modifier.align(Alignment.Center).size(size), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Box(
-            Modifier.size(10.dp).align(Alignment.BottomEnd)
-                .semantics { stateDescription = agent.status }
-                .background(statusColor(agent.status), CircleShape)
-                .border(1.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-        )
+private fun ModeTile(agent: AgentNodeDto, tile: Dp, halo: Color) {
+    val kind = agentKind(agent.agentMode)
+    val tint = when (kind) {
+        AgentKind.Explore -> LocalDysonColors.current.warning
+        AgentKind.Drone -> MaterialTheme.colorScheme.primary
+        AgentKind.Review -> MaterialTheme.colorScheme.error
+        AgentKind.Other -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        Modifier.size(tile).background(tint.copy(alpha = 0.16f), MaterialTheme.shapes.small),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(kindIcon(kind), contentDescription = null, modifier = Modifier.size(tile * 0.62f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        AgentStatusBadge(agent.cue, halo, Modifier.align(Alignment.BottomEnd).offset(7.dp, 7.dp))
+    }
+}
+
+/**
+ * 14 dp status glyph in a 2 dp [halo] of the surface it sits on (desktop AgentStatusBadge): running = spinning ring (accent;
+ * static when animations are off), done = check, failed = cross, blocked = pause (those three: filled cue disc, surface-coloured
+ * glyph), stopped = square, interrupted = broken ring, unknown = small dot (dim). Shape, not colour, tells the states apart.
+ */
+@Composable
+internal fun AgentStatusBadge(cue: AgentCue, halo: Color, modifier: Modifier = Modifier) {
+    val tone = cueTone(cue)
+    val filled = cue == AgentCue.Completed || cue == AgentCue.Failed || cue == AgentCue.Blocked
+    val reduceMotion = rememberReduceMotion()
+    val spin = if (cue == AgentCue.Running && !reduceMotion) {
+        rememberInfiniteTransition(label = "agent-badge").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    } else null
+    Canvas(
+        modifier.size(18.dp).testTag("S10.c.badge.${cue.name.lowercase()}")
+            .background(halo, CircleShape)
+            .padding(2.dp)
+            .background(if (filled) tone else Color.Transparent, CircleShape)
+            .graphicsLayer { rotationZ = spin?.value ?: 0f },
+    ) {
+        val u = size.minDimension / 16f // desktop viewBox is 16x16
+        val ink = if (filled) halo else tone
+        val stroke = Stroke(width = 2 * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun path(vararg pts: Float) = Path().apply {
+            moveTo(pts[0] * u, pts[1] * u)
+            for (i in 2 until pts.size step 2) lineTo(pts[i] * u, pts[i + 1] * u)
+        }
+        when (cue) {
+            AgentCue.Running -> {
+                drawCircle(ink.copy(alpha = 0.3f), radius = 5.25f * u, style = Stroke(2 * u))
+                drawArc(ink, -90f, 90f, useCenter = false, topLeft = Offset(2.75f * u, 2.75f * u), size = Size(10.5f * u, 10.5f * u), style = stroke)
+            }
+            AgentCue.Completed -> drawPath(path(4.6f, 8.3f, 6.8f, 10.5f, 11.4f, 5.7f), ink, style = stroke)
+            AgentCue.Failed -> {
+                drawPath(path(5.4f, 5.4f, 10.6f, 10.6f), ink, style = stroke)
+                drawPath(path(10.6f, 5.4f, 5.4f, 10.6f), ink, style = stroke)
+            }
+            AgentCue.Blocked -> {
+                drawPath(path(6.3f, 5.2f, 6.3f, 10.8f), ink, style = stroke)
+                drawPath(path(9.7f, 5.2f, 9.7f, 10.8f), ink, style = stroke)
+            }
+            AgentCue.Stopped -> drawRoundRect(ink, Offset(4.75f * u, 4.75f * u), Size(6.5f * u, 6.5f * u), CornerRadius(u, u))
+            AgentCue.Interrupted -> drawCircle(
+                ink, radius = 5.25f * u,
+                style = Stroke(2 * u, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.1f * u, 2.6f * u))),
+            )
+            AgentCue.Unknown -> drawCircle(ink, radius = 2.5f * u)
+        }
     }
 }
 
@@ -399,27 +504,28 @@ private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpa
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         val hasActivity = !agent.activity.isNullOrBlank()
         val expandedState = stringResource(if (activityExpanded) R.string.meta_panel_state_open else R.string.meta_panel_state_closed)
+        val res = LocalResources.current
+        val name = agentAccessibleName(res, agent)
         Surface(
             onClick = { actions.onOpenAgent(agent) },
             shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().testTag("S10.c1"),
+            // TalkBack reads the desktop accessible name ("Fix it #3, Drone, Running, 2 of 5 tasks complete, ...").
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = name }.testTag("S10.c1"),
         ) {
-            Row(Modifier.height(IntrinsicSize.Min)) {
-                if (agent.isRunning) Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
-                Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ModeIcon(agent, 22.dp)
+            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ModeTile(agent, 28.dp, MaterialTheme.colorScheme.surfaceContainer)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            agent.title?.takeIf { it.isNotBlank() } ?: agent.agentMode,
+                            agentDisplayTitle(res, agent.title, agent.agentMode),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        MonoChip("#${agent.subagentId}")
-                        if (agent.isRunning) Spinner()
+                        if (agent.subagentId > 0) MonoChip("#${agent.subagentId}")
                         if (hasActivity) {
                             IconButton(
                                 onClick = { actions.onToggleActivity(agent.id) },
@@ -432,6 +538,18 @@ private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpa
                             }
                         }
                     }
+                    // S10.c1.meta: "{Mode} · {Status}" and the todos chip; the status word is the non-colour status signal.
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            metaLineText(agent),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).testTag("S10.c1.meta"),
+                        )
+                        agentTodoDone(agent.todoDone, agent.todoTotal)?.let { MonoChip(stringResource(R.string.meta_agents_todos, it, agent.todoTotal ?: 0)) }
+                    }
                     agent.activity?.takeIf { it.isNotBlank() }?.let {
                         Text(
                             it,
@@ -441,21 +559,14 @@ private fun AgentCard(agent: AgentNodeDto, activityExpanded: Boolean, nestedExpa
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    val total = agent.todoTotal?.takeIf { it > 0 }
-                    if (!agent.modelLabel.isNullOrBlank() || total != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            agent.modelLabel?.takeIf { it.isNotBlank() }?.let {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.labelSmall.merge(DysonMono),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                            }
-                            if (total != null) MonoChip(stringResource(R.string.meta_agents_todos, agent.todoDone ?: 0, total))
-                        }
+                    agent.modelLabel?.takeIf { it.isNotBlank() }?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.labelSmall.merge(DysonMono),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -481,36 +592,38 @@ private fun NestedRows(parent: AgentNodeDto, expanded: Boolean, actions: MetaPan
 
 @Composable
 private fun NestedRow(child: AgentNodeDto, parent: AgentNodeDto, onOpen: (AgentNodeDto) -> Unit) {
+    val res = LocalResources.current
+    val name = agentAccessibleName(res, child, parent.modelLabel)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .clickable(role = Role.Button) { onOpen(child) }
             .padding(horizontal = 8.dp, vertical = 6.dp)
-            .semantics(mergeDescendants = true) {}
+            .semantics(mergeDescendants = true) { contentDescription = name }
             .testTag("S10.c2"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ModeIcon(child, 18.dp)
+        ModeTile(child, 22.dp, MaterialTheme.colorScheme.surfaceContainerLow)
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    child.title?.takeIf { it.isNotBlank() } ?: child.agentMode,
+                    agentDisplayTitle(res, child.title, child.agentMode),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                MonoChip("#${child.subagentId}")
+                if (child.subagentId > 0) MonoChip("#${child.subagentId}")
             }
             Text(
-                child.agentMode + " · " + nestedStatusText(child.activity, child.status, child.isRunning),
+                metaLineText(child, child.activity?.takeIf { it.isNotBlank() }?.trim()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (showNestedModelLabel(child, parent)) {
+            if (showNestedModelLabel(child.modelLabel, parent.modelLabel)) {
                 Text(
                     child.modelLabel.orEmpty(),
                     style = MaterialTheme.typography.labelSmall.merge(DysonMono),
@@ -520,7 +633,6 @@ private fun NestedRow(child: AgentNodeDto, parent: AgentNodeDto, onOpen: (AgentN
                 )
             }
         }
-        if (child.isRunning) Spinner()
     }
 }
 
@@ -606,7 +718,7 @@ private fun QuestionRow(row: PendingQuestionDto, expanded: Boolean, submitting: 
 @Composable
 private fun PlanRow(plan: PlanDto, onOpen: (PlanDto) -> Unit) {
     val status = planStatusText(plan.status)
-    val support = listOfNotNull("#${plan.id}", status, relativeTimeText(plan.updatedUtc)).joinToString(" · ")
+    val support = listOfNotNull(status, relativeTimeText(plan.updatedUtc)).joinToString(" · ")
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .clickable(role = Role.Button) { onOpen(plan) }
@@ -630,9 +742,19 @@ private fun PlanRow(plan: PlanDto, onOpen: (PlanDto) -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(support, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlanIdChip(plan.id)
+                Text(support, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
+}
+
+/** The `#id` pill of a plan (S10.d row, S10.f header); read as "Plan {id}". */
+@Composable
+private fun PlanIdChip(id: Long) {
+    val description = stringResource(R.string.meta_plan_id, id)
+    MonoChip("#$id", Modifier.semantics { contentDescription = description }.testTag("S10.plan.id"))
 }
 
 // ---- S10.f plan body ----
@@ -645,12 +767,23 @@ private const val PlanCommentMenuKey = "dyson.plan.comment"
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, actions: MetaPanelActions) {
+private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, commentsEnabled: Boolean, buildShown: Boolean, actions: MetaPanelActions) {
     val ui = sheet.comments
     val target = CommentTarget.Plan(sheet.planId)
     val selection = rememberSelectionState()
     val snackbar = remember { SnackbarHostState() }
     val sentMessage = stringResource(R.string.plan_comment_sent)
+    val buildSentMessage = stringResource(R.string.plan_build_sent)
+    var shownBuildNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(sheet.buildNotice) }
+    LaunchedEffect(sheet.buildNotice) {
+        if (sheet.buildNotice > shownBuildNotice) {
+            shownBuildNotice = sheet.buildNotice
+            snackbar.showSnackbar(buildSentMessage)
+        }
+    }
+    // The body scrolls under the floating Build button; its measured height (grows with font scale) is the body's bottom padding.
+    var buildHeight by remember { mutableIntStateOf(0) }
+    val bodyBottom = if (buildShown) with(LocalDensity.current) { buildHeight.toDp() } + 16.dp else 16.dp
     // A successful send clears the selection and confirms once: the last shown notice is saved, so rotation or coming back to the
     // route does not replay it.
     var shownNotice by rememberSaveable(sheet.planId) { mutableIntStateOf(ui.sentNotice) }
@@ -667,6 +800,8 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
     ) {
         Column(Modifier.fillMaxWidth().testTag("S10.f")) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlanIdChip(sheet.planId)
+                Spacer(Modifier.width(8.dp))
                 Text(
                     sheet.title.ifBlank { stringResource(R.string.meta_plans_untitled) },
                     style = MaterialTheme.typography.titleMedium,
@@ -697,7 +832,8 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                 is Loadable.Ready -> {
                     val commentLabel = stringResource(R.string.plan_comment_action)
                     val canComment = commentsEnabled && !ui.sending
-                    Box(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(16.dp)) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bodyBottom).testTag("S10.f.body")) {
                         // Copy and Select all stay; Comment is appended after them (blank selection or no send path: no item).
                         SelectionContainer(
                             state = selection,
@@ -711,6 +847,10 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
                                 }
                             },
                         ) { LocalMarkdownRenderer.current(body.value, Modifier) }
+                    }
+                    if (buildShown) {
+                        PlanBuildButton(sheet.build, actions.onBuildPlan, Modifier.align(Alignment.BottomCenter).onSizeChanged { buildHeight = it.height })
+                    }
                     }
                 }
             }
@@ -749,6 +889,57 @@ private fun PlanSheet(sheet: PlanSheetState, items: List<PlanCommentItem>, comme
         )
     }
     if (ui.confirmDiscard) DiscardCommentsDialog(target, items.size, actions)
+}
+
+/**
+ * F55 / S10.f4: the floating Build pill over the bottom of the plan body (the sheet's content insets already keep it above the navigation
+ * bar and the keyboard). Sending: spinner, disabled. Requested: check, disabled until the plan turns Building and the rule hides it.
+ * Failed: `plan_build_error` above the pill, which retries.
+ */
+@Composable
+private fun PlanBuildButton(build: PlanBuild, onBuild: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (build == PlanBuild.Failed) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("S10.f4.error"),
+            ) {
+                Text(
+                    stringResource(R.string.plan_build_error),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+        val busy = build == PlanBuild.Sending || build == PlanBuild.Requested
+        val label = stringResource(if (build == PlanBuild.Requested) R.string.plan_build_requested else R.string.plan_build)
+        val sendingState = stringResource(R.string.conv_sending)
+        Button(
+            onClick = onBuild,
+            enabled = !busy,
+            shape = CircleShape,
+            // Opaque while disabled too: the pill floats over the body, and the default disabled container is translucent.
+            colors = ButtonDefaults.buttonColors(
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            elevation = ButtonDefaults.elevatedButtonElevation(defaultElevation = 6.dp, disabledElevation = 6.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(min = 56.dp)
+                .semantics { if (build == PlanBuild.Sending) stateDescription = sendingState }
+                .testTag("S10.f4.build"),
+        ) {
+            when (build) {
+                PlanBuild.Sending -> CircularProgressIndicator(Modifier.size(20.dp).clearAndSetSemantics {}, strokeWidth = 2.dp, color = LocalContentColor.current)
+                PlanBuild.Requested -> Icon(Icons.Rounded.Check, contentDescription = null)
+                else -> Icon(Icons.Rounded.Build, contentDescription = null)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 /** S10.f3 discard confirmation, shared by the plan sheet and the chat batch. */

@@ -12,7 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -22,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import co.entitysystems.dysonremote.conversation.LocalChatImageLoader
 import co.entitysystems.dysonremote.conversation.LocalMarkdownRenderer
 import co.entitysystems.dysonremote.files.WorkImage
 import co.entitysystems.dysonremote.protocol.A2uiMediaDto
@@ -143,7 +148,7 @@ class A2uiTextTest {
     }
 
     @Test
-    fun galleryLoadsDecoratedPathsErrorsAndNeverLoadsUrls() {
+    fun galleryLoadsDecoratedPathsErrorsAndHoldsUrlsUntilConsent() {
         val media = FakeMedia()
         show(
             """{"surfaceId":"s","revision":1,"components":[{"id":"root","component":"Column","children":["g1","g2","g3"]},
@@ -158,6 +163,97 @@ class A2uiTextTest {
         compose.onNodeWithText("Too big for the phone").assertExists()
         compose.onNodeWithText("image not loaded").assertExists()
         assertEquals("only the decorated path is fetched", listOf("c.jpg"), media.loaded)
+    }
+
+    private val m = """{"token":"t","contentType":"image/png","size":1,"kind":"image"}"""
+    private fun gallery(images: String, extra: String = "") =
+        """{"surfaceId":"s","revision":1,"components":[{"id":"root","component":"ImageGallery","title":"G","images":$images$extra}]}"""
+
+    @Test
+    fun galleryPrevNextSwipeAndCounterMoveBetweenSlides() {
+        val media = FakeMedia()
+        show(
+            gallery("""[{"path":"a.png","alt":"A","title":"First","caption":"cap A"},{"path":"b.png","alt":"B","caption":"cap B"},{"path":"c.png","alt":"C"}]""",
+                ""","@media":{"a.png":$m,"b.png":$m,"c.png":$m}"""),
+            A2uiContext(media = media),
+        )
+        compose.onNodeWithText("1 / 3").assertExists()
+        compose.onNodeWithText("cap A").assertExists()
+        compose.onNodeWithContentDescription("Previous").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2 / 3").assertExists()
+        compose.onNodeWithText("cap B").assertExists()
+        compose.onNodeWithTag("a2ui:ImageGallery.pager").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithText("3 / 3").assertExists()
+        compose.onNodeWithContentDescription("Next").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Previous").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2 / 3").assertExists()
+    }
+
+    @Test
+    fun galleryViewerOpensOnTheTappedSlideAndWraps() {
+        val media = FakeMedia()
+        show(
+            gallery("""[{"path":"a.png","alt":"A","title":"Band A"},{"path":"b.png","alt":"B"}]""", ""","@media":{"a.png":$m,"b.png":$m}"""),
+            A2uiContext(media = media),
+        )
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("a2ui:ImageGallery.image").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("a2ui:ImageGallery.band", useUnmergedTree = true).assertExists()
+        compose.onAllNodesWithTag("a2ui:ImageGallery.image")[0].performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("a2ui:ImageGallery.viewer").assertExists()
+        compose.onAllNodesWithText("1 / 2").assertCountEquals(2)
+        // Previous on the first slide wraps to the last in the viewer.
+        compose.onAllNodesWithContentDescription("Previous")[1].performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("2 / 2").assertCountEquals(1)
+        compose.onNodeWithTag("a2ui:ImageGallery.close").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("a2ui:ImageGallery.viewer").assertDoesNotExist()
+        compose.onNodeWithText("2 / 2").assertExists()
+    }
+
+    @Test
+    fun galleryLoadsRemoteHttpsImagesOnlyAfterConsentAndNeverPrivateHosts() {
+        val fetched = mutableListOf<String>()
+        val loader: suspend (String) -> Bitmap? = { fetched += it; Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) }
+        show(
+            gallery("""["https://a.example.com/1.png",{"url":"https://b.example.org/2.png","alt":"Two"},"https://a.example.com/3.png","https://192.168.1.4/x.png","http://c.example.net/4.png"]"""),
+            outer = { content -> CompositionLocalProvider(LocalChatImageLoader provides loader) { content() } },
+        )
+        compose.waitForIdle()
+        assertTrue("nothing is fetched before consent: $fetched", fetched.isEmpty())
+        compose.onNodeWithText("Load 3 remote images (a.example.com, +1 host)").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("a2ui:ImageGallery.loadRemote").assertDoesNotExist()
+        compose.onNodeWithTag("a2ui:ImageGallery.pager").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithText("5 / 5").assertDoesNotExist()
+        repeat(3) { compose.onNodeWithContentDescription("Next").performClick(); compose.waitForIdle() }
+        compose.onNodeWithText("5 / 5").assertExists()
+        assertTrue("https public urls load after consent: $fetched", "https://a.example.com/1.png" in fetched)
+        assertTrue("a private host or cleartext url is never fetched: $fetched", fetched.none { "192.168" in it || it.startsWith("http:") })
+    }
+
+    @Test
+    fun galleryItemParsingAndStep() {
+        val s: (kotlinx.serialization.json.JsonElement?) -> String = { (it as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty() }
+        fun item(json: String) = galleryItem(DysonJson.parseToJsonElement(json), s)
+        item("\"https://www.Example.com/a.png\"").let { assertEquals("example.com", it.name); assertTrue(it.isUrl && it.isLoadableUrl) }
+        item("\"shots/b.png\"").let { assertEquals("b.png", it.name); assertEquals("shots/b.png", it.raw) }
+        item("""{"path":"c.png","title":"  Two\n lines ","caption":"cap"}""").let { assertEquals("Two lines", it.title); assertEquals("Two lines", it.name); assertEquals("cap", it.caption) }
+        item("""{"url":"https://x.com/a.png","path":"a.png","alt":"Both"}""").let { assertEquals("", it.raw); assertEquals("Both", it.name) }
+        assertTrue(!item("\"http://example.com/a.png\"").isLoadableUrl)
+        assertTrue(!item("\"https://localhost/a.png\"").isLoadableUrl)
+        assertEquals(1, galleryStep(0, 1, 3, wrap = false))
+        assertEquals(0, galleryStep(0, -1, 3, wrap = false))
+        assertEquals(2, galleryStep(0, -1, 3, wrap = true))
+        assertEquals(0, galleryStep(2, 1, 3, wrap = true))
+        assertEquals(2, galleryStep(2, 1, 3, wrap = false))
+        assertEquals(0, galleryStep(5, 1, 0, wrap = true))
     }
 
     @Test

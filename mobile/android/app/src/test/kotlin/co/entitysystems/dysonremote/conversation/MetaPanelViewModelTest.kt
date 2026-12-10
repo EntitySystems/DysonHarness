@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -798,5 +799,99 @@ class MetaPanelViewModelTest {
         v.onCommentStart(chat, "selected", "t1")
         assertNull(v.state.value.chatComments.editor)
         assertTrue(!v.state.value.commentsEnabled)
+    }
+
+    // ---- F55 Build button ----
+
+    private fun MetaPanelViewModel.build() = state.value.planSheet!!.build
+
+    @Test
+    fun buildSendsTheDesktopPromptOnceThenSettlesOnTheBuildingPush() = runTest {
+        sendGate = CompletableDeferred()
+        val v = cvm()
+        v.open()
+        runCurrent()
+        assertTrue(v.state.value.planBuildShown())
+        v.onBuildPlan()
+        v.onBuildPlan() // double tap: ignored
+        runCurrent()
+        assertEquals(PlanBuild.Sending, v.build())
+        assertEquals(listOf("Begin build of plan `1` (p1). Call BeginBuildPlan with that planId."), sentMessages)
+        sendGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build())
+        assertEquals(1, v.state.value.planSheet!!.buildNotice)
+        v.onBuildPlan() // requested: ignored until the status moves
+        runCurrent()
+        assertEquals(1, sentMessages.size)
+        planEvents.tryEmit(PlansEvent.Snapshot("wd1", listOf(plan(1).copy(status = "Building"))))
+        runCurrent()
+        assertEquals(PlanBuild.Idle, v.build())
+        assertTrue(!v.state.value.planBuildShown())
+    }
+
+    @Test
+    fun aReopenedSheetKeepsTheRequestUntilBuildingOrTheTimeout() = runTest {
+        val v = cvm()
+        v.open()
+        runCurrent()
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build())
+        v.onDismissPlan()
+        v.open()
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build()) // still Draft, but no second prompt
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(1, sentMessages.size)
+        // The Meta Agent never starts it: Build comes back after the timeout.
+        advanceTimeBy(BuildRequestTimeoutMs + 1)
+        runCurrent()
+        assertEquals(PlanBuild.Idle, v.build())
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(2, sentMessages.size)
+    }
+
+    @Test
+    fun aFailedBuildShowsTheErrorAndRetries() = runTest {
+        sendResult = false
+        val v = cvm()
+        v.open()
+        runCurrent()
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(PlanBuild.Failed, v.build())
+        assertTrue(v.state.value.planBuildShown())
+        sendResult = true
+        v.onBuildPlan()
+        runCurrent()
+        assertEquals(PlanBuild.Requested, v.build())
+        assertEquals(2, sentMessages.size)
+    }
+
+    @Test
+    fun buildIsRefusedWhileBuildingDisconnectedOrWithoutASendPath() = runTest {
+        hub.detail = HubResult.Ok(PlanDetailDto(1, "p1", "Building", "2026-12-06T08:15:00Z", markdown = "# body"))
+        hub.plans = HubResult.Ok(listOf(plan(1).copy(status = "Building")))
+        val v = cvm()
+        v.open()
+        runCurrent()
+        v.onBuildPlan()
+        runCurrent()
+        assertTrue(sentMessages.isEmpty())
+        planEvents.tryEmit(PlansEvent.Snapshot("wd1", listOf(plan(1).copy(status = "Completed"))))
+        conn.value = ConnState.Offline
+        runCurrent()
+        v.onBuildPlan()
+        runCurrent()
+        assertTrue(sentMessages.isEmpty())
+        val readOnly = vm()
+        readOnly.open()
+        runCurrent()
+        readOnly.onBuildPlan()
+        runCurrent()
+        assertTrue(!readOnly.state.value.planBuildShown())
     }
 }

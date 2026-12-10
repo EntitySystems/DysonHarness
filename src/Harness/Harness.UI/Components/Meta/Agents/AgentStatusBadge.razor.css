@@ -1,0 +1,62 @@
+/* 14px status cue. Filled states (done/failed/blocked) carry a surface-coloured glyph on the cue colour;
+   the others draw the glyph in the cue colour on the surface. Shape, not colour, tells the states apart. */
+.agent-status-badge {
+  --cue: var(--text-dim);
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  box-shadow: 0 0 0 2px var(--surface-raised);
+  color: var(--cue);
+  pointer-events: none;
+  isolation: isolate; /* keeps the halo (z-index -1) inside the badge, above the card surface */
+}
+
+.agent-status-badge--inline {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  flex: 0 0 auto;
+  box-shadow: none;
+  background: transparent;
+}
+
+.agent-status-badge__glyph {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.agent-status-badge[data-cue="running"] { --cue: var(--accent); }
+.agent-status-badge[data-cue="completed"] { --cue: var(--success); }
+.agent-status-badge[data-cue="failed"] { --cue: var(--danger); }
+.agent-status-badge[data-cue="blocked"] { --cue: var(--warning); }
+
+.agent-status-badge[data-cue="completed"],
+.agent-status-badge[data-cue="failed"],
+.agent-status-badge[data-cue="blocked"] {
+  background: var(--cue);
+  color: var(--surface-raised);
+}
+
+/* Running: the ring turns (reduced motion keeps it turning slower via the app.css carve-out). */
+.agent-status-badge[data-cue="running"] .agent-status-badge__glyph {
+  animation: turn-block-spin 0.9s linear infinite;
+}
+
+/* Running halo behind the ring (A7). The global reduced-motion rule stops it. */
+.agent-status-badge[data-cue="running"]:not(.agent-status-badge--inline)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  animation: dyson-status-pulse var(--motion-pulse) var(--ease-standard) infinite;
+}

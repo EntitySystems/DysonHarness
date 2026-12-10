@@ -1,0 +1,71 @@
+@namespace Harness.UI.Components.Meta.Agents
+@using DysonHarness
+@using Harness.UI.Components.Chat
+
+@{
+    var cue = DysonAgentCardText.Cue(Agent.Status, Agent.IsRunning);
+    var icon = SubagentCard.ResolveModeIcon(Agent.AgentMode);
+    var todos = DysonAgentCardText.TodoShort(Agent.TodoDone, Agent.TodoTotal);
+    var name = DysonAgentCardText.AccessibleName(Agent);
+}
+<button type="button"
+        class="meta-agent-card"
+        data-cue="@DysonAgentCardText.CueToken(cue)"
+        aria-current="@(Selected ? "true" : null)"
+        title="@name"
+        aria-label="@name"
+        @onclick="() => OnOpen.InvokeAsync(Agent)"
+        @oncontextmenu="e => OnMenu?.Invoke(Agent, e.ClientX, e.ClientY)"
+        @oncontextmenu:preventDefault="true"
+        @oncontextmenu:stopPropagation="true"
+        @onkeydown="OnKeyDown">
+    <span class="meta-agent-card__tile" aria-hidden="true">
+        <span class="meta-agent-card__icon @icon.ColorClass"
+              style="--subagent-mode-icon: url('@icon.Url')"></span>
+        <AgentStatusBadge Cue="cue" />
+    </span>
+    <span class="meta-agent-card__text">
+        <span class="meta-agent-card__title">
+            <span class="meta-agent-card__name">@DysonAgentCardText.DisplayTitle(Agent.Title, Agent.AgentMode)</span>
+            @if (Agent.SubagentId > 0)
+            {
+                <span class="meta-agent-card__id mono">#@Agent.SubagentId</span>
+            }
+        </span>
+        <span class="meta-agent-card__meta">
+            <span class="meta-agent-card__mode">@DysonAgentCardText.ModeLabel(Agent.AgentMode)</span>
+            <span class="meta-agent-card__sep" aria-hidden="true">·</span>
+            <span class="meta-agent-card__status">@DysonAgentCardText.StatusLabel(cue, Agent.Status)</span>
+            @if (todos is not null)
+            {
+                <span class="meta-agent-card__todos mono"
+                      aria-label="@DysonAgentCardText.TodoAccessible(Agent.TodoDone, Agent.TodoTotal)">@todos</span>
+            }
+        </span>
+        @if (!string.IsNullOrWhiteSpace(Agent.Activity))
+        {
+            <span class="meta-agent-card__activity">@Agent.Activity</span>
+        }
+        @if (!string.IsNullOrWhiteSpace(Agent.ModelLabel))
+        {
+            <span class="meta-agent-card__model">@Agent.ModelLabel</span>
+        }
+    </span>
+</button>
+
+@code {
+    [Parameter, EditorRequired] public AgentNodeDto Agent { get; set; } = default!;
+
+    [Parameter] public bool Selected { get; set; }
+
+    [Parameter] public EventCallback<AgentNodeDto> OnOpen { get; set; }
+
+    /// <summary>Context menu request (agent, clientX, clientY). Null = no menu.</summary>
+    [Parameter] public Action<AgentNodeDto, double, double>? OnMenu { get; set; }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "ContextMenu" || (e.ShiftKey && e.Key == "F10"))
+            OnMenu?.Invoke(Agent, 0, 0);
+    }
+}

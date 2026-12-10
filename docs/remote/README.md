@@ -39,7 +39,7 @@ Opt-in **Remote Device Access** for the desktop harness: a separate LAN-facing s
 - Hostname is not verified (clients connect by IP or `.local` host). Pinning replaces it.
 - Consequences: no cleartext anywhere.
   - Android needs no `cleartextTrafficPermitted`. It uses a custom `X509TrustManager` (plus a `HostnameVerifier` that accepts because pinned) on its OkHttp client.
-  - iOS sets only `NSAllowsLocalNetworking = YES` (no arbitrary loads, no cleartext); plan 397 slices I3 and I10 verify whether it is needed with the key removed. (Since iOS 17, ATS blocks connections to raw IP addresses by default, and clients connect to raw LAN IPs.) It does pinning in `URLSessionDelegate` `urlSession(_:didReceive:completionHandler:)` on `serverTrust`. iOS still needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`.
+  - iOS sets only `NSAllowsLocalNetworking = YES` (no arbitrary loads, no cleartext); the key stays until a device run with it removed proves it unnecessary (validation log in `mobile/ios/README.md`). (Since iOS 17, ATS blocks connections to raw IP addresses by default, and clients connect to raw LAN IPs.) It does pinning in `URLSessionDelegate` `urlSession(_:didReceive:completionHandler:)` on `serverTrust`. iOS still needs `NSLocalNetworkUsageDescription` + `NSBonjourServices = [_dysonharness._tcp]`.
 - JSON is camelCase UTF-8. Timestamps are ISO-8601 UTC strings with a `Z` suffix. Errors are `application/problem+json` (`{ type, title, status, detail }`).
 
 ### HTTP endpoints (remote host only)
@@ -123,6 +123,10 @@ Client to server (invocations; results are DTOs or a `HubException` message):
     - `excerpt` is the selected text trimmed, `\r\n` and `\n` folded to a space, cut to 120 UTF-16 chars. The comment text is trimmed (inner newlines kept).
     - A busy Meta root queues the message like any prompt; the batch is handled after the current turn. The 20,000-char limit applies to the whole message.
     - Fixture: [`mobile/contract-fixtures/v1/plan-comment-message.json`](../../mobile/contract-fixtures/v1/plan-comment-message.json). The Harness test `FormatPrompt_matches_mobile_plan_comment_fixture` checks it against the C# formatter; both apps check it against their port.
+  - **Plan build message (F55).** The mobile plan sheet's Build button starts a build exactly like the desktop Build button: a plain `SendPrompt` to the Meta root with the text of `DysonMetaPlanDisplayPath.FormatBuildPrompt` (the local desktop sends it through `DysonUiHost.PromptMetaPlanBuildAsync`, the desktop remote Meta page through `SendPrompt`). No new method, DTO or endpoint; `api` stays 1. The Meta Agent then calls `BeginBuildPlan`, which spawns the build drone, sets the plan `Building` and publishes `PlansChanged`.
+    - Text: ``Begin build of plan `{planId}` ({title}). Call BeginBuildPlan with that planId.`` where `title` is the plan title trimmed, `Untitled` when null or blank.
+    - Shown only when `DysonMetaPlanDisplayPath.CanBuild` holds: the status is not `Building` (any other status, unknown values included, may build) and the Meta root can take a message (connected).
+    - Fixture: [`mobile/contract-fixtures/v1/plan-build-message.json`](../../mobile/contract-fixtures/v1/plan-build-message.json). The Harness test `FormatBuildPrompt_matches_mobile_plan_build_fixture` checks it against the C# formatter; both apps check it against their port.
 - `CancelPrompt(sessionId)`.
 - `AnswerQuestion(sessionId, questionId, selected: string[], customText?)` answers a Meta `PostUserQuestion` card.
 
@@ -170,13 +174,14 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
   - `children` are in ascending `subagentId` order.
   - The tree goes down to depth 8. Voice sidecars and deleted rows are excluded.
 - Agents that are not loaded (finished in an earlier app run) have no `modelLabel`, `activity` or todo fields.
+- The desktop local Meta page reads the same projection in process (`DysonRemoteSessionFacade.ListMetaAgentsAsync` + `SubscribeMetaPanelAsync`) and renders it with the shared `MetaAgentsList`, like the remote page.
 
 **Plans (C22)**
 - `ListPlans(workDirectoryId)` returns `[PlanDto]`.
   - Archived plans are included. They have `archivedUtc`.
   - Order: `updatedUtc` descending, then `id` descending.
   - An unknown work directory returns `[]`.
-- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) under `SendPrompt`).
+- `GetPlan(workDirectoryId, planId)` returns a `PlanDto` plus `markdown` (the plan body). It fails with a `HubException` `unknown_plan`. There is still no write call: mobile never edits a plan. Plan comments and the Build button are plain `SendPrompt` messages to the Meta root (see Plan comment messages (F39) and Plan build message (F55) under `SendPrompt`).
 - `PlanDto` is `{ id, title, status, updatedUtc, archivedUtc?, buildAgentId? }`:
   - `id`: a JSON number (a 64-bit integer).
   - `status`: `Draft`, `Building`, `Completed` or `Stale`. Clients render an unknown value as raw text.
@@ -329,14 +334,22 @@ All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` an
 *C34: `TurnDto.a2ui?`* (root Meta turns only; same rules as the desktop Meta chat, via the shared engine `DysonA2uiFeedProjection`)
 - Keys, in order: `surfaceId`, `questionId?` (UUID `D` string; the surface is bound to that question), `components` (`[{ id, component, ...props }]`, the stored component objects, `@path` / `@call` / `@checks` / `@catalogId` kept as stored), `dataModel`, `revision`, `lastError?`, `embeddedQuestions?`.
 - Only a surface with at least one component is sent: a stub (failed create, error only) is omitted. A voice utterance carries none. Only the newest 50 live surfaces are sent; an older turn loses its `a2ui` on its next snapshot. The phone pages all history, so there is no 100-interaction display cut.
-- The surface wins over `actions`: a turn with `a2ui` carries no `actions`.
-- `embeddedQuestions?` lists each `QuestionSlot` question of the surface: `{ id, question, choices, multiSelect, allowCustomAnswer, answer? { selected, customText?, answeredUtc } }` (the `question` object shape), or `{ id, withdrawn: true }` when the question was withdrawn or is unknown. An answered question renders read-only.
+- The surface wins over `actions`: a turn with an agent surface in `a2ui` carries no `actions`. A derived question card (C34c) keeps them.
+- `embeddedQuestions?` lists each `QuestionSlot` question of the surface: `{ id, question, choices, multiSelect, allowCustomAnswer, answer? { selected, customText?, answeredUtc }, card? }` (the `question` object shape), or `{ id, withdrawn: true }` when the question was withdrawn or is unknown. An answered question renders read-only. `card` (plan 488) is the host-derived question card (C34c) in the `a2ui` shape (`surfaceId` `dyson_question_<N>`, `questionId`, `components`, `dataModel`, `revision`); the slot draws it with the generic A2UI renderer. No `card` (an old server): the slot shows the fallback note.
 - A deleted surface (`deleteSurface`, a withdrawn or replaced bound question) is a `TurnUpserted` snapshot without `a2ui`: id-replace removes it.
 - *C34b: `TurnDto.questionEmbedded?`*: `true` on a question turn whose card is drawn inside another surface (a `QuestionSlot`). Its `question` is then omitted (no standalone card). When the layout is deleted the turn is re-pushed with `question` and no `questionEmbedded`.
-- Push rule: besides the changed turn, the server re-pushes other turns whose rendering flipped (embedded question set changed, or the newest-50 window moved). All pushes are full snapshots, so clients just id-replace; extra pushes are harmless.
+- Push rule: besides the changed turn, the server re-pushes other turns whose rendering flipped (embedded question set changed, or the newest-50 window moved), and the layout turn that slots an embedded question whenever that question changes (answered, updated), so its `embeddedQuestions[].answer` / `card` stay current. All pushes are full snapshots, so clients just id-replace; extra pushes are harmless.
+- *C34c: question cards are A2UI (plan 488).* On a root Meta turn whose `question` is shown (no `questionEmbedded`, not a voice turn), `a2ui` is always the question's card:
+  - the bound form when one is rendered (unchanged), else
+  - the host-derived card (`DysonA2uiQuestionCard.Build`, the card the desktop draws): `surfaceId` `dyson_question_<questionId:N>` (32 hex digits, no dashes), `questionId` = `question.id`, basic-catalog components `Card > Column > Text (h5) + ChoicePicker (/selected) [+ TextField "Other" (/custom)] [+ Button (primary, event answer)]`, `dataModel { selected, custom }`, `revision` deterministic (it changes when the question is answered or replaced), and `lastError?` (a failed bound-form create). An answered card has no Button and `selected` filled. A bound form that aged out of the newest-50 window falls back to this card. Derived cards are not stored and do not count toward the window.
+  - Client rule: in a chat feed a question is drawn only through `a2ui`. When `a2ui.questionId == question.id`, draw no other card. A turn with `question` and no `a2ui` (an old server) shows a one-line note ("Answer this question in Questions") instead of a card.
+  - `question` is still sent: the Questions tab, notifications, the answered state and the answer flow use it. The Questions list keeps its native card.
+  - `actions` stay next to a derived card; only an agent surface (the bound form or any other agent `RenderA2ui` surface) suppresses them.
+  - Single-select coupling (same as desktop `DysonA2uiQuestionBridge`): on a question-bound surface whose `ChoicePicker` at `/selected` is `mutuallyExclusive` and which has a `TextField` at `/custom`, writing non-blank text to `/custom` clears `/selected`, and writing a non-empty `/selected` clears `/custom`. Pinned by the `questionCoupling` cases in `a2ui-binding-cases.json`.
 
 *C35: `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)`* returns `{ ok: true }`.
 - Argument order is exactly that; `localModel` is the surface's local data model object (client state, e.g. text field values). The server reads the event, context and `@checks` from the STORED surface; only the component id and the model are client input. The answer is recorded and the answer turn queued like `AnswerQuestion`.
+- `surfaceId` may be `dyson_question_<N>`: a derived question card (C34c), from a turn's `a2ui` or from an `embeddedQuestions[].card`. The server rebuilds the card from the question and resolves the answer from it; `turnId` is the turn that carries the card and is ignored. An answer from either place (the card or the Questions tab) marks the question answered everywhere and re-pushes the turn.
 - Limits: `localModel` at most 32,768 UTF-8 bytes and depth 32. Fixture: `hub-submit-a2ui-action-args.json` (the positional args array).
 - Errors (`HubException` message): `not_meta_session`, `unknown_session`, `unknown_surface` (surface or turn not found, question unknown), `not_question_bound`, `unknown_component` (no Button / Pressable with that id), `already answered`, `checks_failed: <message>` (the failing `@checks` message), `local_model_too_large`, `local_model_too_deep`, `A2UI: data model is required.`; other `A2UI:` / `PostUserQuestion:` messages pass through.
 
@@ -347,7 +360,7 @@ All additive: `api` stays 1, nulls are omitted. An old server sends no `a2ui` an
 - `ImageGallery` gets component-level maps keyed by the item's path string: `"@media": { "<path>": {...} }` and `"@mediaError": { "<path>": "<text>" }`; url items (http(s) or other scheme) get neither.
 - `@mediaError` texts: `Invalid file path`, `File not found: <path>`, `Unknown work directory`, `File is too large: <path>` (also over 20 MB image / 500 MB audio), `Not an image: <path>` / `Not an audio file: <path>` / `Not a video file: <path>`, `Too many media files in this view` (more than 60 distinct paths per surface).
 - Tokens expire (C32); on a `404` the client refetches the turn (`GetConversation(sinceTurnId)`) for fresh tokens.
-- Fixtures: `hub-event-turn-upserted-a2ui.json`, `hub-event-turn-upserted-a2ui-question.json`, `hub-event-turn-upserted-a2ui-deleted.json`, `hub-conversation-a2ui.json`, `hub-submit-a2ui-action-args.json`, `hub-pipeline-card.json`.
+- Fixtures: `hub-event-turn-upserted-a2ui.json`, `hub-event-turn-upserted-a2ui-question.json`, `hub-event-turn-upserted-a2ui-deleted.json`, `hub-event-turn-upserted-question-card.json`, `hub-event-turn-upserted-question-card-answered.json`, `hub-conversation-a2ui.json`, `hub-submit-a2ui-action-args.json`, `hub-pipeline-card.json`.
 
 **Answered questions arrive live**
 - `TurnUpserted` is also pushed when an existing turn changes without being appended, for example a question card answered on the desktop or on another phone. The pushed `TurnDto.question.answer` is set. Clients replace by id and render the card read-only. An `AnswerQuestion` call for an already answered question fails with a message containing `already answered`; the client refetches that turn instead of showing an error.
@@ -449,7 +462,7 @@ Settings → **Remote access** (`/settings/remote-access`, `Harness.UI/Remote/Co
 - **Paired devices** table (name, platform, created, last seen, Revoke) plus "Show revoked".
 - Copy states plainly that a paired device can run prompts, which can run tools and shells on this machine.
 - Windows hint: "If phones can't connect, allow Dyson Harness on Private networks in Windows Firewall."
-- `RemotePairingModal` (mounted in `MainLayout`) shows the oldest pending request: "**{DeviceName}** ({platform}, from {RemoteAddress}) wants to control Dyson. Code **123 456**. Check it matches your phone." with **Deny** / **Allow**. Every open circuit shows it and the first answer wins. With no circuit open (CLI host, no browser tab) the request stays `Pending` until a circuit opens or it expires after 5 minutes; there is no OS notification in v1.
+- `RemotePairingModal` (mounted in `MainLayout`) shows the oldest pending request: a device row (PC or phone icon, **{DeviceName}**, "{PC|Android|iOS} · {RemoteAddress}"), a large labelled **Pairing code** box ("123 456") with "Make sure this matches the code shown on {DeviceName}.", and a warning note that a paired PC or phone can run prompts, tools and shells on this computer, with **Deny** / **Allow**. Escape denies; the backdrop click does nothing. Every open circuit shows it and the first answer wins. With no circuit open (CLI host, no browser tab) the request stays `Pending` until a circuit opens or it expires after 5 minutes; there is no OS notification in v1.
 
 ## Settings keys and storage
 

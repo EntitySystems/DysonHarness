@@ -76,6 +76,22 @@ public class DysonRemoteTurnMapperTests
     }
 
     [Fact]
+    public void A_derived_question_card_a2ui_is_ignored_and_the_question_stays_for_the_desktop_card()
+    {
+        foreach (var file in new[] { "hub-event-turn-upserted-question-card.json", "hub-event-turn-upserted-question-card-answered.json" })
+        {
+            var turn = DysonRemoteToolCallsTests.Parse(file).AsArray()[1].Deserialize<TurnDto>(DysonRemoteToolCallsTests.HubJson)!;
+            Assert.NotNull(turn.A2ui);
+
+            var item = Assert.Single(DysonRemoteTurnMapper.Map([turn]));
+
+            Assert.NotNull(item.UserQuestion);
+            Assert.Null(item.A2uiSurface);
+            Assert.Single(item.Actions);
+        }
+    }
+
+    [Fact]
     public void Actions_fixture_maps_buttons_when_there_is_no_surface()
     {
         var turn = DysonRemoteToolCallsTests.Parse("hub-event-turn-upserted-actions.json").AsArray()[1].Deserialize<TurnDto>(DysonRemoteToolCallsTests.HubJson)!;

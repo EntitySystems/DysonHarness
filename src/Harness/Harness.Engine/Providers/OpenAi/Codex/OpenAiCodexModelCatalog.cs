@@ -1,45 +1,27 @@
-// Derived from docs/inference-providers/chatgpt-codex.md (recommended ChatGPT list).
-// Live list shape matches OpenAI GET /models. See THIRD-PARTY-NOTICES.md.
+// Live list shape = codex-rs ModelsResponse (openai/codex, codex-api/src/endpoint/models.rs).
+// Not the OpenAI {"data":[{"id"}]} shape. See THIRD-PARTY-NOTICES.md.
 
 using System.Text.Json;
 
 namespace DysonHarness;
 
-/// <summary>One ChatGPT Codex chat model. <paramref name="ThinkingLevels"/> empty = no reasoning effort.</summary>
+/// <summary>
+/// One ChatGPT Codex chat model from the live catalog. <paramref name="ThinkingLevels"/> empty = no reasoning effort.
+/// <paramref name="DefaultLevel"/> = the backend's <c>default_reasoning_level</c>.
+/// </summary>
 public sealed record OpenAiCodexModelInfo(
     string Id,
     string DisplayName,
-    IReadOnlyList<string> ThinkingLevels);
+    IReadOnlyList<string> ThinkingLevels,
+    string? DefaultLevel = null);
 
-/// <summary>Bundled chat model table (static fallback) and live <c>/models</c> parsing.</summary>
+/// <summary>Live <c>/models</c> parsing for the native ChatGPT Codex provider (no bundled table: the backend is the source).</summary>
 public static class OpenAiCodexModelCatalog
 {
-    private static readonly string[] Efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-    /// <summary>Recommended ChatGPT list from <c>docs/inference-providers/chatgpt-codex.md</c>.</summary>
-    public static IReadOnlyList<OpenAiCodexModelInfo> Bundled { get; } =
-    [
-        new("gpt-5.6-sol", "GPT-5.6 Sol", Efforts),
-        new("gpt-5.6-terra", "GPT-5.6 Terra", Efforts),
-        new("gpt-5.6-luna", "GPT-5.6 Luna", Efforts),
-        new("gpt-5.5", "GPT-5.5", Efforts),
-        new("gpt-5.4", "GPT-5.4", Efforts),
-        new("gpt-5.4-mini", "GPT-5.4 Mini", Efforts),
-        new("gpt-5.3-codex-spark", "GPT-5.3 Codex Spark", Efforts),
-    ];
-
-    public static OpenAiCodexModelInfo? Find(string? id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return null;
-
-        var key = id.Trim();
-        return Bundled.FirstOrDefault(m => string.Equals(m.Id, key, StringComparison.OrdinalIgnoreCase));
-    }
-
     /// <summary>
-    /// Parse an OpenAI-style <c>{"data":[{"id":...}]}</c> list. Known ids take the bundled thinking levels;
-    /// unknown live ids get the same effort set (Codex models share it) until the table learns otherwise.
+    /// Parse <c>{"models":[{"slug","display_name","visibility","supported_reasoning_levels":[{"effort"}],
+    /// "default_reasoning_level"}]}</c>. <c>visibility: none</c> entries are dropped; <c>hide</c> (legacy/internal, still
+    /// callable by slug) is kept so slugs the user already enabled do not vanish.
     /// </summary>
     public static Result<IReadOnlyList<OpenAiCodexModelInfo>, string> ParseLiveModels(string? json)
     {
@@ -50,29 +32,30 @@ public static class OpenAiCodexModelCatalog
         {
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind != JsonValueKind.Object
-                || !doc.RootElement.TryGetProperty("data", out var data)
+                || !doc.RootElement.TryGetProperty("models", out var data)
                 || data.ValueKind != JsonValueKind.Array)
             {
-                return Result<IReadOnlyList<OpenAiCodexModelInfo>, string>.AsError("Models response has no data array.");
+                return Result<IReadOnlyList<OpenAiCodexModelInfo>, string>.AsError("Models response has no models array.");
             }
 
             var list = new List<OpenAiCodexModelInfo>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in data.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object
-                    || !item.TryGetProperty("id", out var idEl)
-                    || idEl.ValueKind != JsonValueKind.String)
-                {
-                    continue;
-                }
-
-                var id = idEl.GetString()?.Trim();
-                if (string.IsNullOrEmpty(id) || !seen.Add(id))
+                var id = Str(item, "slug")?.Trim();
+                if (string.IsNullOrEmpty(id))
                     continue;
 
-                var known = Find(id);
-                list.Add(known ?? new OpenAiCodexModelInfo(id, id, Efforts));
+                var visibility = Str(item, "visibility") ?? "list";
+                if (string.Equals(visibility, "none", StringComparison.OrdinalIgnoreCase) || !seen.Add(id))
+                    continue;
+
+                var name = Str(item, "display_name");
+                list.Add(new OpenAiCodexModelInfo(
+                    id,
+                    string.IsNullOrWhiteSpace(name) ? id : name.Trim(),
+                    Levels(item),
+                    Str(item, "default_reasoning_level")));
             }
 
             return list.Count == 0
@@ -85,9 +68,40 @@ public static class OpenAiCodexModelCatalog
         }
     }
 
+    private static string? Str(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object
+        && obj.TryGetProperty(name, out var el)
+        && el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
+
+    // "ultra" is a Codex client-side mode (rewritten to "max" on the wire and fans out to subagents), not a
+    // Responses effort Dyson can send, so it is not offered.
+    private static List<string> Levels(JsonElement model)
+    {
+        var levels = new List<string>();
+        if (model.ValueKind == JsonValueKind.Object
+            && model.TryGetProperty("supported_reasoning_levels", out var arr)
+            && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var level in arr.EnumerateArray())
+            {
+                var effort = Str(level, "effort")?.Trim();
+                if (!string.IsNullOrEmpty(effort)
+                    && !string.Equals(effort, "ultra", StringComparison.OrdinalIgnoreCase)
+                    && !levels.Contains(effort))
+                {
+                    levels.Add(effort);
+                }
+            }
+        }
+
+        return levels;
+    }
+
     /// <summary>
-    /// Default effort: <c>medium</c> when offered, else <c>high</c>, else the middle level, else none (omit).
-    /// GPT-5.5 / 5.6 default to medium (Codex doc), unlike xAI's high-first rule.
+    /// Default effort: the backend's <c>default_reasoning_level</c> when offered, else <c>medium</c>, else
+    /// <c>high</c>, else the middle level, else none (omit).
     /// </summary>
     public static string? DefaultEffort(OpenAiCodexModelInfo model)
     {
@@ -95,6 +109,8 @@ public static class OpenAiCodexModelCatalog
         var levels = model.ThinkingLevels.Where(l => l != "none").ToList();
         if (levels.Count == 0)
             return null;
+        if (model.DefaultLevel is { } preferred && levels.Contains(preferred))
+            return preferred;
         if (levels.Contains("medium"))
             return "medium";
         if (levels.Contains("high"))

@@ -6,6 +6,7 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -71,7 +72,8 @@ internal val LocalChatImageLoader = staticCompositionLocalOf<suspend (String) ->
 
 /**
  * Minimal loader for the chat's presigned storage URLs (no image library is installed, so OkHttp + BitmapFactory + a small LRU).
- * https only; these URLs are public presigned links, so no auth header and no host pinning. ponytail: the blocking call is not
+ * https only; these URLs are public presigned links, so no auth header and no host pinning. No redirects are followed: the A2UI gallery
+ * checks the host of the URL it passes (a redirect to a LAN address would bypass that). ponytail: the blocking call is not
  * cancelled when the tile leaves composition (bounded by the call timeout), concurrent loads of one URL are not merged, a failed tile is not
  * retried, EXIF rotation is ignored, and nothing is cached on disk.
  */
@@ -80,7 +82,7 @@ internal object ChatImageLoader {
     private const val MAX_EDGE = 1280
     private val client by lazy {
         OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
-            .followSslRedirects(false).build()
+            .followRedirects(false).followSslRedirects(false).build()
     }
     private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -173,7 +175,7 @@ internal fun ChatImages(images: List<TurnImageDto>) {
 
 /**
  * S6.d2c: full-screen viewer. Pages between the images; pinch zooms (up to 5x) and pans while zoomed; Back, the close button or a tap on
- * the picture dismisses. ponytail: no double-tap zoom and no swipe-down dismiss.
+ * the picture dismisses. double-tap toggles zoom. ponytail: no swipe-down dismiss.
  */
 @Composable
 private fun ChatImageViewer(images: List<TurnImageDto>, start: Int, onDismiss: () -> Unit) {
@@ -212,8 +214,8 @@ internal fun rememberLoadedImage(key: Any?, load: suspend () -> Bitmap?): ImageL
 }
 
 /**
- * The zoomable picture shared by the chat viewer (S6.d2c) and the file viewer (S13): pinch zoom up to 5x, pan while zoomed, a tap at 1x calls
- * [onTap]. [failedText] is shown when the load failed.
+ * The zoomable picture shared by the chat viewer (S6.d2c), the file viewer (S13) and the A2UI gallery viewer: pinch zoom up to 5x, double-tap
+ * toggles 2.5x / 1x, pan while zoomed, a tap at 1x calls [onTap]. [failedText] is shown when the load failed.
  */
 @Composable
 internal fun ZoomableImageContent(load: ImageLoad, label: String, failedText: String, onTap: () -> Unit, imageTag: String = "S6.d2c.image") {
@@ -234,7 +236,11 @@ internal fun ZoomableImageContent(load: ImageLoad, label: String, failedText: St
                     offset = if (scale > 1f) Offset((offset.x + pan.x).coerceIn(-maxX, maxX), (offset.y + pan.y).coerceIn(-maxY, maxY)) else Offset.Zero
                 },
             )
-            .clickable(interactionSource = null, indication = null) { if (scale <= 1f) onTap() },
+            .combinedClickable(
+                interactionSource = null,
+                indication = null,
+                onDoubleClick = { if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f },
+            ) { if (scale <= 1f) onTap() },
         contentAlignment = Alignment.Center,
     ) {
         when (load) {

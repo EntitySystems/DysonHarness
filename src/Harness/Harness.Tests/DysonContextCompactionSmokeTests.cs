@@ -299,6 +299,29 @@ public class DysonContextCompactionSmokeTests
     }
 
     [Fact]
+    public void CanCompact_respects_CanTriggerSummarize()
+    {
+        using var http = new HttpClient();
+        var work = CreateSession(http, Path.GetTempPath());
+        work.MaxTargetContextTokens = 1_000;
+        var reporting = new DysonAgentTurn { Kind = DysonAgentTurnKind.Normal, StartedUtc = DateTime.UtcNow, CanTriggerSummarize = false };
+        Assert.False(DysonCompactionFlow.CanCompact(work, reporting));
+
+        // A flagged turn never trips.
+        work.ReportLiveContextTokens(reporting, 5_000);
+        Assert.False(work.IsCompactionPending);
+        Assert.False(work.IsCompactionRequested(reporting));
+
+        // A trip recorded before the flag flipped stays pending, but the safe points no longer stop for it.
+        var tripped = new DysonAgentTurn { Kind = DysonAgentTurnKind.Normal, StartedUtc = DateTime.UtcNow };
+        work.ReportLiveContextTokens(tripped, 6_000);
+        Assert.True(work.IsCompactionRequested(tripped));
+        tripped.CanTriggerSummarize = false;
+        Assert.False(work.IsCompactionRequested(tripped));
+        Assert.True(work.IsCompactionPending);
+    }
+
+    [Fact]
     public async Task Root_meta_agent_continuation_has_no_todo_block_but_meta_agent_drone_does()
     {
         using var http = new HttpClient();
@@ -638,6 +661,43 @@ public class DysonContextCompactionSmokeTests
             Assert.NotEqual("next step", next.Instruction);
             Assert.True(DysonCompactionFlow.IsCompactionContinuation(next));
             Assert.False(session.TryDequeuePendingTurn(out _));
+        }
+        finally
+        {
+            TryDelete(workDir);
+        }
+    }
+
+    [Fact]
+    public async Task Accepted_submit_over_limit_does_not_summarize_at_turn_end()
+    {
+        var workDir = CreateWorkDir();
+        try
+        {
+            const string reportArgs = """{\"summary\":\"done\"}""";
+            var handler = new ScriptedHandler(
+            [
+                () => Sse(
+                    ToolCallChunk("call_1", "SubmitSubagentReport", reportArgs),
+                    """{"id":"c1","choices":[],"usage":{"prompt_tokens":2000000,"completion_tokens":10}}"""),
+                () => Sse(TextChunk("# Session summary: must not run")),
+            ]);
+            using var http = new HttpClient(handler);
+            var parent = CreateSession(http, workDir);
+            var child = CreateSession(http, workDir);
+            typeof(DysonAgentSession).GetProperty(nameof(DysonAgentSession.Id))!.SetValue(child, 1);
+            parent.RestoreRegisteredSubagent(child);
+            child.MaxTargetContextTokens = 1_000_000;
+
+            var result = await child.PromptAsync("# Task\n\nchild work");
+
+            Assert.True(result.IsSuccess, result.IsError ? result.Error : "");
+            Assert.Equal(1, handler.PostCount);
+            Assert.DoesNotContain(child.Turns, t => t.Kind == DysonAgentTurnKind.FullSummarize);
+            Assert.Equal(DysonSessionStatus.Completed, child.Status);
+            // The trip ran before the tool; its marker is kept for the next real prompt.
+            Assert.True(child.IsCompactionPending);
+            Assert.False(child.Turns[0].CanTriggerSummarize);
         }
         finally
         {

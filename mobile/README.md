@@ -17,7 +17,7 @@ This folder is **not part of the desktop build**: it is not in `Harness.sln` and
 - [`LAYOUT.md`](LAYOUT.md): shared screen layout spec (S-ids, navigation graph, copy keys; authored by the Android plan, mirrored by iOS).
 - [`strings/v1/strings.json`](strings/v1/strings.json): shared string keys and English values; each app keeps a native copy with the identical key list.
 - [`contract-fixtures/v1/`](contract-fixtures/v1/): shared JSON samples of the wire contract that both apps' unit tests decode.
-- `android/`, `ios/`: the app projects (Gradle root / Xcode root). Empty scaffolding until their plans land.
+- `android/`, `ios/`: the app projects (Gradle root / XcodeGen `project.yml` root). iOS is built in 7 parts (plans 397, 474–479); see [`ios/README.md`](ios/README.md).
 
 ## Wire contract
 
@@ -25,7 +25,7 @@ The server API, mDNS TXT keys, pairing flow, TLS pinning and hub methods are def
 
 ## Building
 
-See [`docs/mobile/README.md`](../docs/mobile/README.md) for build and run instructions (Android now; iOS follows plan 397).
+See [`docs/mobile/README.md`](../docs/mobile/README.md) for build and run instructions (Android and iOS).
 
 ## Parity rule
 

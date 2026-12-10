@@ -3,7 +3,9 @@ package co.entitysystems.dysonremote.conversation
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -66,6 +68,7 @@ private class Recorder {
         onOpenPlan = { calls += "open:${it.id}" },
         onRetryPlan = { calls += "retryPlan" },
         onDismissPlan = { calls += "dismiss" },
+        onBuildPlan = { calls += "build" },
         onToggleQuestion = { calls += "qtoggle:$it" },
         onAnswerQuestion = { id, sel, custom -> calls += "answer:$id:${sel.joinToString("|")}:$custom" },
         onShowQuestionInChat = { calls += "qchat:$it" },
@@ -96,20 +99,6 @@ class MetaPanelHelpersTest {
         assertEquals(AgentKind.Other, agentKind("Work"))
     }
 
-    @Test
-    fun nestedStatusShowsTheStepOnlyWhileRunning() {
-        assertEquals("Running tests", nestedStatusText("Running tests", "Active", true))
-        assertEquals("Active", nestedStatusText("  ", "Active", true))
-        assertEquals("Completed", nestedStatusText("old step", "Completed", false))
-    }
-
-    @Test
-    fun nestedModelLabelOnlyWhenItDiffersFromTheParent() {
-        val parent = agent("p", 1, model = "Sonnet")
-        assertFalse(showNestedModelLabel(agent("c", 2, model = "Sonnet"), parent))
-        assertFalse(showNestedModelLabel(agent("c", 2, model = null), parent))
-        assertTrue(showNestedModelLabel(agent("c", 2, model = "Opus"), parent))
-    }
 
     @Test
     fun archivedPlansAreSplitOffKeepingServerOrder() {
@@ -140,7 +129,7 @@ class MetaPanelUiTest {
         ConversationScreen(
             title = title, state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
             onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-            onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, meta = meta,
+            onRetrySend = {}, onLoadOlder = {}, meta = meta,
         )
     }
 
@@ -220,6 +209,29 @@ class MetaPanelUiTest {
     }
 
     @Test
+    fun cardsAndRowsShowTheStatusBadgeAndWordWithoutTheRunningEdge() {
+        val agents = listOf(
+            agent("r", 1, running = true, todos = 2 to 5),
+            agent("d", 2, status = "Completed", children = listOf(
+                agent("f", 3, status = "Failed", mode = "Explore", title = "Find it"),
+                agent("b", 4, status = "Blocked", activity = "Waiting for key"),
+            )),
+        )
+        panel(MetaPanelUiState(agents = Loadable.Ready(agents)))
+        compose.onAllNodesWithTag("S10.c1.meta", useUnmergedTree = true)[0].assertTextEquals("Drone · Running")
+        compose.onAllNodesWithTag("S10.c1.meta", useUnmergedTree = true)[1].assertTextEquals("Drone · Done")
+        compose.onNodeWithText("Explore · Failed", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Drone · Blocked · Waiting for key", useUnmergedTree = true).assertExists()
+        for (cue in listOf("running", "completed", "failed", "blocked")) {
+            compose.onAllNodesWithTag("S10.c.badge.$cue", useUnmergedTree = true).assertCountEquals(1)
+        }
+        // TalkBack names follow the desktop AccessibleName.
+        compose.onAllNodesWithTag("S10.c1")[0].assertContentDescriptionEquals("Agent r #1, Drone, Running, 2 of 5 tasks complete")
+        compose.onAllNodesWithTag("S10.c1")[1].assertContentDescriptionEquals("Agent d #2, Drone, Done")
+        compose.onAllNodesWithTag("S10.c2")[0].assertContentDescriptionEquals("Find it #3, Explore, Failed")
+    }
+
+    @Test
     fun agentCardShowsTitleIdModelTodosActivityAndNestedRows() {
         panel(MetaPanelUiState(agents = Loadable.Ready(sample)))
         compose.onNodeWithText("Agent a").assertIsDisplayed()
@@ -254,7 +266,7 @@ class MetaPanelUiTest {
             ConversationScreen(
                 title = "#3", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, readOnly = true,
+                onRetrySend = {}, onLoadOlder = {}, readOnly = true,
             )
         }
         compose.onAllNodesWithTag("S6.f").assertCountEquals(0)
@@ -270,7 +282,7 @@ class MetaPanelUiTest {
             ConversationScreen(
                 title = "Meta - X", state = ConversationUiState(loading = false), banner = BannerState.Hidden, connected = true,
                 onRetryNow = {}, onRetryLoad = {}, onBack = {}, onDraftChange = {}, onSend = {}, onStop = {},
-                onRetrySend = {}, onLoadOlder = {}, onAnswer = { _, _, _ -> }, onMenu = { menu++ },
+                onRetrySend = {}, onLoadOlder = {}, onMenu = { menu++ },
             )
         }
         compose.onAllNodesWithContentDescription("Back").assertCountEquals(0)
@@ -290,7 +302,7 @@ class MetaPanelUiTest {
         val many = listOf(agent("p", 1, children = (1..5).map { agent("k$it", 10 + it) }))
         panel(MetaPanelUiState(agents = Loadable.Ready(many)))
         compose.onAllNodesWithTag("S10.c2").assertCountEquals(3)
-        compose.onNodeWithText("Show all (5)").performClick()
+        compose.onNodeWithText("Show all (5)").performScrollTo().performClick() // the meta line made the card taller than the test screen allows
         assertEquals(listOf("nested:p"), rec.calls)
     }
 
@@ -366,6 +378,22 @@ class MetaPanelUiTest {
         compose.onAllNodesWithTag("S10.d.row").assertCountEquals(3)
         compose.onNodeWithText("Plan 14").performClick()
         assertEquals(listOf("open:14"), rec.calls)
+    }
+
+    @Test
+    fun eachPlanRowShowsItsIdPillReadAsPlanN() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(480, "Building"), plan(13)))))
+        val pills = compose.onAllNodesWithTag("S10.plan.id", useUnmergedTree = true)
+        pills.assertCountEquals(2)
+        pills[0].assertTextEquals("#480").assertContentDescriptionEquals("Plan 480")
+        pills[1].assertTextEquals("#13").assertContentDescriptionEquals("Plan 13")
+    }
+
+    @Test
+    fun planSheetHeaderShowsTheIdPill() {
+        panel(MetaPanelUiState(selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14))), planSheet = PlanSheetState(480, "Plan 480", Loadable.Ready("body"))))
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Plan 480").assertIsDisplayed().assertTextEquals("#480")
     }
 
     @Test
@@ -660,5 +688,73 @@ class MetaPanelUiTest {
         compose.onNodeWithTag("S10.f3.discard.cancel").performClick()
         compose.onNodeWithTag("S10.f3.discard.confirm").performClick()
         assertEquals(listOf("dcancel", "dconfirm"), rec.calls)
+    }
+
+    // ---- F55 Build button (S10.f4) ----
+
+    private fun buildSheet(build: PlanBuild = PlanBuild.Idle, status: String = "Draft", connected: Boolean = true, editor: PlanCommentEditor? = null) = panel(
+        MetaPanelUiState(
+            selectedTab = MetaTab.Plans, plans = Loadable.Ready(listOf(plan(14, status))),
+            planSheet = PlanSheetState(14, "Plan 14", Loadable.Ready("body"), CommentUi(editor = editor), status = status, build = build),
+            commentsEnabled = true, connected = connected,
+        ),
+    )
+
+    @Test
+    fun theBuildButtonShowsOnADraftAndCallsBack() {
+        buildSheet()
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.build").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Build plan").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").performClick()
+        assertEquals(listOf("build"), rec.calls)
+        compose.onAllNodesWithTag("S10.f4.error").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenWhileBuildingOfflineOrEditing() {
+        buildSheet(status = "Building")
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenOffline() {
+        buildSheet(connected = false)
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun theBuildButtonIsHiddenWhileTheCommentEditorIsOpen() {
+        buildSheet(editor = PlanCommentEditor("quote"))
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("S10.f4.build").assertCountEquals(0)
+    }
+
+    @Test
+    fun sendingAndRequestedDisableTheButtonAndFailedShowsTheError() {
+        buildSheet(PlanBuild.Sending)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.build").assertIsNotEnabled()
+        compose.onNodeWithTag("S10.f4.build").performClick()
+        assertTrue(rec.calls.isEmpty())
+    }
+
+    @Test
+    fun requestedShowsItsLabelDisabled() {
+        buildSheet(PlanBuild.Requested)
+        compose.waitForIdle()
+        compose.onNodeWithText("Build requested").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").assertIsNotEnabled()
+    }
+
+    @Test
+    fun failedShowsTheErrorAndTheButtonRetries() {
+        buildSheet(PlanBuild.Failed)
+        compose.waitForIdle()
+        compose.onNodeWithTag("S10.f4.error").assertIsDisplayed()
+        compose.onNodeWithTag("S10.f4.build").assertIsEnabled().performClick()
+        assertEquals(listOf("build"), rec.calls)
     }
 }

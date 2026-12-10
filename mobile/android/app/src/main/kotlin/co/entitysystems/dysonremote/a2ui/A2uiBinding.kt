@@ -100,6 +100,21 @@ object A2uiBinding {
         }
     }
 
+    /**
+     * C34c coupling (desktop `DysonA2uiQuestionBridge`): [write], then on a single-select question with an Other field, non-blank text
+     * at `/custom` empties `/selected` and a non-empty pick at `/selected` empties `/custom`, so the answer is never both.
+     */
+    fun questionCoupling(model: JsonObject, pointer: String, value: JsonElement?, multiSelect: Boolean, hasCustom: Boolean): A2uiWriteResult {
+        val written = write(model, pointer, value)
+        if (written !is A2uiWriteResult.Ok || multiSelect || !hasCustom) return written
+        val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return when {
+            pointer == "/custom" && !text.isNullOrBlank() -> write(written.model, "/selected", JsonArray(emptyList()))
+            pointer == "/selected" && ((value as? JsonArray)?.isNotEmpty() == true || !text.isNullOrBlank()) -> write(written.model, "/custom", JsonPrimitive(""))
+            else -> written
+        }
+    }
+
     /** Messages of the component's `@checks` whose condition is false, in order. */
     fun failedChecks(component: JsonObject, model: JsonElement, scope: String): List<String> {
         val checks = component["@checks"] as? JsonArray ?: return emptyList()

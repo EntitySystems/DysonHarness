@@ -1,5 +1,140 @@
+.remote-pairing {
+    max-height: min(85vh, 620px);
+}
+
+/* Structured body; deliberately not .confirm-dialog__message (white-space: pre-wrap would render
+   Razor source indentation as hanging indents). */
+.remote-pairing__body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 13px;
+    line-height: var(--lh);
+    color: var(--text);
+}
+
+.remote-pairing__body p {
+    margin: 0;
+}
+
+.remote-pairing__lead,
+.remote-pairing__hint {
+    color: var(--text-muted);
+}
+
+.remote-pairing__device {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+}
+
+.remote-pairing__device-icon {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.remote-pairing__device-icon svg,
+.remote-pairing__note-icon {
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.remote-pairing__device-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+/* The name is what the user verifies: wrap it in full, never ellipsize. */
+.remote-pairing__name {
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-tight);
+    overflow-wrap: anywhere;
+}
+
+.remote-pairing__meta {
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+
+.remote-pairing__meta .mono {
+    font-size: inherit;
+}
+
+.remote-pairing__code-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-md);
+    background: var(--accent-softer);
+}
+
+.remote-pairing__code-label {
+    font-size: var(--fs-2xs);
+    font-weight: var(--fw-semibold);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
 .remote-pairing__code {
-    font-family: var(--font-mono, ui-monospace, monospace);
-    letter-spacing: 0.08em;
-    font-size: 1.15em;
+    font-family: var(--font-mono);
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.14em;
+    /* Trailing letter-spacing would shift the centred digits left. */
+    margin-right: -0.14em;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.remote-pairing__hint b {
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
+.remote-pairing__note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+    border-radius: var(--radius-md);
+    background: var(--warning-soft);
+}
+
+.remote-pairing__note-icon {
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    color: var(--warning);
+}
+
+.remote-pairing__error {
+    color: var(--danger);
+    font-size: var(--fs-sm);
 }

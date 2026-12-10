@@ -22,6 +22,7 @@ import co.entitysystems.dysonremote.protocol.PipelineGroupDto
 import co.entitysystems.dysonremote.protocol.WorkDirectoryEntryDto
 import co.entitysystems.dysonremote.protocol.WorkDirectoryListingDto
 import co.entitysystems.dysonremote.ui.theme.DysonTheme
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -73,6 +74,29 @@ class A2uiDysonTest {
     fun questionSlotWithdrawnAndUnknownBothShowTheNote() {
         show("""{"id":"root","component":"QuestionSlot","questionId":"q1"}""", A2uiContext.Inert, """"embeddedQuestions":[{"id":"q1","withdrawn":true}],""")
         compose.onNodeWithText("Question withdrawn.").assertExists()
+    }
+
+    @Test
+    fun questionSlotDrawsTheEmbeddedCardAndAnswersThroughItsSurface() {
+        val calls = mutableListOf<Pair<String, String>>()
+        val a2ui = DysonJson.parseToJsonElement(co.entitysystems.dysonremote.testing.Fixtures.text("hub-event-turn-upserted-a2ui-question.json"))
+            .jsonArray[1].jsonObject["a2ui"]!!.jsonObject
+        setUi { A2uiSurface(a2ui, "t1", A2uiContext(onCardAction = { id, src, _ -> calls += id to src })) }
+        compose.onNodeWithText("Which environment?").assertExists()
+        compose.onNodeWithText("Question withdrawn.").assertExists()
+        compose.onNodeWithText("staging").performClick()
+        compose.onNodeWithText("Submit answer").performClick()
+        assertEquals(listOf("dyson_question_7c8d9e0f1a2b4c3d8e4f5a6b7c8d9e0f" to "submit"), calls)
+    }
+
+    @Test
+    fun questionSlotWithoutACardPointsToTheQuestionsTab() {
+        show(
+            """{"id":"root","component":"QuestionSlot","questionId":"q1"}""", A2uiContext.Inert,
+            """"embeddedQuestions":[{"id":"q1","question":"Pick?","choices":["A"]}],""",
+        )
+        compose.onNodeWithText("Answer this question in Questions").assertExists()
+        compose.onNodeWithText("Pick?").assertDoesNotExist()
     }
 
     @Test

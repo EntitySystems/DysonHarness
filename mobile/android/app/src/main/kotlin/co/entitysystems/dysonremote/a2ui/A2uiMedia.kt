@@ -149,7 +149,8 @@ internal object A2uiAudioUrl {
         if (host == "localhost" || blockedSuffixes.any { host.endsWith(it) }) return null
         val last = host.substringAfterLast('.')
         if (last.all { it.isDigit() } || last.startsWith("0x")) { // an IP literal: strict dotted quad, public only
-            val p = host.split('.').map { it.toIntOrNull() ?: return null }
+            // A leading zero may be read as octal (0177 = 127) by some resolvers: rejected.
+            val p = host.split('.').map { o -> o.takeUnless { it.length > 1 && it.startsWith('0') }?.toIntOrNull() ?: return null }
             if (p.size != 4 || p.any { it !in 0..255 } || !publicV4(p)) return null
         }
         return s

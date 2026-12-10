@@ -23,7 +23,13 @@
              @onclick:stopPropagation="true">
             <div class="file-viewer-modal__header">
                 <div class="file-viewer-modal__titles">
-                    <h3 id="file-viewer-modal-title">@viewer.Title</h3>
+                    <h3 id="file-viewer-modal-title">
+                        @if (DysonMetaPlanDisplayPath.TryParse(viewer.RelativePath, out var planId))
+                        {
+                            <span class="file-viewer-modal__plan-id mono" title="Plan @planId" aria-hidden="true">#@planId</span>
+                        }
+                        @viewer.Title
+                    </h3>
                     <div class="file-viewer-modal__path mono">@viewer.RelativePath</div>
                 </div>
                 <div class="file-viewer-modal__actions">

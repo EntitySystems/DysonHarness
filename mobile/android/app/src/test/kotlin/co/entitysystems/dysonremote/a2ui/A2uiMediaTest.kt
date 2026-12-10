@@ -58,7 +58,7 @@ class A2uiMediaTest {
         assertEquals("http://8.8.8.8/a", A2uiAudioUrl.playable("http://8.8.8.8/a"))
         for (bad in listOf(
             "http://localhost/a", "http://127.0.0.1/a", "http://192.168.1.2/a", "http://10.0.0.1/a", "http://172.16.0.1/a",
-            "http://169.254.1.1/a", "http://100.64.0.1/a", "http://127.1/a", "http://0x7f.0.0.1/a", "http://printer.local/a",
+            "http://169.254.1.1/a", "http://100.64.0.1/a", "http://127.1/a", "https://0177.0.0.1/a", "https://010.0.0.1/a", "http://0x7f.0.0.1/a", "http://printer.local/a",
             "http://intranet/a", "http://nas.home.arpa/a", "http://[::1]/a", "https://user:pw@example.com/a",
             "ftp://example.com/a", "file:///a", "javascript:alert(1)", "", "not a url",
         )) assertNull(bad, A2uiAudioUrl.playable(bad))

@@ -7,6 +7,10 @@ namespace DysonHarness;
 /// </summary>
 public static class DysonToolCallScheduler
 {
+    private const string SubmitReportToolName = "SubmitSubagentReport";
+
+    private static readonly object ReportFlagGate = new();
+
     private static int _nextCallId;
 
     /// <summary>
@@ -73,6 +77,13 @@ public static class DysonToolCallScheduler
         CancellationToken cancellationToken)
     {
         var call = tracked.Call;
+        // A report ends the turn: no summary may run for it (plan 487). Flipped before the tool validates,
+        // persists or merges, so a trip recorded earlier in this reply stays pending for the next prompt.
+        var isReport = call.ArgumentsError is null
+                       && string.Equals(call.ToolName, SubmitReportToolName, StringComparison.Ordinal);
+        if (isReport)
+            turn.CanTriggerSummarize = false;
+
         // Cut-off arguments (see DysonToolCall.ArgumentsError) never reach a tool: every tool gets the same clear error.
         var result = call.ArgumentsError is { } argumentsError
             ? new DysonToolCallResult
@@ -90,7 +101,24 @@ public static class DysonToolCallScheduler
         else
             tracked.SetCompleted(result);
 
-        turn.ResponseLog.Enqueue(result);
+        if (!isReport)
+        {
+            turn.ResponseLog.Enqueue(result);
+            return;
+        }
+
+        // A failed report restores the flag unless a report of this turn was accepted. Derived from ResponseLog,
+        // not a captured previous value, so two failing same-stage reports cannot restore each other's false.
+        // The decision and the enqueue are one step, so a same-stage error cannot slip between an accepted
+        // sibling's write and its enqueue. ponytail: one process-wide gate; report calls are rare and the
+        // section is tiny. Readers run only after Task.WhenAll.
+        lock (ReportFlagGate)
+        {
+            turn.CanTriggerSummarize = result.IsError
+                                       && !turn.ResponseLog.Any(r =>
+                                           !r.IsError && string.Equals(r.ToolName, SubmitReportToolName, StringComparison.Ordinal));
+            turn.ResponseLog.Enqueue(result);
+        }
     }
 
     private static void EnsureCallIds(DysonAgentTurn turn)
