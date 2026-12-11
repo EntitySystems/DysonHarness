@@ -258,7 +258,9 @@
                                             @onclick="OpenFilePickerAsync">
                                         <span class="composer-attach__icon" aria-hidden="true"></span>
                                     </button>
-                                    <PushToTalkButton AgentMode="@DysonAgentModes.MetaAgent"
+                                    @* @key: a switch disposes the button, so a transcript recorded for session A is dropped instead of landing in B. *@
+                                    <PushToTalkButton @key="_draftBoundId"
+                                                      AgentMode="@DysonAgentModes.MetaAgent"
                                                       Disabled="@(ComposerDisabled || _voiceOn)"
                                                       Textarea="_prompt"
                                                       @bind-Text="_draft"
@@ -1231,6 +1233,15 @@
 
         _error = null;
         _draft = "";
+        // Clear the stored draft now: an idle send awaits the whole turn, and a row cleared only afterwards would
+        // bring the sent text back on a switch or reload meanwhile. A failed send re-saves it below.
+        // ponytail: a crash between this clear and the prompt being persisted loses the draft; tiny window.
+        if (sid is Guid clearing)
+        {
+            var cleared = await _draftSaver.ClearAsync(clearing);
+            if (cleared.IsError)
+                Host.ReportError(cleared.Error);
+        }
         if (_chatFeed is not null)
             await _chatFeed.PinToBottomAsync();
         // Attachments must stay on the same turn as the words, so enqueue via PromptAsync
@@ -1246,23 +1257,7 @@
                 _draft = text;
             if (sid is Guid failed)
                 _draftSaver.Update(failed, text);
-            return;
         }
-
-        if (sid is not Guid sent)
-            return;
-        // An idle send awaits the whole turn, so the user may have typed (or switched away and typed) the
-        // next message meanwhile: the row is cleared only while it still holds what was sent.
-        var stored = await _draftSaver.LoadAsync(sent);
-        if (stored.IsSuccess && stored.Value.Trim() != text)
-            return;
-
-        var cleared = await _draftSaver.ClearAsync(sent);
-        if (cleared.IsError)
-            Host.ReportError(cleared.Error);
-        // ClearAsync drops a pending save for sent; re-queue keystrokes that landed during the clear.
-        if (_draftBoundId == sent && _draft.Length > 0)
-            QueueDraftSave();
     }
 
     private Task OpenFilePickerAsync() =>

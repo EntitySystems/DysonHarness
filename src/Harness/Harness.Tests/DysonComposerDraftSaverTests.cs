@@ -123,6 +123,22 @@ public class DysonComposerDraftSaverTests
         Assert.Equal("boom", await failed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
+    [Fact]
+    public async Task Throwing_repo_load_and_clear_come_back_as_errors_and_a_failed_load_flush_is_reported()
+    {
+        var repo = new FakeRepo { FailSaves = true, ThrowOnReadAndClear = true };
+        string? reported = null;
+        await using var saver = new DysonComposerDraftSaver(repo, Long) { SaveFailed = e => reported = e };
+
+        saver.Update(A, "x");
+        var loaded = await saver.LoadAsync(A);
+        var cleared = await saver.ClearAsync(A);
+
+        Assert.True(loaded.IsError);
+        Assert.True(cleared.IsError);
+        Assert.Equal("boom", reported);
+    }
+
     private static void AssertOk(VoidResult<string> result) =>
         Assert.True(result.IsSuccess, result.IsError ? result.Error : null);
 
@@ -133,6 +149,7 @@ public class DysonComposerDraftSaverTests
 
         public Dictionary<Guid, string> Stored { get; } = [];
         public bool FailSaves { get; init; }
+        public bool ThrowOnReadAndClear { get; init; }
         public TaskCompletionSource FirstSave { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public IReadOnlyList<string> Calls
@@ -146,6 +163,8 @@ public class DysonComposerDraftSaverTests
 
         public Task<Result<string, string>> GetAsync(Guid sessionId, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnReadAndClear)
+                throw new InvalidOperationException("database is locked");
             lock (_lock)
             {
                 _calls.Add($"get {sessionId}");
@@ -173,6 +192,8 @@ public class DysonComposerDraftSaverTests
 
         public Task<VoidResult<string>> ClearAsync(Guid sessionId, CancellationToken cancellationToken = default)
         {
+            if (ThrowOnReadAndClear)
+                throw new InvalidOperationException("database is locked");
             lock (_lock)
             {
                 _calls.Add($"clear {sessionId}");

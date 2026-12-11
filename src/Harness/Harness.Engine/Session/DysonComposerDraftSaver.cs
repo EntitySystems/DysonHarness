@@ -11,10 +11,13 @@ namespace DysonHarness;
 /// </summary>
 public sealed class DysonComposerDraftSaver : IAsyncDisposable
 {
-    private sealed class Entry(Guid sessionId, string text)
+    private sealed class Entry(Guid sessionId, string text, long seq)
     {
         public Guid SessionId { get; } = sessionId;
         public string Text { get; } = text;
+
+        /// <summary>Update order; an older entry never overwrites a newer one already written for the session.</summary>
+        public long Seq { get; } = seq;
 
         /// <summary>Set by <see cref="ClearAsync"/> under the gate; a dropped entry is never written.</summary>
         public bool Dropped { get; set; }
@@ -25,6 +28,8 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
     private readonly object _gate = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly List<Entry> _detached = [];
+    private readonly Dictionary<Guid, long> _lastWritten = [];
+    private long _seq;
     private Entry? _pending;
     private CancellationTokenSource? _timer;
     private bool _disposed;
@@ -52,6 +57,7 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
 
         Entry? detached = null;
         CancellationTokenSource timer;
+        CancellationToken token;
         lock (_gate)
         {
             if (_disposed)
@@ -63,15 +69,17 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
                 _detached.Add(old);
             }
 
-            _pending = new Entry(sessionId, text ?? "");
+            _pending = new Entry(sessionId, text ?? "", ++_seq);
             CancelTimerLocked();
             timer = _timer = new CancellationTokenSource();
+            // Read under the gate: a pool-thread flush may Cancel+Dispose this source right after the lock.
+            token = timer.Token;
         }
 
         // WaitAsync is reached synchronously, so the detached write queues ahead of any later flush/clear.
         if (detached is not null)
             _ = WriteDetachedAsync(detached);
-        _ = DebounceAsync(timer, timer.Token);
+        _ = DebounceAsync(timer, token);
     }
 
     /// <summary>Write the pending entry now, if any. Also waits for earlier queued writes.</summary>
@@ -99,9 +107,19 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
     /// <summary>Flush any pending save first (so a switch never loses text), then read the stored draft.</summary>
     public async Task<Result<string, string>> LoadAsync(Guid sessionId)
     {
-        // A failed flush is not fatal for the load; the caller still gets whatever is stored.
-        await FlushAsync().ConfigureAwait(false);
-        return await Task.Run(() => _repo.GetAsync(sessionId)).ConfigureAwait(false);
+        // A failed flush is not fatal for the load; it is reported and the caller still gets whatever is stored.
+        var flushed = await FlushAsync().ConfigureAwait(false);
+        if (flushed.IsError)
+            ReportFailure(flushed.Error);
+
+        try
+        {
+            return await Task.Run(() => _repo.GetAsync(sessionId)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Result<string, string>.AsError($"Failed to load composer draft: {ex.Message}");
+        }
     }
 
     /// <summary>Drop any pending (or queued) save for the session, then delete its stored draft.</summary>
@@ -126,6 +144,10 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
         try
         {
             return await Task.Run(() => _repo.ClearAsync(sessionId)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return VoidResult<string>.AsError($"Failed to clear composer draft: {ex.Message}");
         }
         finally
         {
@@ -198,6 +220,14 @@ public sealed class DysonComposerDraftSaver : IAsyncDisposable
     /// <summary>One thread-pool hop per repository call. Callers hold <see cref="_writeLock"/>.</summary>
     private async Task<VoidResult<string>> SaveAsync(Entry entry)
     {
+        lock (_gate)
+        {
+            // A detached entry queued behind a flush of a newer entry for the same session must not win.
+            if (_lastWritten.TryGetValue(entry.SessionId, out var written) && written > entry.Seq)
+                return VoidResult<string>.Success;
+            _lastWritten[entry.SessionId] = entry.Seq;
+        }
+
         try
         {
             return await Task.Run(() => _repo.SaveAsync(entry.SessionId, entry.Text)).ConfigureAwait(false);
