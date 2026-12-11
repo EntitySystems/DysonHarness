@@ -72,6 +72,14 @@ public sealed class DysonRemoteHub(
     public async Task<IReadOnlyList<PendingQuestionDto>> ListPendingQuestions(Guid sessionId) =>
         await Call<IReadOnlyList<PendingQuestionDto>>(nameof(ListPendingQuestions), sessionId).ConfigureAwait(false);
 
+    /// <summary>C43. Pending-question index rows of a Meta root (secure-data requests included, read-only: keys and descriptions, never values), oldest first. Errors: <c>not_meta_session</c>, <c>unknown_session</c>.</summary>
+    public async Task<IReadOnlyList<PendingUserQuestionDto>> ListPendingUserQuestions(Guid sessionId) =>
+        await Call<IReadOnlyList<PendingUserQuestionDto>>(nameof(ListPendingUserQuestions), sessionId).ConfigureAwait(false);
+
+    /// <summary>C44. Drops one pending-question row (the chat card stays); a missing row is success. Errors: <c>not_meta_session</c>, <c>unknown_session</c>, <c>secure_data_host_only</c>.</summary>
+    public async Task DismissPendingQuestion(Guid sessionId, Guid questionId) =>
+        await CallVoid(nameof(DismissPendingQuestion), sessionId, questionId).ConfigureAwait(false);
+
     public async Task<IReadOnlyList<PlanDto>> ListPlans(Guid workDirectoryId) =>
         await Call<IReadOnlyList<PlanDto>>(nameof(ListPlans), workDirectoryId).ConfigureAwait(false);
 

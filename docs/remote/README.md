@@ -104,7 +104,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 464 (additive): `GetScratchFile(workDirectoryId, scratchId)` (C29), `GetWorkFile(workDirectoryId, relativePath)` (C30), `ListWorkDirectoryEntries(workDirectoryId, relativePath)` (C31), plus the HTTP media endpoint `GET /api/remote/media/{token}` (C32). See [File viewer](#c28-c32-message-actions-and-file-viewer).
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
-- New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)).
+- New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)). Desktop-only follow-up: `ListPendingUserQuestions(sessionId)` (C43) and `DismissPendingQuestion(sessionId, questionId)` (C44).
 - New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)), `GetSessionTodos(sessionId)` (C41) and `StopAgent(sessionId)` (C42, see [Agent todos and stop](#c41-c42-agent-todos-and-stop)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
@@ -202,12 +202,22 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - `ListPendingQuestions(sessionId)` returns `[PendingQuestionDto]` for a **Meta root**; any other session fails with a `HubException` `not_meta_session`, an unknown one with `unknown_session`. It is additive (`api` stays 1); an old server answers "method does not exist".
 - `PendingQuestionDto` is `{ turnId, message, postedUtc, question }`:
   - `turnId`: the chat turn that holds the card (the scroll target of "Show in chat").
-  - `message`: the turn's text, trimmed and capped at 400 chars. May be empty.
+  - `message`: the turn's full bubble text, trimmed (not truncated). May be empty.
   - `postedUtc`: the turn's start time (UTC).
   - `question`: the same `QuestionDto` as `TurnDto.question` (never has an `answer` here).
 - It lists the unanswered, not withdrawn question cards (secure-data requests excluded; cards drawn inside an A2UI surface are included), **oldest first**.
 - No new event. Live changes are the usual `TurnUpserted` on the subscribed session: a turn with an open `question` adds or replaces the row (by `question.id`), one with an `answer` or without a `question` removes it. A turn with `questionEmbedded` has no `question` on the wire, so re-list instead.
 - Fixture: `hub-pending-questions.json`.
+
+**Pending question rows (C43, C44)** (desktop client only; Android and iOS keep using C38)
+- `ListPendingUserQuestions(sessionId)` (C43) returns `[PendingUserQuestionDto]` for a **Meta root**: the host's pending-question index, the same rows the host's own Questions list shows, **oldest first**, secure-data requests included. Errors: `not_meta_session`, `unknown_session`.
+- `PendingUserQuestionDto` is `{ turnId, questionId, kind, message, question, choices, multiSelect, allowCustomAnswer, postedUtc, secureFields? }`:
+  - `kind`: `question` or `secureData`.
+  - `message`: the full bubble text (not truncated, like C38).
+  - `secureData` rows have `choices: []` and `secureFields: [{ key, description }]`. A value is never sent, and none exists in the row; secrets are entered on the host only.
+- `DismissPendingQuestion(sessionId, questionId)` (C44) drops one row (the chat card stays) and refreshes the host's list; a row that is already gone is a success. Errors: `not_meta_session`, `unknown_session`, `secure_data_host_only` (a secure-data request is cancelled on the host PC only). Void.
+- Answering stays `AnswerQuestion(sessionId, questionId, selected, customText)`. Live changes: the root's usual `TurnUpserted` (a client re-lists).
+- Both are additive (`api` stays 1); an old server answers "Method does not exist." and the desktop client falls back to C38 (questions only).
 
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
 - `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
@@ -394,6 +404,7 @@ Additive contract items only (`api` stays 1; Android and iOS ignore them, each h
 - **C39:** `POST /api/remote/auth/requests` accepts `platform: "desktop"` (body fixture `auth-request-body-desktop.json`). The host's pairing modal and device list show a PC icon for it. A paired desktop is as trusted as a phone: it can run prompts, and so tools and shells, on the host.
 - **C40:** `ListScratchFiles(workDirectoryId)` and the `ScratchChanged` push, see [Meta panel](#meta-panel-additive).
 - **C41 / C42:** `GetSessionTodos` and `StopAgent`, see [Agent todos and stop](#c41-c42-agent-todos-and-stop) (kept there; not repeated here).
+- **C43 / C44:** `ListPendingUserQuestions` and `DismissPendingQuestion`, see [Meta panel](#meta-panel-additive) (pending question rows incl. read-only secure-data requests).
 
 Transport: the client uses `skipNegotiation` WebSockets with the bearer in the `Authorization` header, like iOS (`DysonLanHubTransport`, via the .NET SignalR client). It pins SHA-256 of the leaf certificate before sending anything, treats a different certificate as "server identity changed" (never replaced silently), and refuses a peer whose `api` is not 1. The token is stored sealed in the client's database. The client does not use: remote secure-data submission (answered on the host only), creating normal sessions, creating or deleting work directories, voice, the browser window, or HTML visualizations.
 

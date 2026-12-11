@@ -335,7 +335,7 @@
                    OnClose="CloseTasks" />
 
 <PendingUserQuestionsModal IsOpen="_questionsOpen"
-                            SessionId="_metaSessionId"
+                            Source="_questionSource"
                             OnClose="CloseQuestions" />
 
 <SessionVisualizationsModal IsOpen="_vizOpen"
@@ -409,6 +409,8 @@
     private int _pendingQuestionCount;
     private Guid? _questionsBoundId;
     private IDisposable? _questionsSub;
+    /// <summary>Questions modal rows for <see cref="_metaSessionId"/>; rebuilt with <see cref="BindQuestionsSubscription"/>.</summary>
+    private DysonLocalPendingQuestionSource? _questionSource;
     private bool _vizOpen;
     private Guid? _vizFocusId;
     private DysonVersionControlService? _vcs;
@@ -1109,6 +1111,12 @@
         if (_metaSessionId is not Guid id || id == Guid.Empty)
             return;
 
+        _questionSource = new DysonLocalPendingQuestionSource(
+            id,
+            PendingQuestions,
+            Bus,
+            (questionId, selected, custom, ct) => Host.SubmitMetaUserQuestionAnswerAsync(questionId, selected, custom, ct),
+            (requestId, ct) => Host.SubmitSecureDataAsync(requestId, new Dictionary<string, string>(), cancelled: true, ct));
         var sub = Bus.Subscribe<DysonPendingUserQuestionsChangedEvent>(
             DysonBusScopes.Session(id),
             OnPendingQuestionsChanged);
@@ -1143,6 +1151,8 @@
     {
         _questionsSub?.Dispose();
         _questionsSub = null;
+        _questionSource?.Dispose();
+        _questionSource = null;
     }
 
     private void BindChangesSubscription()

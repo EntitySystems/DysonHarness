@@ -198,8 +198,28 @@ public sealed record QuestionDto(
 
 public sealed record QuestionAnswerDto(IReadOnlyList<string> Selected, string? CustomText, DateTime AnsweredUtc);
 
-/// <summary>C38: one open question card of a Meta root. <see cref="TurnId"/> is the card's turn (scroll target); <see cref="Message"/> is its bubble text (capped).</summary>
+/// <summary>C38: one open question card of a Meta root. <see cref="TurnId"/> is the card's turn (scroll target); <see cref="Message"/> is its full bubble text.</summary>
 public sealed record PendingQuestionDto(Guid TurnId, string Message, DateTime PostedUtc, QuestionDto Question);
+
+/// <summary>
+/// C43: one row of the Meta root's pending-question index (the desktop Questions list), secure-data requests included.
+/// <see cref="Kind"/> is <c>question</c> or <c>secureData</c>. A secureData row has no <see cref="Choices"/> and lists its
+/// <see cref="SecureFields"/> (key and description only, never a value). <see cref="Message"/> is the full bubble text.
+/// </summary>
+public sealed record PendingUserQuestionDto(
+    Guid TurnId,
+    Guid QuestionId,
+    string Kind,
+    string Message,
+    string Question,
+    IReadOnlyList<string> Choices,
+    bool MultiSelect,
+    bool AllowCustomAnswer,
+    DateTime PostedUtc,
+    IReadOnlyList<SecureFieldDto>? SecureFields = null);
+
+/// <summary>One masked field of a secureData <see cref="PendingUserQuestionDto"/>. Never a value.</summary>
+public sealed record SecureFieldDto(string Key, string Description);
 
 /// <summary>
 /// One agent of a Meta root's tree. <see cref="Status"/> is the <see cref="DysonSessionStatus"/> name;

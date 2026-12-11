@@ -47,13 +47,13 @@
                         <span class="meta-stage__label">Tasks</span>
                     </button>
                     <button type="button" class="btn" disabled="@(!IsConnected)"
-                            aria-label="@(_pending.Count > 0 ? $"Questions, {_pending.Count} pending" : "Questions")"
-                            @onclick="OpenQuestionsAsync">
+                            aria-label="@(_pendingCount > 0 ? $"Questions, {_pendingCount} pending" : "Questions")"
+                            @onclick="() => _questionsOpen = true">
                         <span class="meta-stage__icon meta-stage__icon--questions" aria-hidden="true"></span>
                         <span class="meta-stage__label">Questions</span>
-                        @if (_pending.Count > 0)
+                        @if (_pendingCount > 0)
                         {
-                            <span class="meta-stage__count">@_pending.Count</span>
+                            <span class="meta-stage__count">@_pendingCount</span>
                         }
                     </button>
                     <button type="button" class="btn" aria-expanded="@(_vizNote ? "true" : "false")" @onclick="() => _vizNote = !_vizNote">
@@ -174,12 +174,9 @@
                                 </button>
                                 @if (_model is { } model && IsConnected)
                                 {
-                                    <select class="remote-model" aria-label="Model" value="@model.Current.Slug" @onchange="OnModelChangedAsync">
-                                        @foreach (var m in model.Models)
-                                        {
-                                            <option value="@m.Slug">@m.Label</option>
-                                        }
-                                    </select>
+                                    <ModelSlugPicker Models="model.Models"
+                                                     SelectedSlug="@model.Current.Slug"
+                                                     SelectedSlugChanged="OnModelChangedAsync" />
                                     <ComposerEffortPicker Options="ComposerEffortOptions.Build(model.Current.Efforts, model.Current.Effort)"
                                                           Value="@model.Current.Effort"
                                                           OnPick="OnEffortPickedAsync" />
@@ -394,65 +391,9 @@
     </div>
 </DysonTransition>
 
-<DysonTransition Item="_questionsOpen" ExitMs="140" RestoreFocus="true" Context="qctx">
-    <div class="confirm-dialog-backdrop dyson-fade-scale @qctx.StateClass" tabindex="-1"
-         @onclick="() => _questionsOpen = false" @onkeydown="@(e => { if (e.Key == "Escape") _questionsOpen = false; })">
-        <div class="remote-modal" role="dialog" aria-modal="true" aria-labelledby="remote-questions-title" @onclick:stopPropagation="true">
-            <div class="remote-log__head">
-                <h3 id="remote-questions-title">Questions</h3>
-                <button type="button" class="btn btn-ghost" aria-label="Close" @onclick="() => _questionsOpen = false">×</button>
-            </div>
-            <div class="remote-log__body">
-                @if (_questionsError is not null)
-                {
-                    <div class="error-banner">@_questionsError</div>
-                }
-                @if (_pending.Count == 0)
-                {
-                    <p class="remote-hint">No open questions.</p>
-                }
-                @foreach (var p in _pending)
-                {
-                    var q = p.Question;
-                    <div class="remote-question" @key="q.Id">
-                        <p class="remote-log__text">@p.Message</p>
-                        @if (q.Question != p.Message)
-                        {
-                            <b>@q.Question</b>
-                        }
-                        <div class="remote-question__choices">
-                            @foreach (var c in q.Choices)
-                            {
-                                var choice = c;
-                                if (q.MultiSelect)
-                                {
-                                    <label class="remote-question__pick">
-                                        <input type="checkbox" checked="@Picked(q.Id).Contains(choice)" @onchange="e => TogglePick(q.Id, choice, e)" />
-                                        @choice
-                                    </label>
-                                }
-                                else
-                                {
-                                    <button type="button" class="btn btn-sm" disabled="@_answering" @onclick="() => AnswerAsync(q, [choice])">@choice</button>
-                                }
-                            }
-                        </div>
-                        @if (q.AllowCustomAnswer)
-                        {
-                            <input class="remote-question__custom" aria-label="Custom answer" maxlength="2000" placeholder="Custom answer"
-                                   value="@_custom.GetValueOrDefault(q.Id)" @oninput="e => SetCustom(q.Id, e)" />
-                        }
-                        @if (q.MultiSelect || q.AllowCustomAnswer)
-                        {
-                            <button type="button" class="btn btn-primary btn-sm" disabled="@_answering" @onclick="() => AnswerAsync(q, Picked(q.Id).ToList())">Answer</button>
-                        }
-                    </div>
-                }
-                <p class="remote-hint">Secret requests are answered on @(_machineName ?? "the host PC") only; they never leave that PC.</p>
-            </div>
-        </div>
-    </div>
-</DysonTransition>
+<PendingUserQuestionsModal IsOpen="_questionsOpen"
+                            Source="_questionSource"
+                            OnClose="() => _questionsOpen = false" />
 
 @code {
     [Parameter] public Guid PeerId { get; set; }
@@ -514,11 +455,9 @@
     private bool _vizNote;
     private TodoView? _todoView;
     private bool _questionsOpen;
-    private bool _answering;
-    private string? _questionsError;
-    private IReadOnlyList<PendingQuestionDto> _pending = [];
-    private readonly Dictionary<Guid, HashSet<string>> _picks = [];
-    private readonly Dictionary<Guid, string> _custom = [];
+    /// <summary>Rows for the shared Questions modal; created with the channel, disposed in <see cref="DisposeChannelAsync"/>.</summary>
+    private DysonRemotePendingQuestionSource? _questionSource;
+    private int _pendingCount;
 
     /// <summary>One composer attachment. <see cref="DataUrl"/> is set for images (thumb + C23 inline send).</summary>
     private sealed class PendingAttachment(string name, byte[] bytes, string? contentType, string? dataUrl)
@@ -711,6 +650,8 @@
         }
 
         _channel = loaded.opened.Value;
+        _questionSource = new DysonRemotePendingQuestionSource(_channel, Bus, PeerId, _machineName ?? "the host PC");
+        _questionSource.Changed += OnQuestionsChanged;
         if (loaded.Item4 is { IsSuccess: true } lease)
             _lease = lease.Value;
         if (loaded.Item3 is { } page)
@@ -740,18 +681,18 @@
 
     private async Task RefreshPanelAsync()
     {
-        if (_channel is not { } channel)
+        if (_channel is not { } channel || _questionSource is not { } questions)
             return;
         var (agents, plans, scratch, pending) = await Task.Run(async () => (
             await channel.ListAgentsAsync(CancellationToken.None),
             await channel.ListPlansAsync(CancellationToken.None),
             await channel.ListScratchAsync(CancellationToken.None),
-            await channel.ListPendingQuestionsAsync(CancellationToken.None)));
+            await questions.ListAsync(CancellationToken.None)));
         // A reopen or dispose replaced the channel meanwhile: these lists belong to the old one.
         if (_disposed || !ReferenceEquals(_channel, channel))
             return;
         if (pending.IsSuccess)
-            _pending = pending.Value;
+            _pendingCount = pending.Value.Count;
         if (agents.IsSuccess)
             _agents = agents.Value.Agents;
         _plans = plans.IsSuccess ? plans.Value : [];
@@ -800,7 +741,7 @@
             RebuildItems();
             StateHasChanged();
             if (e.Turn.Question is not null)
-                _ = LoadPendingAsync();
+                _ = RefreshQuestionCountAsync();
         }
         else if (_logAgent is { } agent && e.SessionId == agent.Id)
         {
@@ -1023,9 +964,9 @@
             _error = DysonRemotePeerText.Describe(stopped.Error);
     }
 
-    private async Task OnModelChangedAsync(ChangeEventArgs e)
+    private async Task OnModelChangedAsync(string slug)
     {
-        if (e.Value?.ToString() is { Length: > 0 } slug)
+        if (slug.Length > 0)
             await SetModelAsync(slug, null);
     }
 
@@ -1142,68 +1083,19 @@
             : new TodoView(title, [], DysonRemotePeerText.Describe(got.Error));
     }
 
-    private async Task OpenQuestionsAsync()
-    {
-        _questionsOpen = true;
-        await LoadPendingAsync();
-    }
+    // Raised on any thread by the question source.
+    private void OnQuestionsChanged() => _ = InvokeAsync(RefreshQuestionCountAsync);
 
-    private async Task LoadPendingAsync()
+    /// <summary>Header badge: the open rows of the current source (questions and host-only secret requests).</summary>
+    private async Task RefreshQuestionCountAsync()
     {
-        if (_channel is not { } channel)
+        if (_questionSource is not { } source)
             return;
-        var got = await Task.Run(() => channel.ListPendingQuestionsAsync(CancellationToken.None));
-        if (_disposed)
+        var got = await Task.Run(() => source.ListAsync(CancellationToken.None));
+        if (_disposed || !ReferenceEquals(_questionSource, source) || got.IsError)
             return;
-        _questionsError = got.IsError ? DysonRemotePeerText.Describe(got.Error) : null;
-        if (got.IsSuccess)
-            _pending = got.Value;
+        _pendingCount = got.Value.Count;
         StateHasChanged();
-    }
-
-    private HashSet<string> Picked(Guid questionId) =>
-        _picks.TryGetValue(questionId, out var set) ? set : _picks[questionId] = new HashSet<string>(StringComparer.Ordinal);
-
-    private void TogglePick(Guid questionId, string choice, ChangeEventArgs e)
-    {
-        if (e.Value is true)
-            Picked(questionId).Add(choice);
-        else
-            Picked(questionId).Remove(choice);
-    }
-
-    private void SetCustom(Guid questionId, ChangeEventArgs e) => _custom[questionId] = e.Value?.ToString() ?? "";
-
-    private async Task AnswerAsync(QuestionDto question, IReadOnlyList<string> selected)
-    {
-        if (_channel is not { } channel)
-            return;
-        var custom = _custom.GetValueOrDefault(question.Id)?.Trim();
-        if (selected.Count == 0 && string.IsNullOrEmpty(custom))
-        {
-            _questionsError = "Pick an answer first.";
-            return;
-        }
-
-        _answering = true;
-        try
-        {
-            var answered = await Task.Run(() => channel.AnswerQuestionAsync(
-                question.Id, selected, string.IsNullOrEmpty(custom) ? null : custom, CancellationToken.None));
-            if (answered.IsError)
-            {
-                _questionsError = DysonRemotePeerText.Describe(answered.Error);
-                return;
-            }
-
-            _picks.Remove(question.Id);
-            _custom.Remove(question.Id);
-            await LoadPendingAsync();
-        }
-        finally
-        {
-            _answering = false;
-        }
     }
 
     private static string Safe(string? title) =>
@@ -1404,6 +1296,13 @@
         await CloseLogLeaseAsync();
         var lease = _lease;
         var channel = _channel;
+        if (_questionSource is { } questions)
+        {
+            questions.Changed -= OnQuestionsChanged;
+            questions.Dispose();
+        }
+        _questionSource = null;
+        _pendingCount = 0;
         _lease = null;
         _channel = null;
         _machine = null;

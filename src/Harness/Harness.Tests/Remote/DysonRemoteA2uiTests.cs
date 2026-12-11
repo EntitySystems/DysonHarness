@@ -619,7 +619,7 @@ public class DysonRemoteA2uiTests
     // ---- C38 --------------------------------------------------------------------------------
 
     [Fact]
-    public async Task ListPendingQuestions_lists_open_cards_oldest_first_and_drops_answered_or_withdrawn()
+    public async Task ListPendingQuestions_lists_open_cards_oldest_first_with_full_messages_and_drops_answered_or_withdrawn()
     {
         await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
         var first = NewQuestion();
@@ -629,7 +629,8 @@ public class DysonRemoteA2uiTests
         var firstTurn = f.Root.AppendDisplayInfoTurn("  first body  ", userQuestion: first);
         f.Root.AppendDisplayInfoTurn("answered body", userQuestion: answered);
         f.Root.AppendDisplayInfoTurn("withdrawn body", userQuestion: withdrawn);
-        f.Root.AppendDisplayInfoTurn(new string('x', DysonRemoteSessionFacade.MaxPendingMessageChars + 50), userQuestion: last);
+        var longBody = new string('x', 450);
+        f.Root.AppendDisplayInfoTurn(longBody, userQuestion: last);
         f.Root.AppendDisplayInfoTurn("no question");
         Assert.True(f.Root.TryRecordUserQuestionAnswer(answered.Id, ["A"], null).IsSuccess);
         Assert.True(f.Root.TryWithdrawUserQuestion(withdrawn.Id).IsSuccess);
@@ -640,7 +641,7 @@ public class DysonRemoteA2uiTests
         Assert.Equal([first.Id, last.Id], listed.Value.Select(p => p.Question.Id));
         Assert.Equal(firstTurn.Id, listed.Value[0].TurnId);
         Assert.Equal("first body", listed.Value[0].Message);
-        Assert.Equal(DysonRemoteSessionFacade.MaxPendingMessageChars, listed.Value[1].Message.Length);
+        Assert.Equal(longBody, listed.Value[1].Message); // full text, not truncated
         Assert.True(listed.Value[1].Question.MultiSelect);
         Assert.Equal(DateTimeKind.Utc, listed.Value[0].PostedUtc.Kind);
 
@@ -655,6 +656,90 @@ public class DysonRemoteA2uiTests
 
         Assert.Equal(DysonRemoteSessionFacade.NotMetaSessionError, (await f.Facade.ListPendingQuestionsAsync(f.RootId)).Error);
         Assert.True((await f.Facade.ListPendingQuestionsAsync(Guid.NewGuid())).IsError);
+    }
+
+    // ---- C43 / C44 --------------------------------------------------------------------------
+
+    private static DysonPendingUserQuestion PendingRow(
+        Guid sessionId, Guid card, string title, DysonPendingUserQuestionKind kind = DysonPendingUserQuestionKind.Question,
+        IReadOnlyList<string>? choices = null) =>
+        new(0, sessionId, Guid.NewGuid(), card, "body of " + title, title, choices ?? ["A", "B"], false, true, null, null, DateTime.UtcNow, kind);
+
+    private static (DysonPendingUserQuestionRepository Repo, DysonMessageBus Bus) WirePending(Fixture f)
+    {
+        var repo = DysonTempDb.PendingUserQuestions(f.Accessor);
+        var bus = new DysonMessageBus();
+        f.Root.Config.PendingUserQuestions = repo;
+        f.Root.Config.Bus = bus;
+        return (repo, bus);
+    }
+
+    [Fact]
+    public async Task ListPendingUserQuestions_lists_question_and_secure_rows_oldest_first_with_fields_and_no_choices()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var (repo, _) = WirePending(f);
+        var question = Guid.NewGuid();
+        var secure = Guid.NewGuid();
+        var longBody = new string('x', 25_000);
+        Assert.True((await repo.CreateAsync(PendingRow(f.RootId, question, "Which?") with { Message = longBody })).IsSuccess);
+        Assert.True((await repo.CreateAsync(PendingRow(
+            f.RootId, secure, DysonSecureDataRequest.PendingTitle, DysonPendingUserQuestionKind.SecureData,
+            [DysonSecureDataRequest.EncodePendingChoice(new DysonSecureDataField("api_key", "The API key"))]))).IsSuccess);
+
+        var listed = await f.Facade.ListPendingUserQuestionsAsync(f.RootId);
+
+        Assert.True(listed.IsSuccess, listed.IsError ? listed.Error : null);
+        Assert.Equal([question, secure], listed.Value.Select(p => p.QuestionId));
+        var q = listed.Value[0];
+        Assert.Equal("question", q.Kind);
+        Assert.Equal(longBody, q.Message); // not truncated
+        Assert.Equal(["A", "B"], q.Choices);
+        Assert.True(q.AllowCustomAnswer);
+        Assert.Null(q.SecureFields);
+        Assert.Equal(DateTimeKind.Utc, q.PostedUtc.Kind);
+        var s = listed.Value[1];
+        Assert.Equal("secureData", s.Kind);
+        Assert.Empty(s.Choices);
+        var field = Assert.Single(s.SecureFields!);
+        Assert.Equal("api_key", field.Key);
+        Assert.Equal("The API key", field.Description);
+    }
+
+    [Fact]
+    public async Task ListPendingUserQuestions_without_a_repository_is_empty_and_a_non_meta_or_unknown_session_is_rejected()
+    {
+        await using var meta = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        await using var work = await Fixture.StartAsync(DysonAgentModes.Work);
+
+        Assert.Empty((await meta.Facade.ListPendingUserQuestionsAsync(meta.RootId)).Value);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaSessionError, (await work.Facade.ListPendingUserQuestionsAsync(work.RootId)).Error);
+        Assert.Equal(DysonRemoteSessionFacade.NotMetaSessionError, (await work.Facade.DismissPendingQuestionAsync(work.RootId, Guid.NewGuid())).Error);
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, (await meta.Facade.ListPendingUserQuestionsAsync(Guid.NewGuid())).Error);
+    }
+
+    [Fact]
+    public async Task DismissPendingQuestion_deletes_a_question_row_and_publishes_refuses_secure_and_ignores_a_missing_row()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var (repo, bus) = WirePending(f);
+        var question = Guid.NewGuid();
+        var secure = Guid.NewGuid();
+        Assert.True((await repo.CreateAsync(PendingRow(f.RootId, question, "Which?"))).IsSuccess);
+        Assert.True((await repo.CreateAsync(PendingRow(f.RootId, secure, "Secrets", DysonPendingUserQuestionKind.SecureData, ["{\"key\":\"k\",\"description\":\"d\"}"]))).IsSuccess);
+        var published = 0;
+        using var sub = bus.Subscribe<DysonPendingUserQuestionsChangedEvent>(DysonBusScopes.Session(f.RootId), _ => published++).Value;
+
+        var refused = await f.Facade.DismissPendingQuestionAsync(f.RootId, secure);
+        Assert.Equal(DysonRemoteSessionFacade.SecureDataHostOnlyError, refused.Error);
+        Assert.Equal(2, (await repo.ListAsync(f.RootId)).Value.Count);
+        Assert.Equal(0, published);
+
+        Assert.True((await f.Facade.DismissPendingQuestionAsync(f.RootId, question)).IsSuccess);
+        Assert.Equal(secure, Assert.Single((await repo.ListAsync(f.RootId)).Value).QuestionGuid);
+        Assert.Equal(1, published);
+
+        Assert.True((await f.Facade.DismissPendingQuestionAsync(f.RootId, question)).IsSuccess);
     }
 
     [Fact]
@@ -802,7 +887,7 @@ public class DysonRemoteA2uiTests
         public Guid WorkDirectoryId { get; private set; }
         public Guid RootId { get; private set; }
         public StubSession Root { get; private set; } = null!;
-        private DysonDbAccessor Accessor { get; }
+        public DysonDbAccessor Accessor { get; }
 
         private Fixture()
         {
