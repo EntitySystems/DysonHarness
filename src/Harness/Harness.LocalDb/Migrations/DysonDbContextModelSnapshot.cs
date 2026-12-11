@@ -34,6 +34,30 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("app_settings", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(65536)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("SubjectId");
+
+                    b.ToTable("composer_drafts", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonConfiguredShellEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1497,6 +1521,17 @@ namespace Harness.LocalDb.Migrations
                         .IsUnique();
 
                     b.ToTable("work_directories", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
                 });
 
             modelBuilder.Entity("DysonHarness.DysonFileChangeEntity", b =>

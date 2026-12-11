@@ -17,6 +17,7 @@
 @inject DysonVersionControlRegistry Vcs
 @inject IDysonPlanRepository Plans
 @inject IDysonMetaScratchFileRepository Scratch
+@inject IDysonComposerDraftRepository Drafts
 @inject IServiceProvider Services
 
 <PageTitle>Meta agent — @(_workDirectoryName ?? "DysonHarness")</PageTitle>
@@ -238,6 +239,8 @@
                                           disabled="@ComposerDisabled"
                                           @bind="_draft"
                                           @bind:event="oninput"
+                                          @bind:after="QueueDraftSave"
+                                          @onblur="FlushDraftAsync"
                                           @onkeydown="OnComposerKeyDown"></textarea>
                                 <InputFile @key="_fileInputKey"
                                            OnChange="OnFilesSelectedAsync"
@@ -259,6 +262,7 @@
                                                       Disabled="@(ComposerDisabled || _voiceOn)"
                                                       Textarea="_prompt"
                                                       @bind-Text="_draft"
+                                                      @bind-Text:after="QueueDraftSave"
                                                       OnError="Host.ReportError" />
                                     <VoiceModeButton OnChanged="OnVoiceModeChanged" OnDraft="OnVoiceDraft" />
                                     <ModelSlugPicker @ref="_modelPicker"
@@ -362,6 +366,13 @@
     private bool _sessionReady;
     private string _draft = "";
     private string? _draftBeforeVoice;
+    /// <summary>Persists <see cref="_draft"/> per Meta session (<c>composer_drafts</c>); created in <see cref="OnInitializedAsync"/>.</summary>
+    private DysonComposerDraftSaver _draftSaver = null!;
+    /// <summary>Session whose stored draft is in <see cref="_draft"/>; typing only saves under this id.</summary>
+    private Guid? _draftBoundId;
+    private bool _draftLoading;
+    /// <summary>Bumped on every draft rebind: a load result from an older generation is stale.</summary>
+    private int _draftGeneration;
     private Guid? _selectedSlugId;
     private string? _reasoningEffort;
     private ModelSlugPicker? _modelPicker;
@@ -437,7 +448,7 @@
 
     private bool CanOpenFullSession => _metaSessionId is Guid id && id != Guid.Empty;
 
-    private bool ComposerDisabled => _unknownWorkDirectory || !IsMetaFocused || !_hasRealProvider;
+    private bool ComposerDisabled => _unknownWorkDirectory || !IsMetaFocused || !_hasRealProvider || _draftLoading;
 
     private bool CanSend =>
         !string.IsNullOrWhiteSpace(_draft)
@@ -463,6 +474,12 @@
 
     protected override async Task OnInitializedAsync()
     {
+        // SaveFailed may fire on a pool thread.
+        _draftSaver = new DysonComposerDraftSaver(Drafts)
+        {
+            SaveFailed = error => _ = InvokeAsync(() => Host.ReportError(error)),
+        };
+
         var sub = Bus.Subscribe<DysonHostStateChangedEvent>(Host.BusScopeKey, OnHostChanged);
         if (sub.IsSuccess)
             _hostSub = sub.Value;
@@ -543,6 +560,7 @@
             BindAgentsListSubscriptions();
             BindQuestionsSubscription();
             BindChangesSubscription();
+            await BindDraftAsync();
             BindPipelines(null);
             return;
         }
@@ -636,6 +654,7 @@
             BindAgentsListSubscriptions();
             BindQuestionsSubscription();
             BindChangesSubscription();
+            await BindDraftAsync();
             _sessionReady = true;
             await RefreshQuestionCountAsync();
             return;
@@ -653,6 +672,7 @@
         BindAgentsListSubscriptions();
         BindQuestionsSubscription();
         BindChangesSubscription();
+        await BindDraftAsync();
 
         if (_metaSessionId is not Guid metaId
             || Host.Session is not { } session
@@ -727,6 +747,7 @@
         {
             await RefreshPlansOnFocusChangeAsync();
         }
+        await BindDraftAsync();
         await SyncModelFromHostAsync();
         await RefreshRealProviderAsync();
         StateHasChanged();
@@ -1155,8 +1176,54 @@
         _changesSub = null;
     }
 
+    /// <summary>
+    /// Show the stored draft of <see cref="_metaSessionId"/> (blank when none or no session). Same rebind
+    /// shape as <see cref="BindQuestionsSubscription"/>; the generation drops a late load for an older session.
+    /// </summary>
+    private async Task BindDraftAsync()
+    {
+        if (_metaSessionId == _draftBoundId)
+            return;
+
+        _draftBoundId = _metaSessionId;
+        _draft = "";
+        _draftBeforeVoice = null;
+        var gen = ++_draftGeneration;
+        if (_metaSessionId is not Guid id || id == Guid.Empty)
+        {
+            _draftLoading = false;
+            return;
+        }
+
+        _draftLoading = true;
+        var loaded = await _draftSaver.LoadAsync(id);
+        if (gen != _draftGeneration)
+            return;
+
+        _draftLoading = false;
+        if (loaded.IsError)
+            Host.ReportError(loaded.Error);
+        else
+            _draft = loaded.Value;
+    }
+
+    /// <summary>Typed or dictated text only (interim voice text is not saved), and only under the bound session.</summary>
+    private void QueueDraftSave()
+    {
+        if (_metaSessionId is Guid id && !_draftLoading && id == _draftBoundId)
+            _draftSaver.Update(id, _draft);
+    }
+
+    private async Task FlushDraftAsync()
+    {
+        var flushed = await _draftSaver.FlushAsync();
+        if (flushed.IsError)
+            Host.ReportError(flushed.Error);
+    }
+
     private async Task SendAsync()
     {
+        var sid = _metaSessionId;
         var text = _draft.Trim();
         var hasAttachments = Host.PendingImages.Count > 0 || Host.PendingFilePaths.Count > 0;
         if ((string.IsNullOrWhiteSpace(text) && !hasAttachments) || ComposerDisabled || Host.Session is null)
@@ -1174,8 +1241,28 @@
         if (result.IsError)
         {
             _error = result.Error;
-            _draft = text;
+            // The box may show another session by now; the stored draft is always re-saved under sid.
+            if (_draftBoundId == sid)
+                _draft = text;
+            if (sid is Guid failed)
+                _draftSaver.Update(failed, text);
+            return;
         }
+
+        if (sid is not Guid sent)
+            return;
+        // An idle send awaits the whole turn, so the user may have typed (or switched away and typed) the
+        // next message meanwhile: the row is cleared only while it still holds what was sent.
+        var stored = await _draftSaver.LoadAsync(sent);
+        if (stored.IsSuccess && stored.Value.Trim() != text)
+            return;
+
+        var cleared = await _draftSaver.ClearAsync(sent);
+        if (cleared.IsError)
+            Host.ReportError(cleared.Error);
+        // ClearAsync drops a pending save for sent; re-queue keystrokes that landed during the clear.
+        if (_draftBoundId == sent && _draft.Length > 0)
+            QueueDraftSave();
     }
 
     private Task OpenFilePickerAsync() =>
@@ -1433,6 +1520,7 @@
         if (id is Guid wd && wd == WorkDirectoryId)
             return;
 
+        await FlushDraftAsync();
         await PersistWorkDirectoryAsync(id);
 
         if (id is not Guid next)
@@ -1531,6 +1619,9 @@
         DisposeChangesSubscription();
         _changesBoundId = null;
         DisposePipelines();
+        // Flushes the pending draft (on the pool). Null only if the circuit died before init.
+        if (_draftSaver is not null)
+            await _draftSaver.DisposeAsync();
         if (_imageCaptureBound)
             await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.detachImageCapture", _shell);
 

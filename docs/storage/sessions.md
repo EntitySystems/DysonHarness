@@ -129,6 +129,19 @@ Values the user typed into a Meta `RequestSecureData` card. Scoped to the **root
 
 Values reach a command only through `WriteSecureDataToFile`, which writes the exact UTF-8 bytes (no BOM, no trailing newline) to `{key}-{8hex}.{guid}.dysonsecret` in the OS temp dir (best-effort current-user ACL on Windows). `DysonSecureDataFiles` tracks paths in a process-wide map; `DeleteSecureData` deletes the row and its files, app shutdown deletes every tracked file, and startup sweeps `*.dysonsecret` older than 7 days. Command stdout is not redacted (deferred).
 
+### Composer drafts (`composer_drafts`)
+
+The prompt typed into a session's composer but not sent yet, so switching sessions shows that session's draft (blank when none) and switching back restores it. One row per session, **text only** (attachments are not persisted). Migration `20261211112454_AddComposerDrafts`. Entity `DysonComposerDraftEntity`; limit `DysonComposerDraftLimits.MaxChars` (65,536). Repository `IDysonComposerDraftRepository` (`GetAsync`, `SaveAsync`, `ClearAsync`); the debounce/flush/race guard lives in Engine `DysonComposerDraftSaver` ([api-surface.md](../engine/api-surface.md)). The first consumer is the desktop local Meta composer (`MetaAgentLocalPage`); the normal session composer and the remote Meta page are not wired yet, and mobile keeps its in-memory draft.
+
+| Column | Notes |
+| ------ | ----- |
+| `SessionId` | Guid PK and FK → `sessions`, cascade on delete (no `WorkDirectoryId`; the work directory is implied by the session) |
+| `SubjectId` | string — owning subject; index (`SubjectId`). Every call checks the session belongs to the current subject (error otherwise) |
+| `Text` | TEXT, max 65,536, stored exactly as typed (untrimmed). Longer text is rejected with an error and nothing is written |
+| `UpdatedUtc` | `DateTime` UTC |
+
+`SaveAsync` with null, empty or whitespace-only text deletes the row; `GetAsync` returns `""` when there is no row; `ClearAsync` on a missing row is success.
+
 ### `session_logs` (discriminated JSON)
 
 Append-only. Filter by `Kind`; payload fields live in `PayloadJson`. `session_logs` remains the structured DB/UI timeline; `dyson.log` is the host/framework exception file next to `dyson.db` (see [models.md](models.md#platform-paths-dysonapppaths)).

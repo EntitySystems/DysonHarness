@@ -26,6 +26,7 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonPendingUserQuestionEntity> PendingUserQuestions => Set<DysonPendingUserQuestionEntity>();
     public DbSet<DysonFileChangeEntity> FileChanges => Set<DysonFileChangeEntity>();
     public DbSet<DysonSessionSecretEntity> SessionSecrets => Set<DysonSessionSecretEntity>();
+    public DbSet<DysonComposerDraftEntity> ComposerDrafts => Set<DysonComposerDraftEntity>();
     public DbSet<DysonSessionEntity> Sessions => Set<DysonSessionEntity>();
     public DbSet<DysonTurnEntity> Turns => Set<DysonTurnEntity>();
     public DbSet<DysonSessionLogEntry> SessionLogs => Set<DysonSessionLogEntry>();
@@ -241,6 +242,19 @@ public sealed class DysonDbContext : DbContext
             e.Property(x => x.Secret).IsRequired().HasMaxLength(DysonSessionSecretLimits.MaxSecretLength);
             e.HasIndex(x => new { x.SessionId, x.Key }).IsUnique();
             e.HasIndex(x => new { x.SubjectId, x.SessionId });
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonComposerDraftEntity>(e =>
+        {
+            e.ToTable("composer_drafts");
+            e.HasKey(x => x.SessionId);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Text).IsRequired().HasMaxLength(DysonComposerDraftLimits.MaxChars);
+            e.HasIndex(x => x.SubjectId);
             e.HasOne(x => x.Session)
                 .WithMany()
                 .HasForeignKey(x => x.SessionId)

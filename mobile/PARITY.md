@@ -73,6 +73,7 @@ Status values for the Android and iOS columns: `done` / `partial` / `n/a: reason
 | C40 | Scratch file list: `ListScratchFiles(workDirectoryId)` plus `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` push on a Meta root subscription | C40 | — | todo (desktop-only consumer) | n/a: desktop-only consumer | Plan 468. Mobile reads single files through `GetScratchFile` (C29) and ignores the push. Fixtures `hub-scratch-files.json`, `hub-event-scratch-changed.json` |
 | C41 | Agent todos: `GetSessionTodos(sessionId)` for a Meta root or any descendant (`not_meta_descendant` otherwise) | C41 | — | todo (desktop-only consumer) | n/a: desktop-only consumer | Plan 468. Mobile reads todo counts from `ListMetaAgents`. Fixture `hub-session-todos.json` |
 | C42 | Stop agent: `StopAgent(sessionId)` stops a Meta root descendant recursively (the roster's "Cancel execution") | C42 | — | todo (desktop-only consumer) | n/a: desktop-only consumer | Plan 468. Fixture `hub-stop-agent-args.json` |
+| N1 | Composer draft persisted per Meta session on desktop (`composer_drafts`); mobile keeps an in-memory draft; server sync not planned | — | — | n/a (desktop-only) | n/a (desktop-only) | Plan 494. The desktop draft is local DB state with no hub method, contract or fixture. Android `ConversationViewModel.draft` and iOS `ComposerModel.draft` already keep the draft per open conversation in memory. Syncing in-progress typing across devices would be a separate feature |
 
 ## A2UI component matrix
 
