@@ -192,35 +192,55 @@ public class DysonPendingQuestionSourceTests
     {
         var channel = new FakeChannel();
         using var source = new DysonRemotePendingQuestionSource(channel, new DysonMessageBus(), Guid.NewGuid(), "Desk");
+        var changed = 0;
+        source.Changed += () => changed++;
         var card = Guid.NewGuid();
 
         var refused = await source.DismissAsync(Row(channel.SessionId, card, DysonPendingUserQuestionKind.SecureData));
         Assert.Equal(DysonRemoteSessionFacade.SecureDataHostOnlyError, refused.Error);
         Assert.Empty(channel.Calls);
+        Assert.Equal(0, changed);
 
         Assert.True((await source.DismissAsync(Row(channel.SessionId, card))).IsSuccess);
         Assert.True((await source.AnswerAsync(card, ["A"], null)).IsSuccess);
         Assert.Equal([$"dismiss:{card}", $"answer:{card}"], channel.Calls);
+        // The host pushes no turn for a dismiss: our own changes refresh the list and badge.
+        Assert.Equal(2, changed);
     }
 
     [Fact]
-    public void Remote_changed_fires_for_the_roots_turn_pushes_only_and_stops_after_dispose()
+    public async Task Remote_changed_coalesces_the_roots_turn_pushes_only_and_stops_after_dispose()
     {
         var bus = new DysonMessageBus();
         var peer = Guid.NewGuid();
         var channel = new FakeChannel();
-        var source = new DysonRemotePendingQuestionSource(channel, bus, peer, "Desk");
+        var source = new DysonRemotePendingQuestionSource(channel, bus, peer, "Desk", TimeSpan.FromMilliseconds(50));
         var changed = 0;
-        source.Changed += () => changed++;
+        source.Changed += () => Interlocked.Increment(ref changed);
 
+        bus.Publish(DysonBusScopes.RemotePeer(peer), new DysonRemoteTurnUpsertedEvent(peer, channel.SessionId, Turn()));
         bus.Publish(DysonBusScopes.RemotePeer(peer), new DysonRemoteTurnUpsertedEvent(peer, channel.SessionId, Turn()));
         bus.Publish(DysonBusScopes.RemotePeer(peer), new DysonRemoteTurnUpsertedEvent(peer, Guid.NewGuid(), Turn()));
         bus.Publish(DysonBusScopes.RemotePeer(Guid.NewGuid()), new DysonRemoteTurnUpsertedEvent(peer, channel.SessionId, Turn()));
-        Assert.Equal(1, changed);
+        Assert.Equal(0, Volatile.Read(ref changed)); // trailing: after the window, not on the push
+        await WaitUntil(() => Volatile.Read(ref changed) >= 1);
+        await Task.Delay(150);
+        Assert.Equal(1, Volatile.Read(ref changed));
+
+        bus.Publish(DysonBusScopes.RemotePeer(peer), new DysonRemoteTurnUpsertedEvent(peer, channel.SessionId, Turn()));
+        await WaitUntil(() => Volatile.Read(ref changed) >= 2);
 
         source.Dispose();
         bus.Publish(DysonBusScopes.RemotePeer(peer), new DysonRemoteTurnUpsertedEvent(peer, channel.SessionId, Turn()));
-        Assert.Equal(1, changed);
+        await Task.Delay(150);
+        Assert.Equal(2, Volatile.Read(ref changed));
+    }
+
+    private static async Task WaitUntil(Func<bool> done)
+    {
+        for (var i = 0; i < 200 && !done(); i++)
+            await Task.Delay(25);
+        Assert.True(done());
     }
 
     private sealed class FakeChannel : IDysonMetaAgentChannel

@@ -71,23 +71,63 @@ public sealed class DysonLocalPendingQuestionSource : IDysonPendingQuestionSourc
 /// </summary>
 public sealed class DysonRemotePendingQuestionSource : IDysonPendingQuestionSource
 {
+    /// <summary>Window that coalesces the root's turn pushes into one <see cref="Changed"/>.</summary>
+    public static readonly TimeSpan DefaultRefreshDelay = TimeSpan.FromMilliseconds(500);
+
     private readonly IDysonMetaAgentChannel _channel;
     private readonly IDisposable? _subscription;
+    private readonly TimeSpan _refreshDelay;
+    private readonly Timer _refreshTimer;
+    private int _refreshPending;
+    private volatile bool _disposed;
 
-    public DysonRemotePendingQuestionSource(IDysonMetaAgentChannel channel, DysonMessageBus bus, Guid peerId, string hostName)
+    public DysonRemotePendingQuestionSource(
+        IDysonMetaAgentChannel channel, DysonMessageBus bus, Guid peerId, string hostName, TimeSpan? refreshDelay = null)
     {
         _channel = channel ?? throw new ArgumentNullException(nameof(channel));
         ArgumentNullException.ThrowIfNull(bus);
         HostName = hostName;
-        // ponytail: any turn push of the root refreshes the list (the host coalesces pushes); a dedicated push would cut the extra reads.
+        _refreshDelay = refreshDelay ?? DefaultRefreshDelay;
+        _refreshTimer = new Timer(_ =>
+        {
+            Volatile.Write(ref _refreshPending, 0);
+            if (!_disposed)
+                Changed?.Invoke();
+        });
+        // ponytail: the root's turn pushes (streaming included) refresh the list at most once per window, trailing, so a
+        // question row the host persists just after its turn push is still picked up. A dedicated host push of
+        // DysonPendingUserQuestionsChangedEvent would replace this polling-by-push.
         var subscribed = bus.Subscribe<DysonRemoteTurnUpsertedEvent>(
             DysonBusScopes.RemotePeer(peerId),
             e =>
             {
                 if (e.SessionId == _channel.SessionId)
-                    Changed?.Invoke();
+                    ScheduleRefresh();
             });
         _subscription = subscribed.IsSuccess ? subscribed.Value : null;
+    }
+
+    private void ScheduleRefresh()
+    {
+        if (_disposed || Interlocked.Exchange(ref _refreshPending, 1) != 0)
+            return;
+        try
+        {
+            _refreshTimer.Change(_refreshDelay, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Disposed meanwhile: nothing to refresh.
+        }
+    }
+
+    /// <summary>The host pushes no turn for a dismiss, and an answer's push can beat its row delete: refresh after our own change.</summary>
+    private async Task<VoidResult<string>> RefreshAfter(Task<VoidResult<string>> call)
+    {
+        var result = await call.ConfigureAwait(false);
+        if (result.IsSuccess && !_disposed)
+            Changed?.Invoke();
+        return result;
     }
 
     public string? HostName { get; }
@@ -115,17 +155,22 @@ public sealed class DysonRemotePendingQuestionSource : IDysonPendingQuestionSour
 
     public Task<VoidResult<string>> AnswerAsync(
         Guid questionGuid, IReadOnlyList<string> selected, string? customText, CancellationToken ct = default) =>
-        _channel.AnswerQuestionAsync(questionGuid, selected, customText, ct);
+        RefreshAfter(_channel.AnswerQuestionAsync(questionGuid, selected, customText, ct));
 
     public Task<VoidResult<string>> DismissAsync(DysonPendingUserQuestion row, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(row);
         return row.Kind == DysonPendingUserQuestionKind.SecureData
             ? Task.FromResult(VoidResult<string>.AsError(DysonRemoteSessionFacade.SecureDataHostOnlyError))
-            : _channel.DismissPendingQuestionAsync(row.QuestionGuid, ct);
+            : RefreshAfter(_channel.DismissPendingQuestionAsync(row.QuestionGuid, ct));
     }
 
-    public void Dispose() => _subscription?.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _subscription?.Dispose();
+        _refreshTimer.Dispose();
+    }
 
     private DysonPendingUserQuestion ToRow(PendingUserQuestionDto dto)
     {

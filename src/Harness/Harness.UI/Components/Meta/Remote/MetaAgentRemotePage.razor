@@ -458,6 +458,7 @@
     /// <summary>Rows for the shared Questions modal; created with the channel, disposed in <see cref="DisposeChannelAsync"/>.</summary>
     private DysonRemotePendingQuestionSource? _questionSource;
     private int _pendingCount;
+    private int _countGen;
 
     /// <summary>One composer attachment. <see cref="DataUrl"/> is set for images (thumb + C23 inline send).</summary>
     private sealed class PendingAttachment(string name, byte[] bytes, string? contentType, string? dataUrl)
@@ -740,8 +741,6 @@
             _turns.Upsert(e.Turn);
             RebuildItems();
             StateHasChanged();
-            if (e.Turn.Question is not null)
-                _ = RefreshQuestionCountAsync();
         }
         else if (_logAgent is { } agent && e.SessionId == agent.Id)
         {
@@ -1091,8 +1090,9 @@
     {
         if (_questionSource is not { } source)
             return;
+        var gen = ++_countGen;
         var got = await Task.Run(() => source.ListAsync(CancellationToken.None));
-        if (_disposed || !ReferenceEquals(_questionSource, source) || got.IsError)
+        if (_disposed || !ReferenceEquals(_questionSource, source) || gen != _countGen || got.IsError)
             return;
         _pendingCount = got.Value.Count;
         StateHasChanged();

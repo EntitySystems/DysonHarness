@@ -47,7 +47,7 @@
                             if (question.Kind == DysonPendingUserQuestionKind.SecureData && Source is { CanAnswerSecureData: false } hostOnly)
                             {
                                 @* Remote: secrets are entered on the host PC only, so no form and no Dismiss here. *@
-                                <li class="pending-questions__item pending-questions__item--secure" @key="question.Id">
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
                                     <div class="pending-questions__secure-head">
                                         <span class="pending-questions__badge">
                                             <img src="icons/eye.svg" alt="" />
@@ -71,7 +71,7 @@
                             {
                                 var fields = DecodeSecureFields(question);
                                 var open = _selectedSecureId == question.QuestionGuid;
-                                <li class="pending-questions__item pending-questions__item--secure" @key="question.Id">
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
                                     <button type="button"
                                             class="pending-questions__secure-open"
                                             aria-expanded="@(open ? "true" : "false")"
@@ -114,7 +114,7 @@
                             else
                             {
                                 var draft = Draft(question.QuestionGuid, question);
-                                <li class="pending-questions__item" @key="question.Id">
+                                <li class="pending-questions__item" @key="question.QuestionGuid">
                                     <div class="pending-questions__title">@question.Question</div>
                                     @if (!string.IsNullOrWhiteSpace(question.Message))
                                     {
@@ -195,6 +195,7 @@
     private readonly HashSet<Guid> _busy = [];
     private readonly Dictionary<Guid, string> _errors = [];
     private Guid? _selectedSecureId;
+    private int _loadGen;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -246,8 +247,10 @@
             return;
         }
 
+        // Loads can overlap (Changed pushes, answers): only the latest may write the rows.
+        var gen = ++_loadGen;
         var list = await Call(source, s => s.ListAsync());
-        if (!ReferenceEquals(source, Source))
+        if (!ReferenceEquals(source, Source) || gen != _loadGen)
             return;
         if (list.IsError)
         {
