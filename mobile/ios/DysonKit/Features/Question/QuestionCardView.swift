@@ -11,6 +11,10 @@ struct QuestionCardView: View {
     var interactive: Bool = true
     let onSubmit: ([String], String?) -> Void
 
+    /// S7.d focus. Dropped before Submit and whenever the card locks: a vertical TextField that stays first responder while
+    /// it is disabled (its binding then rejects every write) and removed from the list can hang the main thread.
+    @FocusState private var customFocused: Bool
+
     private var q: QuestionDto { card.question }
     private var locked: Bool { card.locked || submitting || !interactive }
 
@@ -27,6 +31,7 @@ struct QuestionCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
         .region("S7")
+        .onChange(of: locked) { _, now in if now { customFocused = false } }
     }
 
     private func icon(_ chosen: Bool) -> String {
@@ -88,6 +93,7 @@ struct QuestionCardView: View {
                     .padding(10)
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.secondary.opacity(0.5)))
                     .disabled(locked)
+                    .focused($customFocused)
                     .accessibilityIdentifier("S7.d")
             }
             if submitting {
@@ -106,6 +112,7 @@ struct QuestionCardView: View {
 
     @ViewBuilder private var submitButton: some View {
         let button = Button(L("question_submit")) {
+            customFocused = false
             let s = card.submission
             onSubmit(s.selected, s.customText)
         }

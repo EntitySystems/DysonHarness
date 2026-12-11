@@ -154,9 +154,10 @@ Plan 462; contract C34–C37 in [docs/remote/README.md](../remote/README.md); LA
 
 Contract C38 (`ListPendingQuestions`) in [docs/remote/README.md](../remote/README.md#meta-panel-additive); LAYOUT S10.g. A third tab after Plans lists the Meta root's open question cards.
 
-- `MetaPanelViewModel` lists them with `ListPendingQuestions` on every (re)connect (next to agents and plans) and keeps them live from the session's `TurnUpserted` pushes (`Topics.session(id)`, passed as `sessionEvents`). A list result older than a push is dropped, like the other tabs. A turn with `questionEmbedded` triggers a re-list because its wire form has no `question`.
-- A row expands into the existing `QuestionCard` (S7); the answer goes through `AnswerQuestion` (`MetaPanelHub.answerQuestion`) and the row is removed on success or "already answered". "Show in chat" sets `scrollToTurn`; `ConversationScreen` scrolls once and calls `onScrolledToTurn`.
+- `MetaPanelViewModel` lists them with `ListPendingQuestions` on every (re)connect (next to agents and plans) and keeps them live from the session's `TurnUpserted` pushes (`Topics.session(id)`, passed as `sessionEvents`). A list result older than a push is dropped, like the other tabs. A turn with `questionEmbedded` triggers a re-list because its wire form has no `question`; a burst of them runs one coalesced re-list loop (the call in flight plus one more pass), never one per push, so list calls cannot pile up ahead of `AnswerQuestion` (iOS `MetaPanelModel.scheduleRelist`, Android `MetaPanelViewModel.scheduleRelist`).
+- Collapsed rows show a 2-line message preview. An expanded row shows the full message (whatever length the server sends; C38 `message`) with the chat markdown renderer, selectable, above the existing `QuestionCard` (S7); the answer goes through `AnswerQuestion` (`MetaPanelHub.answerQuestion`) and the row is removed on success or "already answered". "Show in chat" sets `scrollToTurn`; `ConversationScreen` scrolls once and calls `onScrolledToTurn`.
 - No new bus topic and no new dependency. An old server without C38 shows an empty tab. iOS: plan 475 (iOS Part 3); PARITY F53 binds it.
+- iOS: Submit drops the S7.d custom-answer focus first (and the card drops it whenever it locks). A vertical `TextField` left first responder while it is disabled and its row is removed could hang the main thread (the reported freeze when answering from the Questions list).
 
 ## Plan sheet Build button (F55, Android)
 

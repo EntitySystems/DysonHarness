@@ -356,6 +356,22 @@ class MetaPanelUiTest {
     }
 
     @Test
+    fun anExpandedQuestionShowsTheFullMessage() {
+        val long = "Intro paragraph. " + "word ".repeat(200) + "END-OF-MESSAGE"
+        panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(listOf(pendingQ("a").copy(message = long))), expandedQuestion = "a"))
+        compose.onNodeWithTag("S10.g.message", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(long, useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun aCollapsedQuestionShowsOnlyAPreview() {
+        val long = "Intro paragraph. " + "word ".repeat(200) + "END-OF-MESSAGE"
+        panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(listOf(pendingQ("a").copy(message = long)))))
+        compose.onAllNodesWithTag("S10.g.message").assertCountEquals(0)
+        compose.onAllNodesWithText(long).assertCountEquals(0)
+    }
+
+    @Test
     fun questionsEmptyStateAndTabCountWhileLoading() {
         panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(emptyList())))
         compose.onNodeWithText("No open questions").assertIsDisplayed()

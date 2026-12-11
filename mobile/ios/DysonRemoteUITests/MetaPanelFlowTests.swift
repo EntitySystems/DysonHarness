@@ -86,6 +86,27 @@ final class MetaPanelFlowTests: XCTestCase {
         wait(for: [gone], timeout: 10)
     }
 
+    /// Answering with the custom field focused (keyboard up): the row goes and the app still responds.
+    @MainActor
+    func testAnswerWithCustomTextKeepsAppResponsive() {
+        let app = launch()
+        let panel = openPanel(app)
+        selectTab(app, 2)
+        let row = el(app, "S10.g.row")
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "question row missing")
+        row.tap()
+        let field = el(app, "S7.d")
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("staging please")
+        panel.buttons["S7.e"].tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: row)
+        wait(for: [gone], timeout: 10)
+        el(app, "S10.a.close").tap()
+        let closed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: el(app, "S10"))
+        wait(for: [closed], timeout: 5)
+    }
+
     @MainActor
     func testShowInChatClosesPanel() {
         let app = launch()

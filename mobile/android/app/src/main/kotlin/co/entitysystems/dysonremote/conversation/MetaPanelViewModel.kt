@@ -32,8 +32,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/** Longest message preview a pushed question row keeps (the server caps the listed ones at 400). */
-private const val QUESTION_PREVIEW_CHARS = 400
 private const val RELIST_TRIES = 3
 
 /** The read-only hub calls the Meta panel (S10) needs. [RemoteHub] is final, so tests implement this; [asMetaPanelHub] adapts the real one. */
@@ -171,6 +169,10 @@ class MetaPanelViewModel(
     private val owner = Any()
     private var sheetJob: Job? = null
 
+    /** The one relist loop for `questionEmbedded` pushes; a push while it runs only asks for one more pass (no coroutine per push). */
+    private var relistJob: Job? = null
+    private var relistAgain = false
+
     /** Push snapshots seen per tab: a list result that started before one of them is older than it and must not overwrite it. */
     private var agentPushes = 0
     private var planPushes = 0
@@ -291,7 +293,7 @@ class MetaPanelViewModel(
     private fun applyTurn(turn: TurnDto) {
         val q = turn.question
         if (q == null && turn.questionEmbedded) {
-            viewModelScope.launch { relistQuestions() }
+            scheduleRelist()
             return
         }
         // Most pushed turns have nothing to do with questions: leave those alone (and do not invalidate an in-flight list).
@@ -301,9 +303,23 @@ class MetaPanelViewModel(
             val list = (s.questions as? Loadable.Ready)?.value ?: return@update s
             val kept = list.filterNot { it.question.id == q?.id || (q == null && it.turnId == turn.id) }
             if (q == null || q.answer != null) return@update s.copy(questions = Loadable.Ready(kept))
-            val row = PendingQuestionDto(turn.id, turn.assistantText.orEmpty().trim().take(QUESTION_PREVIEW_CHARS), turn.startedUtc, q)
+            val row = PendingQuestionDto(turn.id, turn.assistantText.orEmpty().trim(), turn.startedUtc, q)
             val at = list.indexOfFirst { it.question.id == q.id }
             s.copy(questions = Loadable.Ready(if (at >= 0) list.toMutableList().also { it[at] = row } else kept + row))
+        }
+    }
+
+    /**
+     * Coalesces relists (iOS parity): a burst of embedded-question pushes (a streaming A2UI turn) used to launch one coroutine,
+     * each with up to [RELIST_TRIES] hub calls, per push; they also queued ahead of AnswerQuestion on the connection.
+     */
+    private fun scheduleRelist() {
+        if (relistJob?.isActive == true) { relistAgain = true; return }
+        relistJob = viewModelScope.launch {
+            do {
+                relistAgain = false
+                relistQuestions()
+            } while (relistAgain)
         }
     }
 

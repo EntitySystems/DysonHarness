@@ -676,6 +676,9 @@ private fun PlansList(plans: List<PlanDto>, actions: MetaPanelActions) {
 
 // ---- S10.g questions ----
 
+/** The collapsed preview renders at most this much of the (full, uncapped) message. */
+private const val PREVIEW_CHARS = 400
+
 @Composable
 private fun QuestionsList(questions: List<PendingQuestionDto>, state: MetaPanelUiState, actions: MetaPanelActions) {
     LazyColumn(Modifier.fillMaxSize().testTag("S10.g")) {
@@ -699,14 +702,20 @@ private fun QuestionRow(row: PendingQuestionDto, expanded: Boolean, submitting: 
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(row.question.question, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (row.message.isNotBlank() && row.message != row.question.question) {
-                Text(row.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // Collapsed: a 2-line preview; expanded: the full message as markdown below.
+            if (!expanded && row.message.isNotBlank() && row.message != row.question.question) {
+                Text(row.message.take(PREVIEW_CHARS), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             relativeTimeText(row.postedUtc)?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }
         if (expanded) {
+            if (row.message.isNotBlank() && row.message != row.question.question) {
+                SelectionContainer {
+                    LocalMarkdownRenderer.current(row.message, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("S10.g.message"))
+                }
+            }
             QuestionCard(row.question, submitting, hasError, primary = true, onSubmit = { selected, custom -> actions.onAnswerQuestion(id, selected, custom) })
             TextButton(onClick = { actions.onShowQuestionInChat(row.turnId) }, modifier = Modifier.padding(horizontal = 8.dp).testTag("S10.g.chat")) {
                 Text(stringResource(R.string.meta_question_show_in_chat))

@@ -193,6 +193,44 @@ struct MetaPanelModelTests {
         task.cancel()
     }
 
+    /// Freeze root cause (2): every embedded-question push used to start its own relist task (up to 3 hub calls each, decoded on
+    /// the main actor and queued ahead of AnswerQuestion). A burst now runs one loop: the call in flight plus at most one more pass.
+    @Test func aBurstOfEmbeddedQuestionPushesRunsOneRelistLoop() async throws {
+        let bus = AppEventBus()
+        let hold = Box<Bool>()
+        let calls = Box<Call>()
+        let questions = try fixture("hub-pending-questions")
+        let repo = RemoteRepository(hostId: "h", bus: bus, invoke: { t, a in
+            calls.append(Call(target: t, args: a))
+            switch t {
+            case "ListPendingQuestions":
+                while hold.all.last == true { try await Task.sleep(for: .milliseconds(5)) }
+                return questions
+            case "ListMetaAgents": return .object(["agents": .array([])])
+            case "ListPlans": return .array([])
+            default: return nil
+            }
+        })
+        let sup = ConnectionSupervisor.fake(bus: bus, hostId: "h", state: .connected, repository: repo)
+        let m = MetaPanelModel(supervisor: sup, bus: bus, sessionId: "s", workDirId: "w")
+        let task = Task { await m.run() }
+        #expect(await eventually { m.questionCount == 2 })
+        func lists() -> Int { calls.all.filter { $0.target == "ListPendingQuestions" }.count }
+        let before = lists()
+        hold.append(true)
+        for i in 0..<20 {
+            var turn = try #require(turnJSON("emb\(i)", minute: 7).object)
+            turn["questionEmbedded"] = .bool(true)
+            repo.route(target: "TurnUpserted", arguments: [.string("s"), .object(turn)])
+        }
+        #expect(await eventually { lists() > before })
+        try? await Task.sleep(for: .milliseconds(100)) // every push has landed while the first relist is held
+        hold.append(false)
+        try? await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        #expect((1...2).contains(lists() - before))
+    }
+
     @Test func answeringDropsTheRowAndAlreadyAnsweredToo() async throws {
         let r = try rig()
         await r.model.resync()
