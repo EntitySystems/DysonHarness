@@ -150,6 +150,12 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
         public Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(CancellationToken ct) =>
             _facade.ListPendingQuestionsAsync(SessionId, ct);
 
+        public Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(CancellationToken ct) =>
+            _facade.ListPendingUserQuestionsAsync(SessionId, ct);
+
+        public Task<VoidResult<string>> DismissPendingQuestionAsync(Guid questionId, CancellationToken ct) =>
+            _facade.DismissPendingQuestionAsync(SessionId, questionId, ct);
+
         public Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct) =>
             _facade.ListPlansAsync(WorkDirectoryId, ct);
 

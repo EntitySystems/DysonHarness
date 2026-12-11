@@ -68,6 +68,12 @@ public interface IDysonMetaAgentChannel : IAsyncDisposable
     /// <summary>C38.</summary>
     Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(CancellationToken ct);
 
+    /// <summary>C43: the pending-question index rows (secure data included, read-only). A host without it answers <see cref="DysonRemoteDispatcher.UnknownMethodError"/>.</summary>
+    Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(CancellationToken ct);
+
+    /// <summary>C44: drops one pending row (the card stays). A secure-data row is refused with <c>secure_data_host_only</c>.</summary>
+    Task<VoidResult<string>> DismissPendingQuestionAsync(Guid questionId, CancellationToken ct);
+
     /// <summary>C22.</summary>
     Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct);
 

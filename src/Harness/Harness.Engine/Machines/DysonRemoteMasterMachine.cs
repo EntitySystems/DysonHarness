@@ -580,6 +580,12 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         public async Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(CancellationToken ct) =>
             Map(await Hub.InvokeAsync<PendingQuestionDto[]>("ListPendingQuestions", [SessionId], ct).ConfigureAwait(false));
 
+        public async Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(CancellationToken ct) =>
+            Map(await Hub.InvokeAsync<PendingUserQuestionDto[]>("ListPendingUserQuestions", [SessionId], ct).ConfigureAwait(false));
+
+        public async Task<VoidResult<string>> DismissPendingQuestionAsync(Guid questionId, CancellationToken ct) =>
+            Void(await Hub.InvokeAsync<object>("DismissPendingQuestion", [SessionId, questionId], ct).ConfigureAwait(false));
+
         public async Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct) =>
             Map(await Hub.InvokeAsync<PlanDto[]>("ListPlans", [WorkDirectoryId], ct).ConfigureAwait(false));
 

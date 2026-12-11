@@ -122,6 +122,25 @@ public class DysonRemoteDispatcherTests
     }
 
     [Fact]
+    public async Task Pending_user_question_methods_bind_positionally_and_reach_the_facade()
+    {
+        await using var f = new Fixture();
+        using var id = JsonDocument.Parse($"\"{Guid.NewGuid()}\"");
+        using var card = JsonDocument.Parse($"\"{Guid.NewGuid()}\"");
+
+        var listed = await f.Dispatcher.InvokeAsync(
+            Caller, "c1", "ListPendingUserQuestions", new List<JsonElement> { id.RootElement.Clone() }, CancellationToken.None);
+        var dismissed = await f.Dispatcher.InvokeAsync(
+            Caller, "c1", "DismissPendingQuestion", new List<JsonElement> { id.RootElement.Clone(), card.RootElement.Clone() }, CancellationToken.None);
+        var oneArg = await f.Dispatcher.InvokeAsync(
+            Caller, "c1", "DismissPendingQuestion", new List<JsonElement> { id.RootElement.Clone() }, CancellationToken.None);
+
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, listed.Error);
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, dismissed.Error);
+        Assert.Equal(DysonRemoteDispatcher.InvalidArgumentsError, oneArg.Error);
+    }
+
+    [Fact]
     public async Task Json_binding_is_case_insensitive_for_dto_properties()
     {
         await using var f = new Fixture();
