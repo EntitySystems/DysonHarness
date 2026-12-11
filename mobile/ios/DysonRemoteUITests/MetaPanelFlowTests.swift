@@ -99,7 +99,10 @@ final class MetaPanelFlowTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("staging please")
-        panel.buttons["S7.e"].tap()
+        let submit = panel.buttons["S7.e"]
+        let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: submit)
+        wait(for: [hittable], timeout: 5)
+        submit.tap()
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: row)
         wait(for: [gone], timeout: 10)
         el(app, "S10.a.close").tap()

@@ -32,6 +32,8 @@ struct QuestionCardView: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
         .region("S7")
         .onChange(of: locked) { _, now in if now { customFocused = false } }
+        // Collapsing the row or a push removing it (answered elsewhere, withdrawn) takes the field away too.
+        .onDisappear { customFocused = false }
     }
 
     private func icon(_ chosen: Bool) -> String {

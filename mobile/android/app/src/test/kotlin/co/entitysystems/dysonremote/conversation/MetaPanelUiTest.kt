@@ -368,7 +368,8 @@ class MetaPanelUiTest {
         val long = "Intro paragraph. " + "word ".repeat(200) + "END-OF-MESSAGE"
         panel(MetaPanelUiState(selectedTab = MetaTab.Questions, questions = Loadable.Ready(listOf(pendingQ("a").copy(message = long)))))
         compose.onAllNodesWithTag("S10.g.message").assertCountEquals(0)
-        compose.onAllNodesWithText(long).assertCountEquals(0)
+        compose.onAllNodesWithText("END-OF-MESSAGE", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("Intro paragraph.", substring = true).assertExists()
     }
 
     @Test

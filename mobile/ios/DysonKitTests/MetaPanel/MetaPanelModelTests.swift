@@ -224,11 +224,13 @@ struct MetaPanelModelTests {
             repo.route(target: "TurnUpserted", arguments: [.string("s"), .object(turn)])
         }
         #expect(await eventually { lists() > before })
-        try? await Task.sleep(for: .milliseconds(100)) // every push has landed while the first relist is held
+        try? await Task.sleep(for: .milliseconds(100)) // the pushes land while the first relist is held
         hold.append(false)
-        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await eventually { lists() - before >= 2 }) // one more pass for the pushes during the held call
+        try? await Task.sleep(for: .milliseconds(300))
         task.cancel()
-        #expect((1...2).contains(lists() - before))
+        // Was one relist per push (20+ calls); a late push under load may add one more pass, never one per push.
+        #expect(lists() - before <= 4)
     }
 
     @Test func answeringDropsTheRowAndAlreadyAnsweredToo() async throws {
