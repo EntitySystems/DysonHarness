@@ -317,7 +317,8 @@ public static class DysonTaskLifecycleFlow
     /// <summary>
     /// Substantive (or completion-boundary) kinds that may trigger one TaskEndReflect
     /// when todos are still pending/ongoing. Pure lifecycle/finalization kinds are excluded
-    /// so a no-op reflection cannot spin.
+    /// so a no-op reflection cannot spin. <see cref="DysonAgentTurnKind.PostMessageReminder"/> is a
+    /// trigger: it follows the user turn it reminds about, so it must not swallow that turn's reflection.
     /// </summary>
     public static bool IsTaskEndReflectionTriggerKind(DysonAgentTurnKind kind) =>
         kind is DysonAgentTurnKind.Normal
@@ -325,6 +326,7 @@ public static class DysonTaskLifecycleFlow
             or DysonAgentTurnKind.BeginBuildPlan
             or DysonAgentTurnKind.SubagentReportProcessing
             or DysonAgentTurnKind.ShellExited
+            or DysonAgentTurnKind.PostMessageReminder
             or DysonAgentTurnKind.ReportSummary;
 
     private static bool IsLegacyAutoReviewEnabled(string? endOfTaskAutoReview)

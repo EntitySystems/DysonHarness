@@ -1169,6 +1169,10 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
 
                     await session.ApplyChildReportWatchAsync(token).ConfigureAwait(false);
 
+                    if (!token.IsCancellationRequested
+                        && DysonPostMessageReminderFlow.TryCreate(session, GetQueuedPromptCount(sessionId) > 0, out var reminder))
+                        EnqueuePrompt(sessionId, reminder);
+
                     RaiseChanged(DysonRuntimeChangeKind.SessionGraph, sessionId);
                 }
 

@@ -59,6 +59,11 @@ public enum DysonAgentTurnKind
     /// Harness parent-event continuation; included in provider transcripts; not a user message.
     /// </summary>
     ParentEvent = 20,
+    /// <summary>
+    /// Root Meta Agent only: a user turn completed without a user-visible post. Harness reminder;
+    /// included in provider transcripts; not a meta-chat bubble.
+    /// </summary>
+    PostMessageReminder = 21,
 }
 
 public static class DysonAgentTurnKindRules
