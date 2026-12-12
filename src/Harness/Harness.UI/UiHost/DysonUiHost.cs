@@ -8152,8 +8152,15 @@ public sealed class DysonUiHost : IAsyncDisposable
 
                     await session.ApplyChildReportWatchAsync(token).ConfigureAwait(false);
 
-                    if (DysonPostMessageReminderFlow.TryCreate(session, HostHasQueuedPrompt(sessionId), out var reminder))
+                    // Same stop/dispose gate as EnqueueHostFollowUpWork: a Stop that raced a successful
+                    // finish must not leave a reminder in the FIFO for the next user turn to drain.
+                    if (!_disposed
+                        && !IsUserStopped(sessionId)
+                        && !token.IsCancellationRequested
+                        && DysonPostMessageReminderFlow.TryCreate(session, HostHasQueuedPrompt(sessionId), out var reminder))
+                    {
                         EnqueuePrompt(sessionId, reminder);
+                    }
 
                     EnqueueHostFollowUpWork(session);
                 }

@@ -18,12 +18,13 @@ public static class DysonPostMessageReminderFlow
         If no response is needed, end this turn without posting anything. Do not mention this reminder.
         """;
 
-    /// <summary>Tools whose successful call puts a bubble in the meta chat.</summary>
+    /// <summary>Tools whose successful call puts a bubble in the meta chat (the secure-data card is one too).</summary>
     public static readonly IReadOnlySet<string> PostToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
         "PostConversationMessage",
         "PostUserQuestion",
         "RenderA2ui",
+        "RequestSecureData",
     };
 
     /// <summary>
@@ -67,7 +68,6 @@ public static class DysonPostMessageReminderFlow
 
     private static bool NeedsReminder(IReadOnlyList<DysonAgentTurn> turns)
     {
-        var first = true;
         for (var i = turns.Count - 1; i >= 0; i--)
         {
             var turn = turns[i];
@@ -83,15 +83,12 @@ public static class DysonPostMessageReminderFlow
             if (turn.Kind == DysonAgentTurnKind.PostMessageReminder)
                 return false;
 
-            // The turn that just ended must have ended normally (not cut off, not soft-paused).
-            if (first)
+            // Every turn of the logical user turn must have ended normally (not cut off, not
+            // soft-paused): an end-of-turn compaction puts FullSummarize/Continuation after a paused turn.
+            if (turn.InterruptionReason is not null
+                || turn.AgentTitle == OpenAiCompatibleAgentSession.ToolRoundsPausedTitle)
             {
-                first = false;
-                if (turn.InterruptionReason is not null
-                    || turn.AgentTitle == OpenAiCompatibleAgentSession.ToolRoundsPausedTitle)
-                {
-                    return false;
-                }
+                return false;
             }
 
             if (HasVisiblePost(turn))

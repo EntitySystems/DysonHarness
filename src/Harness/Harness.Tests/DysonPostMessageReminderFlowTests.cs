@@ -22,6 +22,7 @@ public class DysonPostMessageReminderFlowTests
     [InlineData("PostConversationMessage")]
     [InlineData("PostUserQuestion")]
     [InlineData("RenderA2ui")]
+    [InlineData("RequestSecureData")]
     public void A_completed_post_needs_no_reminder(string tool)
     {
         var session = Meta();
@@ -126,6 +127,15 @@ public class DysonPostMessageReminderFlowTests
         pausedTurn.AgentTitle = OpenAiCompatibleAgentSession.ToolRoundsPausedTitle;
         paused.AddTurnForTest(pausedTurn);
         Assert.False(DysonPostMessageReminderFlow.TryCreate(paused, false, out _));
+
+        // End-of-turn compaction after a soft pause: the paused turn is no longer the newest.
+        var compacted = Meta();
+        var pausedAnchor = User("hi");
+        pausedAnchor.AgentTitle = OpenAiCompatibleAgentSession.ToolRoundsPausedTitle;
+        compacted.AddTurnForTest(pausedAnchor);
+        compacted.AddTurnForTest(Done(new DysonAgentTurn { Kind = DysonAgentTurnKind.FullSummarize }));
+        compacted.AddTurnForTest(Done(DysonCompactionFlow.CreateContinuationTurn()));
+        Assert.False(DysonPostMessageReminderFlow.TryCreate(compacted, false, out _));
     }
 
     [Fact]
