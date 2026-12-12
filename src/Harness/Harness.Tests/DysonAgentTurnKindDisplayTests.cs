@@ -30,6 +30,7 @@ public class DysonAgentTurnKindDisplayTests
         AssertNumeric(DysonAgentTurnKind.MetaMaintenance, 18);
         AssertNumeric(DysonAgentTurnKind.ChildReportReminder, 19);
         AssertNumeric(DysonAgentTurnKind.ParentEvent, 20);
+        AssertNumeric(DysonAgentTurnKind.PostMessageReminder, 21);
 
         AssertLabel(DysonAgentTurnKind.Normal, "Turn");
         AssertLabel(DysonAgentTurnKind.ExpandThoughtProcess, "Expand thought");
@@ -52,11 +53,12 @@ public class DysonAgentTurnKindDisplayTests
         AssertLabel(DysonAgentTurnKind.MetaMaintenance, "Meta maintenance");
         AssertLabel(DysonAgentTurnKind.ChildReportReminder, "Child report reminder");
         AssertLabel(DysonAgentTurnKind.ParentEvent, "Parent event");
+        AssertLabel(DysonAgentTurnKind.PostMessageReminder, "Post message reminder");
 
         if ((int)DysonAgentTurnKind.DropContext != 13)
             throw new InvalidOperationException("DysonAgentTurnKind.DropContext must stay 13 (append-only).");
 
-        // Append-only after DropContext=13: … WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20.
+        // Append-only after DropContext=13: … WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20, PostMessageReminder=21.
 
         foreach (var kind in Enum.GetValues<DysonAgentTurnKind>())
         {

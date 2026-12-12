@@ -97,6 +97,23 @@ Meta parents (`Meta Agent` and `Meta Agent Drone`) always auto-turn every child 
 
 A parent-event continuation is kind `ParentEvent` (20): it stays in the session transcript and is not a meta-chat bubble, and a posted message may relay the status or question and must not name the event.
 
+### Post-message reminder (kind 21)
+
+The user sees only posted bubbles, never assistant prose. When a root Meta Agent user turn completes normally without a successful user-visible post, the harness queues one `PostMessageReminder` (21) turn (`DysonPostMessageReminderFlow.TryCreate`, `Instruction`). The model posts what it already knows, or ends the turn silently when no response is needed.
+
+- **Scope:** root (`Parent` null) `Meta Agent` sessions only; not the voice sidecar, not Meta Agent Drones, not Work/Plan roots. The session must be `Active` and idle: no in-flight prompt, no summary in flight, no pending turn, and no host or runtime prompt queued.
+- **Normal end only:** cancelled, superseded and errored prompts return before the hook. An interrupted turn (`InterruptionReason`) and a turn soft-paused at the tool-round budget (`AgentTitle == OpenAiCompatibleAgentSession.ToolRoundsPausedTitle`) get no reminder.
+- **Logical user turn (walk back from the last turn):**
+  - Chrome is skipped: `DisplayInfo`, `ModeSwitch`, `WorktreeCreating`, `PlanResult`.
+  - Span turns continue the walk: `FullSummarize`, a compaction `Continuation` (`DysonCompactionFlow.IsCompactionContinuation`), `ExpandThoughtProcess`, and harness-follow-up `Normal` turns (`FromStartNewTurn`, `DysonQueuedTurnAfterSummary.IsHarnessFollowUp`).
+  - Anchors stop it and are evaluated: `InitializeSession`, a user `Normal` (not pipeline text), and any turn carrying a `[User comment during turn]` or sidecar comment segment.
+  - Every other kind is a boundary with no reminder. This includes `SubagentReportProcessing`, `ParentEvent`, `ShellExited`, pipeline `Normal`, and `PostMessageReminder` itself.
+- **What counts as a post:** a completed, non-error `PostConversationMessage`, `PostUserQuestion` or `RenderA2ui` in the span or anchor turns (`PostToolNames`). `MessageVoiceModeSidecar`, `RenderHtmlVisualization`, `RespondToSubagentEvent`, `UpdateUserQuestion`/`DeleteUserQuestion` and failed posts do not count.
+- **At most one per user turn.** The rule is read from history and needs no counter or column. The reminder is a boundary, so it never chains. A compaction summary drops it (`KeepAfterSummary` false).
+- **Where it is queued:** the host-owned site is `DysonUiHost.ExecutePromptOnSessionAsync`. The runtime-owned site is `DysonSessionRuntime.ExecutePromptCoreAsync` (runtime FIFO). Both run right after `ApplyChildReportWatchAsync`.
+- **Task-end reflection:** a completed `PostMessageReminder` is a `TaskEndReflect` trigger kind, so a reminder does not swallow the reflection that the user turn would have raised with open todos.
+- **Display:** hidden from the meta chat (desktop and phone) because it is not `Normal`. The session page shows it as a harness-instruction strip labelled "Post message reminder".
+
 ### Dispatch shapes (coordinator vs parallel direct)
 
 Every `useWorktree: true` drone is its own merge into the registered checkout. For a code change the root picks one shape (root prompt section "Code changes: one coordinator, or parallel direct drones"):

@@ -325,6 +325,19 @@ public class MetaChatItemsTests
     }
 
     [Fact]
+    public void Build_hides_post_message_reminder()
+    {
+        var reminder = new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.PostMessageReminder,
+            Instruction = DysonPostMessageReminderFlow.Instruction,
+            AssistantText = "Nothing to add.",
+        };
+
+        Assert.Empty(MetaChatItems.Build([reminder], []));
+    }
+
+    [Fact]
     public void Build_shows_question_card_and_still_hides_parent_event()
     {
         var questionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");

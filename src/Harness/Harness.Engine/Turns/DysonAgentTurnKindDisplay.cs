@@ -26,6 +26,7 @@ public static class DysonAgentTurnKindDisplay
         DysonAgentTurnKind.MetaMaintenance => "Meta maintenance",
         DysonAgentTurnKind.ChildReportReminder => "Child report reminder",
         DysonAgentTurnKind.ParentEvent => "Parent event",
+        DysonAgentTurnKind.PostMessageReminder => "Post message reminder",
         _ => kind.ToString(),
     };
 }

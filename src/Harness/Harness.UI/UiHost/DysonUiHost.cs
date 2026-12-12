@@ -8152,6 +8152,9 @@ public sealed class DysonUiHost : IAsyncDisposable
 
                     await session.ApplyChildReportWatchAsync(token).ConfigureAwait(false);
 
+                    if (DysonPostMessageReminderFlow.TryCreate(session, HostHasQueuedPrompt(sessionId), out var reminder))
+                        EnqueuePrompt(sessionId, reminder);
+
                     EnqueueHostFollowUpWork(session);
                 }
 

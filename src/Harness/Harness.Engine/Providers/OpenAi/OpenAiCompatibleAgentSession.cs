@@ -20,6 +20,9 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
     /// <summary>Resolves the tool-round budget for this session's <see cref="DysonAgentSession.Mode"/>.</summary>
     public int ResolveMaxToolRounds() => ResolveMaxToolRounds(Mode);
 
+    /// <summary>H1 title of the soft-pause text; <see cref="DysonPostMessageReminderFlow"/> reads it back from <see cref="DysonAgentTurn.AgentTitle"/>.</summary>
+    public const string ToolRoundsPausedTitle = "Tool rounds paused";
+
     /// <summary>
     /// Soft-closes <paramref name="turn"/> after tool-round budget exhaustion and optionally enqueues
     /// a <see cref="DysonAgentTurnKind.RethinkToolUsage"/> follow-up. Always returns Success
@@ -61,12 +64,12 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         else if (isMetaAgent)
         {
             text =
-                $"# Tool rounds paused\n\nTool loop reached the {maxRounds}-round budget without a final reply.";
+                $"# {ToolRoundsPausedTitle}\n\nTool loop reached the {maxRounds}-round budget without a final reply.";
         }
         else
         {
             text =
-                $"# Tool rounds paused\n\nTool loop reached the {maxRounds}-round budget without a final reply. A rethink turn will analyze whether to call ResumeCurrentTask or stop.";
+                $"# {ToolRoundsPausedTitle}\n\nTool loop reached the {maxRounds}-round budget without a final reply. A rethink turn will analyze whether to call ResumeCurrentTask or stop.";
         }
 
         ApplyAssistantText(turn, text);
