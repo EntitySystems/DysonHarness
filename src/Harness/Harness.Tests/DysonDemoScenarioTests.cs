@@ -119,6 +119,21 @@ public class DysonDemoScenarioTests
         var lastWorkerAdded = hooks.Calls.FindLastIndex(c => c.StartsWith("agent:Drone:", StringComparison.Ordinal));
         Assert.True(lastWorkerAdded >= 0 && firstWorkerCompleted > lastWorkerAdded,
             "all six drones are added before the first worker status Completed");
+
+        // A2UI: the build card (created after the workers, updated per merged slice) and the backfill check after the report.
+        var cardAt = hooks.Calls.IndexOf("a2ui:aester_build");
+        Assert.True(cardAt > lastWorkerAdded && cardAt < firstWorkerCompleted, "the build card lands before the first slice merges");
+        Assert.Equal(7, hooks.Calls.Count(c => c == "a2ui:aester_build"));
+        var build = hooks.Surfaces["aester_build"];
+        Assert.Equal(7, build.Revision);
+        Assert.Equal("6 / 6", build.DataModel["merged"]!.GetValue<string>());
+        Assert.Equal(100, build.DataModel["pct"]!.GetValue<int>());
+        Assert.Equal(1, build.Components["drones"]["agentId"]!.GetValue<int>());
+        Assert.Equal("open_plan:1", Assert.Single(DysonA2uiSurfaces.ActionButtonFuncs(build)).Func);
+        var reportAt = hooks.Calls.FindIndex(c => c.Contains("All six slices are merged", StringComparison.Ordinal));
+        var backfillAt = hooks.Calls.IndexOf("a2ui:aester_backfill");
+        Assert.True(backfillAt > reportAt && backfillAt < questionAt, "the backfill check follows the build report");
+        Assert.Equal("Chart", hooks.Surfaces["aester_backfill"].Components["chart"]["component"]!.GetValue<string>());
     }
 
     [Fact]
@@ -161,6 +176,8 @@ public class DysonDemoScenarioTests
         public DysonDemoVisualization? Visualization { get; private set; }
 
         public TimeSpan OpenedVisualizationAt { get; private set; }
+
+        public Dictionary<string, DysonA2uiSurface> Surfaces { get; } = [];
 
         public Task<Result<DysonDemoStart, string>> StartAsync(string workDirectoryName, CancellationToken ct)
         {
@@ -210,6 +227,26 @@ public class DysonDemoScenarioTests
             Visualization = visualization;
             Calls.Add($"viz:{visualization.Title}");
             return Task.FromResult(Result<Guid, string>.AsValue(Guid.NewGuid()));
+        }
+
+        /// <summary>Same checks a RenderA2ui call runs: catalog validation, link funcs, then the surface reducer.</summary>
+        public async Task<VoidResult<string>> RenderA2uiAsync(string message, string messagesJson, CancellationToken ct)
+        {
+            Enter();
+            var parsed = DysonA2uiValidator.Parse(messagesJson);
+            Assert.True(parsed.IsSuccess, parsed.IsError ? parsed.Error.ToWireJson() : null);
+            foreach (var (pointer, func) in DysonA2uiValidator.LinkFuncPointers(parsed.Value))
+            {
+                var resolved = await DysonBuiltInConversationActions.TryResolveAsync(func, Path.GetTempPath(), ct);
+                Assert.True(resolved is { IsError: false }, $"{pointer}: {func}");
+            }
+
+            var surfaceId = parsed.Value[0].SurfaceId;
+            var applied = DysonA2uiSurfaces.Apply(Surfaces.GetValueOrDefault(surfaceId), null, parsed.Value);
+            Assert.True(applied.IsSuccess, applied.IsError ? applied.Error.ToWireJson() : null);
+            Surfaces[surfaceId] = applied.Value!;
+            Calls.Add($"a2ui:{surfaceId}");
+            return VoidResult<string>.Success;
         }
 
         public Task<VoidResult<string>> OpenVisualizationAsync(CancellationToken ct)

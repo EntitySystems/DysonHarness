@@ -196,14 +196,26 @@ public sealed class AesterShardingDemoScenario : IDysonDemoScenario
             workers[i] = worker.Value.PersistenceId;
         }
 
+        await Step(500).ConfigureAwait(true);
+        var buildCard = await hooks.RenderA2uiAsync(
+            "Build status for the ledger schema. The card updates as slices merge.",
+            AesterDemoSurfaces.BuildCard(plan.Value, orchestrator.Value.RuntimeId),
+            ct).ConfigureAwait(true);
+        if (buildCard.IsError)
+            return buildCard;
+
         await Step(1500).ConfigureAwait(true);
-        foreach (var workerId in workers)
+        for (var i = 0; i < workers.Length; i++)
         {
-            var done = await hooks.SetAgentStatusAsync(workerId, DysonSessionStatus.Completed, null, ct)
+            var done = await hooks.SetAgentStatusAsync(workers[i], DysonSessionStatus.Completed, null, ct)
                 .ConfigureAwait(true);
             if (done.IsError)
                 return done;
-            if (workerId != workers[^1])
+            var progressed = await hooks.RenderA2uiAsync("", AesterDemoSurfaces.BuildProgress(i + 1), ct)
+                .ConfigureAwait(true);
+            if (progressed.IsError)
+                return progressed;
+            if (i < workers.Length - 1)
                 await Step(1500).ConfigureAwait(true);
         }
 
@@ -222,11 +234,19 @@ public sealed class AesterShardingDemoScenario : IDysonDemoScenario
             return VoidResult<string>.AsError(reported.Error);
 
         await Step(500).ConfigureAwait(true);
+        var backfill = await hooks.RenderA2uiAsync(
+            "Backfill check: every table matches its SQLite row count, and every entry balances.",
+            AesterDemoSurfaces.BackfillCheck,
+            ct).ConfigureAwait(true);
+        if (backfill.IsError)
+            return backfill;
+
+        await Step(500).ConfigureAwait(true);
         var completed = await hooks.SetPlanStatusAsync(plan.Value, DysonPlanStatus.Completed, ct).ConfigureAwait(true);
         if (completed.IsError)
             return completed;
 
-        await Step(1500).ConfigureAwait(true);
+        await Step(3000).ConfigureAwait(true);
         var shardAsk = await hooks.AppendUserTurnAsync(
             "How would we shard the ledger once volume grows?",
             "Short version: not yet, but here is the shape of it.",

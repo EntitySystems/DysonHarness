@@ -201,6 +201,22 @@ public sealed class DysonUiDemoHooks : IDysonDemoHooks
         return Task.FromResult(Result<Guid, string>.AsValue(payload.Id));
     }
 
+    public Task<VoidResult<string>> RenderA2uiAsync(string message, string messagesJson, CancellationToken ct)
+    {
+        var session = ResolveScriptSession();
+        if (session is null)
+            return Task.FromResult(VoidResult<string>.AsError("Demo session is not running."));
+
+        // Same validate-then-apply a RenderA2ui call runs (in-memory, safe on the circuit).
+        var parsed = DysonA2uiValidator.Parse(messagesJson);
+        if (parsed.IsError)
+            return Task.FromResult(VoidResult<string>.AsError(parsed.Error.ToWireJson()));
+
+        var applied = session.TryApplyA2ui(parsed.Value, questionId: null, message);
+        return Task.FromResult(
+            applied.IsError ? VoidResult<string>.AsError(applied.Error.ToWireJson()) : VoidResult<string>.Success);
+    }
+
     public async Task<VoidResult<string>> OpenVisualizationAsync(CancellationToken ct)
     {
         // Click the feed's own "View visualization" button so the page opens its modal the normal way.
