@@ -6,7 +6,53 @@ Website: [dysonharness.com](https://dysonharness.com/)
 
 > **Early development.** This project is still in early production and is **not even in beta**. Expect change, rough edges, and unfinished parts.
 
-![DysonHarness agent shell showing Work mode, Explore subagent results, and live tools](docs/images/ui-agent-shell.png)
+![DysonHarness running on the built-in Demo Mock provider: a Work session streams a reply with mock tool calls, then the scripted Meta Agent demo plans and builds with drones and asks a question](docs/images/demo-mock-provider.gif)
+
+*Recorded against the built-in **Demo Mock** provider. No model account is needed. ([MP4](docs/images/demo-mock-provider.mp4))*
+
+## Features
+
+**Agents and sessions**
+
+- Sessions in Ask, Plan, Work, Bug Review and Security Review modes, with Explore and Drone subagents: [engine](docs/engine/README.md#agent-modes)
+- Staged, parallel MCP-style tool harness: files, grep, shells and long-running shells, web search and fetch, image tools: [engine](docs/engine/README.md#mcp-access)
+- Per-session git worktrees, a Change Stream of every file write, todos, interrupts, and context compaction: [work directories](docs/storage/work-directories.md#session-git-worktrees) · [file changes](docs/storage/file-changes.md)
+- Optional automatic bug review when a tracked task finishes: [engine](docs/engine/README.md#automatic-code-review)
+- Custom MCP servers per work directory (`.dyson/mcp`), and plugin import (Agent Plugins, Codex, Cursor) with review before install: [work directories](docs/storage/work-directories.md#custom-mcp-dysonmcp) · [plugins](docs/engine/README.md#plugin-subsystem)
+
+**Meta Agent orchestration**
+
+- One Meta Agent conversation per work directory that dispatches work and never edits files itself: [meta-agent](docs/engine/meta-agent.md)
+- Drones in their own git worktrees that merge back on completion (at most three at once), plus Explore agents and bug/security reviews: [meta-agent](docs/engine/meta-agent.md#meta-agent-drone-catalog)
+- Plans you can read, comment on and **Build**, plus scratch files and tracked tasks: [plans](docs/storage/plans.md) · [scratch](docs/storage/scratch.md)
+- Question cards, A2UI surfaces (forms, charts, tables, media) and HTML visualizations inline in the chat: [meta-agent](docs/engine/meta-agent.md#toolset-allowlist-strip) · [HTML visualizations](docs/engine/README.md#html-visualizations)
+- Voice mode with a wake name and a voice sidecar (Windows): [meta-agent](docs/engine/meta-agent.md#voice-mode)
+- GitHub Actions pipeline status on the Meta page: [pipelines](docs/engine/README.md#pipelines-version-control-providers)
+
+**Rules, skills and models**
+
+- `openrules.json` rules and skills, auto-included or loaded on demand: [openrules](docs/openrules/README.md)
+- OpenAI-compatible providers, direct OpenRouter and OrcaRouter, native xAI Grok and ChatGPT Codex sign-in, managed CLIProxy providers, and Ollama: [inference providers](docs/inference-providers/README.md)
+- A Demo Mock provider and a scripted Meta Agent demo for trying the app with no account: [UI](docs/ui/README.md#demo-mode)
+- Usage analytics per model and work directory: [UI](docs/ui/README.md#routes)
+
+**Desktop and remote**
+
+- Agent browser window for agents (Windows WebView2 and macOS WKWebView hosts): [webview](docs/packaging/webview.md)
+- Opt-in LAN remote access: HTTPS hub, mDNS discovery, 6-digit pairing approved on the desktop: [remote](docs/remote/README.md)
+- Remote PCs: another DysonHarness desktop can pair and drive this PC's Meta Agent: [remote](docs/remote/README.md#desktop-client) · [UI](docs/ui/README.md#remote-pcs-master-machines)
+- Continuous releases: Windows MSI (x64 and arm64), a signed macOS pkg, zips for Windows, Linux and macOS, and an in-app updater: [releases](docs/packaging/releases.md)
+
+## Mobile apps
+
+Native remote clients for the desktop, on the same LAN: Android (Kotlin, Jetpack Compose) and iOS (SwiftUI). They are views of your PC. The agents still run on the desktop. Details: [docs/mobile](docs/mobile/README.md) · feature matrix: [mobile/PARITY.md](mobile/PARITY.md).
+
+- Find a desktop by mDNS or `host:port`, pin its certificate, and pair with a 6-digit code you allow on the desktop
+- Work directories and sessions, with the Meta Agent first; live conversations, a composer with image attachments and Stop, and a model and effort picker
+- Meta panel: the live agent tree and agent logs, plans with comments and **Build**, and a Questions tab
+- Question cards and A2UI surfaces drawn natively (every desktop catalog component), plus message action buttons and a file viewer
+- Share to Dyson from the system share sheet, and attention notifications (question asked, run finished, agent blocked or failed)
+- Android can keep the connection alive in the background and reconnect on a schedule. iOS cannot: it reconnects when the app comes to the front, so its notifications fire only while the app is running. A few iOS rows are still partial (catch-up resync after reconnect, the Local Network prompt copy, parts of accessibility); see PARITY.md
 
 ## Meta Agent mode
 
@@ -74,7 +120,7 @@ The message box also has push-to-talk (hold the button, or Ctrl+M). That types a
 
 ## The agent browser
 
-On the Windows app, an agent can open its own browser window: open a page, click, type, and read what is there. That window is not your everyday browser. The Linux and macOS apps do not include it.
+On the Windows and macOS apps, an agent can open its own browser window: open a page, click, type, and read what is there. That window is not your everyday browser. The Linux build and the browser-only app do not include it.
 
 An agent can also search the public web and read a page without opening that window. That works wherever the app runs.
 
@@ -120,6 +166,8 @@ Docs, if you need the precise behavior:
 - [Model profiles](docs/storage/models.md)
 - [UI](docs/ui/README.md)
 - [Inference providers](docs/inference-providers/README.md)
+- [OpenRules](docs/openrules/README.md)
+- [Remote access](docs/remote/README.md) and [mobile clients](docs/mobile/README.md)
 - [Releases](docs/packaging/releases.md) and [Windows packaging](docs/packaging/webview.md)
 
 ## License
