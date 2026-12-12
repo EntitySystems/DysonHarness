@@ -6,7 +6,7 @@ Website: [dysonharness.com](https://dysonharness.com/)
 
 > **Early development.** This project is still in early production and is **not even in beta**. Expect change, rough edges, and unfinished parts.
 
-![DysonHarness running on the built-in Demo Mock provider: a Work session streams a reply with mock tool calls, then the scripted Meta Agent demo plans and builds with drones and asks a question](docs/images/demo-mock-provider.gif)
+![The scripted Meta Agent demo on the built-in Demo Mock provider: a planning drone writes a plan, a coordinator builds it with drones behind a live A2UI build card, an A2UI backfill chart, a shard-key question and a schema visualization](docs/images/demo-mock-provider.gif)
 
 *Recorded against the built-in **Demo Mock** provider. No model account is needed. ([MP4](docs/images/demo-mock-provider.mp4))*
 
