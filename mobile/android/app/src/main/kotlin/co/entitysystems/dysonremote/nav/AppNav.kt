@@ -89,8 +89,10 @@ import co.entitysystems.dysonremote.ui.common.CenteredLoading
 import co.entitysystems.dysonremote.workdirs.WorkDirsScreen
 import co.entitysystems.dysonremote.workdirs.WorkDirsViewModel
 import co.entitysystems.dysonremote.workdirs.sortWorkDirs
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -413,8 +415,9 @@ private fun ConversationRoute(
     val hud by vm.hud.collectAsStateWithLifecycle()
     val hudLoaded by vm.hudLoaded.collectAsStateWithLifecycle()
     // Per-device Auto/Manual open mode (UI-only preference, persisted in settings.json).
-    val settings by container.settingsStore.data.collectAsStateWithLifecycle(initialValue = null)
-    val hudManual = settings?.hudManual == true
+    // Null until settings.json is read: the drawer defers auto-open until then. Mapped so other settings don't recompose the route.
+    val hudManual by remember { container.settingsStore.data.map { it.hudManual }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = null)
     val hudDrawer: (@Composable () -> Unit)? = a2uiCtx?.let { c ->
         {
             MetaHudDrawer(

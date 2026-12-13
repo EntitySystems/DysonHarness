@@ -96,7 +96,7 @@ fun MetaHudDrawer(
     loaded: Boolean,
     ctx: A2uiContext,
     sessionKey: String,
-    manual: Boolean,
+    manual: Boolean?,
     onManualChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -104,8 +104,10 @@ fun MetaHudDrawer(
     var seenTurn by rememberSaveable(sessionKey) { mutableStateOf<String?>(null) }
     var seenRev by rememberSaveable(sessionKey) { mutableIntStateOf(0) }
     val now = hud?.let { it.turnId to it.revision }
-    // Not keyed on manual: switching modes neither opens nor closes the drawer.
-    LaunchedEffect(sessionKey, now, loaded) {
+    // Keyed on "mode read", not on the mode: a null [manual] (settings not read yet) defers the decision, so Manual never opens
+    // on a stale Auto default; switching modes later neither opens nor closes the drawer.
+    LaunchedEffect(sessionKey, now, loaded, manual != null) {
+        if (manual == null) return@LaunchedEffect
         val seen = seenTurn?.let { it to seenRev }
         if (now != null) {
             if (shouldAutoOpenHud(manual, seen, now)) open = true
@@ -129,7 +131,7 @@ fun MetaHudDrawer(
             Layout(
                 content = {
                     HudTab(chevron, stateText, border) { open = !open }
-                    HudModeSlot(open, reduceMotion, manual, modeText, onManualChange)
+                    HudModeSlot(open, reduceMotion, manual == true, modeText, onManualChange)
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { measurables, constraints ->
@@ -220,7 +222,7 @@ private fun HudModeToggle(manual: Boolean, label: String, onManualChange: (Boole
                 onClick = { if (manual != value) onManualChange(value) },
                 shape = SegmentedButtonDefaults.itemShape(i, options.size),
                 modifier = Modifier.height(PILL_HEIGHT),
-                contentPadding = PaddingValues(horizontal = 12.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp), // fits right of the tab on a 360dp phone
                 icon = {},
                 label = { Text(stringResource(text), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             )

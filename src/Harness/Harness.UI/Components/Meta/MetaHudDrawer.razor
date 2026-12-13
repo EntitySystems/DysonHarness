@@ -79,6 +79,8 @@
     private bool _unseen;
     private bool _openBusy;
     private bool _manual;
+    /// <summary>False until the localStorage read finished: until then a new revision only marks the tab (dot), never opens.</summary>
+    private bool _modeLoaded;
 
     /// <summary>The HUD (<see cref="DysonMetaHud.Find"/>), or null: no tab, nothing rendered.</summary>
     [Parameter] public DysonA2uiSurface? Surface { get; set; }
@@ -115,7 +117,7 @@
             // Auto-open never moves focus. The dot marks a revision that arrived while collapsed: in Auto the drawer
             // opens at once (no dot); in Manual only the pull tab opens it, so the dot stays until then.
             _unseen |= !_open && DysonMetaHud.IsNewRevision(_seen, now);
-            _open |= DysonMetaHud.ShouldAutoOpen(_manual, _seen, now);
+            _open |= _modeLoaded && DysonMetaHud.ShouldAutoOpen(_manual, _seen, now);
         }
 
         _seen = now;
@@ -126,12 +128,11 @@
         if (!firstRender)
             return;
 
-        // Null on a JS failure (private mode, disconnect): stays Auto.
-        if (await DysonCircuitJs.InvokeAsync<string?>(JS, "localStorage.getItem", ModeKey) == "manual")
-        {
-            _manual = true;
-            StateHasChanged();
-        }
+        // Null on a JS failure (private mode, disconnect): stays Auto. A revision that arrived during the read opens now in Auto.
+        _manual = await DysonCircuitJs.InvokeAsync<string?>(JS, "localStorage.getItem", ModeKey) == "manual";
+        _modeLoaded = true;
+        _open |= !_manual && _unseen;
+        StateHasChanged();
     }
 
     /// <summary>Only the mode changes: Manual leaves an open drawer open, Auto does not force it open.</summary>
