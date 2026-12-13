@@ -61,11 +61,14 @@
 }
 
 /* Only this box's height animates (0fr -> 1fr of the panel height). Chromium applies the fraction once more to
-   the row inside, so align-content: end parks that row on the box's bottom edge. clip-path cuts the top at the
-   tab; the sides and bottom leave room for the panel's shadow ring. */
+   the row inside, so align-content: end parks that row on the box's bottom edge. overflow: clip cuts the top at
+   the tab (not clip-path: that would also clip a HUD Modal's position: fixed backdrop); the padding, offset by
+   the negative margin, leaves room for the panel's shadow ring at the sides and bottom. */
 .meta-hud__clip {
   display: grid;
-  clip-path: inset(0 -4px -4px -4px);
+  overflow: clip;
+  padding: 0 4px 4px;
+  margin: 0 -4px -4px;
   grid-template-rows: 0fr;
   align-content: end;
   transition: grid-template-rows var(--motion-base) var(--ease);
