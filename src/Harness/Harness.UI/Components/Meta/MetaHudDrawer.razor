@@ -25,7 +25,10 @@
             }
         </button>
         @* Collapsed = CSS visibility: hidden (not the hidden attribute, so the grid-template-rows transition can run);
-           that still drops it from the tab order and the a11y tree. *@
+           that still drops it from the tab order and the a11y tree. __clip animates 0fr -> 1fr; __slide is its row and
+           pins the full-size panel to its bottom edge, so the panel slides down instead of stretching. *@
+        <div class="meta-hud__clip">
+        <div class="meta-hud__slide">
         <div id="meta-hud-panel"
              class="meta-hud__panel"
              role="region"
@@ -40,6 +43,8 @@
                                  OpenBusy="_openBusy"
                                  State="State" />
             </div>
+        </div>
+        </div>
         </div>
     </section>
 }

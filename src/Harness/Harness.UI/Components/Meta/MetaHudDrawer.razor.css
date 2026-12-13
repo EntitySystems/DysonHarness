@@ -1,25 +1,16 @@
 /* Session HUD drawer: a pull tab over the 880px chat column; the panel opens below it.
-   flex: none keeps .meta-chat at flex: 1, so the feed still owns the scrolling. */
+   flex: none keeps .meta-chat at flex: 1, so the feed still owns the scrolling. Block, not grid: as a flex item
+   its height is definite, and a 0fr -> 1fr grid here would apply the fraction twice (panel lags the chat). */
 .meta-hud {
   flex: none;
-  display: grid;
-  grid-template-rows: auto 0fr;
-  row-gap: 0;
   width: 100%;
   max-width: 880px;
   margin: 0 auto;
-  transition: grid-template-rows var(--motion-base) var(--ease),
-    row-gap var(--motion-base) var(--ease);
-}
-
-.meta-hud.is-open {
-  grid-template-rows: auto 1fr;
-  row-gap: var(--sp-2);
 }
 
 .meta-hud__tab {
-  justify-self: center;
-  display: inline-flex;
+  display: flex;
+  margin-inline: auto;
   align-items: center;
   gap: 6px;
   padding: 2px 12px 2px 8px;
@@ -69,10 +60,34 @@
   background: var(--accent);
 }
 
-/* Height 0 in the 0fr row (a scroll container's min-height resolves to 0). No padding or ring here:
-   they would leak while collapsed; the card padding sits on __body. */
-.meta-hud__panel {
+/* Only this box's height animates (0fr -> 1fr of the panel height). Chromium applies the fraction once more to
+   the row inside, so align-content: end parks that row on the box's bottom edge. clip-path cuts the top at the
+   tab; the sides and bottom leave room for the panel's shadow ring. */
+.meta-hud__clip {
+  display: grid;
+  clip-path: inset(0 -4px -4px -4px);
+  grid-template-rows: 0fr;
+  align-content: end;
+  transition: grid-template-rows var(--motion-base) var(--ease);
+}
+
+.meta-hud.is-open .meta-hud__clip {
+  grid-template-rows: 1fr;
+}
+
+/* The row item: the full-size panel is pinned to its bottom edge (overflowing upward, clipped by __clip), so it
+   slides down in step with the box (and the chat below): no stretch, no reflow inside. */
+.meta-hud__slide {
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+/* No padding here: the card padding sits on __body. The margin is the tab gap, revealed with the panel. */
+.meta-hud__panel {
+  flex: none;
+  margin-top: var(--sp-2);
   max-height: 30vh; /* DysonMetaHud.MaxHeightPercent */
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -95,7 +110,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .meta-hud,
+  .meta-hud__clip,
   .meta-hud__tab,
   .meta-hud__chevron,
   .meta-hud__panel {
