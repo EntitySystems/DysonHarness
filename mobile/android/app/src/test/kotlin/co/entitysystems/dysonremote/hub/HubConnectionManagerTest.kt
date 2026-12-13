@@ -260,6 +260,35 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun metaHudPushesReachTheirTopicAndANullPayloadClears(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            val sid = "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70"
+            val got = collectAsync(r) { r.bus.subscribe(Topics.metaHud(sid)).take(2).toList() }
+            r.server.push("MetaHudChanged", fixture("hub-event-meta-hud-changed"))
+            r.server.push("MetaHudChanged", """["$sid",null]""")
+            val (set, cleared) = withTimeout(10_000) { got.await() }
+            assertEquals(sid, set.sessionId)
+            assertEquals(3, set.hud!!.revision)
+            assertEquals("c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f", set.hud?.turnId)
+            assertEquals(HubEvent.MetaHudChanged(sid, null), cleared)
+        }
+    }
+
+    @Test
+    fun getMetaHudDecodesTheFixtureAndANull(): Unit = runBlocking {
+        rig().use { r ->
+            r.server.replies["GetMetaHud"] = { Reply.Result(fixture("hub-meta-hud")) }
+            r.start()
+            r.connect()
+            assertEquals(3, (r.hub.getMetaHud("s") as HubResult.Ok).value!!.revision)
+            r.server.replies["GetMetaHud"] = { Reply.Result("null") }
+            assertEquals(HubResult.Ok(null), r.hub.getMetaHud("s"))
+        }
+    }
+
+    @Test
     fun connectionChangesArePublishedOnceEachWithTheEpoch(): Unit = runBlocking {
         rig().use { r ->
             val got = collectAsync(r) { r.bus.subscribe(Topics.Connection).take(2).toList() }

@@ -7977,7 +7977,8 @@ public sealed class DysonUiHost : IAsyncDisposable
     {
         foreach (var turn in session.Turns)
         {
-            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.StartedUtc >= promptStartedUtc)
+            // The HUD drawer is not a chat post (plan 522 open question 4).
+            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.StartedUtc >= promptStartedUtc && !DysonMetaHud.IsHudTurn(turn))
                 return true;
         }
 

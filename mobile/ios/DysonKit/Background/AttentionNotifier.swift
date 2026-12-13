@@ -117,7 +117,7 @@ final class AttentionNotifier {
     private func isVisible(_ event: HubEvent) -> Bool {
         guard appActive, let current = visibleSession else { return false }
         switch event {
-        case .turnUpserted(let id, _), .sessionStatus(let id, _), .metaAgentsChanged(let id, _): return id == current
+        case .turnUpserted(let id, _), .sessionStatus(let id, _), .metaAgentsChanged(let id, _), .metaHudChanged(let id, _): return id == current
         case .plansChanged(let workDirId, _): return refs[current]?.workDir.id == workDirId
         case .revoked: return true
         }

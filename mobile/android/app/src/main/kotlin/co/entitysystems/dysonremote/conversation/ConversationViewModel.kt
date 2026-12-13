@@ -12,6 +12,7 @@ import co.entitysystems.dysonremote.protocol.ConversationDto
 import co.entitysystems.dysonremote.protocol.PipelineCardDto
 import co.entitysystems.dysonremote.protocol.CurrentModelDto
 import co.entitysystems.dysonremote.protocol.ImageUploadDto
+import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.protocol.ModelOptionDto
 import co.entitysystems.dysonremote.protocol.SendPromptResult
 import co.entitysystems.dysonremote.protocol.SessionModelDto
@@ -68,6 +69,8 @@ interface ConversationHub {
         HubResult.NotConnected
     /** C36: one PipelineRun snapshot. */
     suspend fun getPipelineCard(sessionId: String, turnId: String, componentId: String): HubResult<PipelineCardDto> = HubResult.NotConnected
+    /** C45: the Meta root's HUD (null = none). */
+    suspend fun getMetaHud(sessionId: String): HubResult<MetaHudDto?> = HubResult.NotConnected
 }
 
 fun RemoteHub.asConversationHub(): ConversationHub {
@@ -92,6 +95,7 @@ fun RemoteHub.asConversationHub(): ConversationHub {
             hub.submitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)
         override suspend fun getPipelineCard(sessionId: String, turnId: String, componentId: String) =
             hub.getPipelineCard(sessionId, turnId, componentId)
+        override suspend fun getMetaHud(sessionId: String) = hub.getMetaHud(sessionId)
     }
 }
 
@@ -229,6 +233,8 @@ class ConversationViewModel(
     private val now: () -> Instant = Instant::now,
     /** S6.d7: drones started by this Meta root; empty for every other session. */
     agentStarts: Flow<MetaAgentsEvent.Started> = emptyFlow(),
+    /** S6.l (C45): `Topics.metaHud(sessionId)`. Null = no HUD for this screen (no GetMetaHud call, [hud] stays null). */
+    private val metaHud: Flow<HubEvent.MetaHudChanged>? = null,
     /** Pretty-printing of tool arguments runs here, off the main thread. */
     private val workDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -238,7 +244,22 @@ class ConversationViewModel(
     /** Tool-call keys with a GetToolCall in flight (main thread only). */
     private val fetching = HashSet<String>()
 
+    /** S6.l (C45): the Meta root's HUD. Null = none, cleared, or an old server without GetMetaHud. */
+    private val _hud = MutableStateFlow<MetaHudDto?>(null)
+    val hud: StateFlow<MetaHudDto?> = _hud.asStateFlow()
+
+    /** True once a GetMetaHud answer or a push arrived: from then on a null [hud] is a real "no HUD" (the drawer's first observation). */
+    private val _hudLoaded = MutableStateFlow(false)
+    val hudLoaded: StateFlow<Boolean> = _hudLoaded.asStateFlow()
+
+    /** MetaHudChanged pushes applied (main thread only): a GetMetaHud answer that raced a push is older than it and is dropped. */
+    private var hudPushes = 0
+
     init {
+        // Collect before the resync below triggers GetMetaHud: the bus has no replay.
+        if (metaHud != null) viewModelScope.launch {
+            metaHud.collect { e -> if (e.sessionId == sessionId) { hudPushes++; _hud.value = e.hud; _hudLoaded.value = true } }
+        }
         viewModelScope.launch {
             agentStarts.collect { e ->
                 if (e.sessionId != sessionId) return@collect
@@ -254,7 +275,7 @@ class ConversationViewModel(
                     is HubEvent.TurnUpserted -> if (e.sessionId == sessionId) applyTurns(listOf(e.turn))
                     is HubEvent.SessionStatus ->
                         if (e.sessionId == sessionId) _state.update { it.copy(busy = e.status.isBusy, queuedCount = e.status.queuedCount) }
-                    HubEvent.Revoked, is HubEvent.MetaAgentsChanged, is HubEvent.PlansChanged -> Unit // the Meta panel reads its own topics
+                    HubEvent.Revoked, is HubEvent.MetaAgentsChanged, is HubEvent.PlansChanged, is HubEvent.MetaHudChanged -> Unit // own topics
                 }
             }
         }
@@ -284,6 +305,7 @@ class ConversationViewModel(
         }
         _state.update { it.copy(error = false) }
         viewModelScope.launch { loadModel() }
+        if (metaHud != null) viewModelScope.launch { loadHud() }
         if (held.isEmpty()) return loadNewest(replace = false)
         var since = (held.firstOrNull { it.completedUtc == null } ?: held.last()).id
         while (true) {
@@ -523,6 +545,19 @@ class ConversationViewModel(
     }
 
     suspend fun pipelineCard(turnId: String, componentId: String): HubResult<PipelineCardDto> = hub.getPipelineCard(sessionId, turnId, componentId)
+
+    /** C45 on every (re)connect, after Subscribe. An old server ("method does not exist") means no HUD, silently. */
+    private suspend fun loadHud() {
+        val before = hudPushes
+        val r = hub.getMetaHud(sessionId)
+        if (hudPushes != before) return
+        when (r) {
+            is HubResult.Ok -> _hud.value = r.value
+            is HubResult.Failed -> if (r.message.contains("method does not exist", ignoreCase = true)) _hud.value = null
+            HubResult.NotConnected -> return
+        }
+        _hudLoaded.value = true
+    }
 
     // Model + effort (C24)
 

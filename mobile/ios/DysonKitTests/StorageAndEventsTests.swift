@@ -182,6 +182,7 @@ struct AppEventBusTests {
         #expect(Topics.session("s").name == "session/s")
         #expect(Topics.metaAgents("s").name == "meta/s/agents" && Topics.metaAgents("s").buffer == 16)
         #expect(Topics.plans("w").name == "plans/w")
+        #expect(Topics.metaHud("s").name == "meta/s/hud" && Topics.metaHud("s").buffer == 16)
         #expect(Topics.connection.name == "connection" && Topics.app.name == "app" && Topics.notifications.name == "notifications")
     }
 }

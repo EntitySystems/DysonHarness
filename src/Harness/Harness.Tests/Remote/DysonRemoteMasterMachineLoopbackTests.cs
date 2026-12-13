@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using DysonHarness;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -322,6 +323,66 @@ public partial class DysonRemoteHostTests
         var unauthorized = await connected.Machine.OpenMetaAsync(host.WorkDirectoryId);
         Assert.True(unauthorized.IsSuccess);
         await unauthorized.Value.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Machine_receives_MetaHudChanged_over_the_wire_with_a_surface_then_null()
+    {
+        await using var host = await HostFixture.StartAsync(withSessions: true, withMeta: true);
+        await using var connected = await ConnectMachineAsync(host);
+        var seen = new List<DysonRemoteMetaHud?>();
+        using var sub = connected.ClientBus.Subscribe<DysonRemoteMetaHudEvent>(DysonBusScopes.RemotePeer(connected.PeerId), e =>
+        {
+            lock (seen)
+                seen.Add(e.Hud);
+        }).Value;
+        await using var meta = (await connected.Machine.OpenMetaAsync(host.WorkDirectoryId)).Value;
+        var live = await host.LoadLiveAsync(host.MetaSessionId);
+
+        static IReadOnlyList<DysonA2uiMessage> Messages(JsonObject envelope) =>
+            DysonA2uiValidator.Parse(new JsonArray(envelope).ToJsonString()).Value;
+
+        var create = new JsonObject
+        {
+            ["version"] = "1.0",
+            ["createSurface"] = new JsonObject
+            {
+                ["surfaceId"] = DysonMetaHud.SurfaceId,
+                ["components"] = new JsonArray(new JsonObject { ["id"] = "root", ["component"] = "Text", ["text"] = "hi" }),
+            },
+        };
+        var applied = live.TryApplyA2ui(Messages(create), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        var pushed = await EventuallyAsync(() =>
+        {
+            lock (seen)
+                return seen.FirstOrDefault(h => h is not null);
+        }, "MetaHudChanged with a surface");
+        Assert.Equal(applied.Value.TurnId, pushed.TurnId);
+
+        var fetched = await meta.GetMetaHudAsync(CancellationToken.None);
+        Assert.True(fetched.IsSuccess, fetched.IsError ? fetched.Error : null);
+        Assert.Equal(applied.Value.TurnId, fetched.Value!.TurnId);
+
+        var delete = new JsonObject { ["version"] = "1.0", ["deleteSurface"] = new JsonObject { ["surfaceId"] = DysonMetaHud.SurfaceId } };
+        Assert.False(live.TryApplyA2ui(Messages(delete), null, null).IsError);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (seen)
+            {
+                if (seen.Count > 0 && seen[^1] is null)
+                    break;
+            }
+
+            await Task.Delay(25);
+        }
+
+        lock (seen)
+            Assert.Null(seen[^1]);
+        var cleared = await meta.GetMetaHudAsync(CancellationToken.None);
+        Assert.True(cleared.IsSuccess, cleared.IsError ? cleared.Error : null);
+        Assert.Null(cleared.Value);
     }
 
     [Fact]

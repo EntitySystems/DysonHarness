@@ -108,6 +108,13 @@ public sealed record TurnActionDto(string Label, string Func, string RunsOn);
 /// <summary><c>ListScratchFiles</c> item (C40) and <c>ScratchChanged</c> payload element: one Meta scratch file without its body. <see cref="Chars"/> is the body length.</summary>
 public sealed record ScratchFileSummaryDto(long Id, string Title, DateTime UpdatedUtc, int Chars);
 
+/// <summary>
+/// <c>GetMetaHud</c> result and <c>MetaHudChanged</c> payload (C45): the Meta root's persistent HUD surface. <see cref="TurnId"/> is the
+/// hosting turn (never in <c>GetConversation</c>); <see cref="Surface"/> is the C34 wire surface (<c>revision</c> drives auto-open).
+/// A null result or payload means no HUD.
+/// </summary>
+public sealed record MetaHudDto(Guid TurnId, JsonObject Surface);
+
 /// <summary><c>GetScratchFile</c> result (C29): one Meta scratch file with its markdown body.</summary>
 public sealed record ScratchFileDto(long Id, string Title, string Markdown, DateTime UpdatedUtc);
 

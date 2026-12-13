@@ -293,6 +293,7 @@ class HubConnectionManager(
             is HubEvent.SessionStatus -> bus.publish(Topics.session(e.sessionId), e)
             is HubEvent.MetaAgentsChanged -> bus.publish(Topics.metaAgents(e.sessionId), MetaAgentsEvent.Snapshot(e.sessionId, e.agents))
             is HubEvent.PlansChanged -> bus.publish(Topics.plans(e.workDirectoryId), PlansEvent.Snapshot(e.workDirectoryId, e.plans))
+            is HubEvent.MetaHudChanged -> bus.publish(Topics.metaHud(e.sessionId), e)
             HubEvent.Revoked -> Unit
         }
     }

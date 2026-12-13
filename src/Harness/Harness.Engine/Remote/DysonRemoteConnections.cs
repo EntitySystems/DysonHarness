@@ -105,7 +105,8 @@ public sealed class DysonRemoteConnections : IDisposable
             (id, agents) => _ = Send(entry, "MetaAgentsChanged", id, agents),
             (workDirectoryId, plans) => _ = Send(entry, "PlansChanged", workDirectoryId, plans),
             cancellationToken,
-            (workDirectoryId, files) => _ = Send(entry, "ScratchChanged", workDirectoryId, files)).ConfigureAwait(false);
+            (workDirectoryId, files) => _ = Send(entry, "ScratchChanged", workDirectoryId, files),
+            (id, hud) => _ = Send(entry, "MetaHudChanged", id, (object?)hud)).ConfigureAwait(false);
         // A panel failure only means no panel feed: the conversation subscription still stands.
         var combined = new CombinedLease(leased.Value, panel.IsError ? NoPanelLease.Instance : panel.Value);
         bool closed;

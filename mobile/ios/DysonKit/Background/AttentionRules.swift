@@ -81,7 +81,7 @@ nonisolated enum AttentionRules {
                 }
             }
             next.plans[workDirectoryId] = Dictionary(plans.map { ($0.id, $0.status) }, uniquingKeysWith: { _, last in last })
-        case .revoked:
+        case .revoked, .metaHudChanged: // a HUD update never notifies (plan 522: no chime)
             break
         }
         return AttentionResult(specs: visible || !settings.notifyAttention ? [] : specs, memory: next)

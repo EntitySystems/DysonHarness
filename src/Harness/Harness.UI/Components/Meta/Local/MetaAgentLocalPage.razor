@@ -156,6 +156,13 @@
                     </aside>
 
                     <div class="meta-main">
+                        @{ var hud = IsMetaFocused && Host.Session is { } hudSession ? DysonMetaHud.Find(hudSession.Turns) : null; }
+                        <MetaHudDrawer Surface="hud?.Surface"
+                                       TurnId="hud?.TurnId ?? Guid.Empty"
+                                       SessionKey="@(IsMetaFocused ? _metaSessionId?.ToString() : null)"
+                                       OnOpen="OnHudFuncAsync"
+                                       State="_hudA2ui" />
+
                         <DysonTransition TItem="string" Item="BannerError" ExitMs="140" Context="errorToast">
                             <ErrorToast @key="errorToast.Item"
                                         Message="@errorToast.Item"
@@ -434,6 +441,7 @@
     private bool _dragOver;
     private int _fileInputKey;
     private DotNetObjectReference<MetaAgentLocalPage>? _imageCaptureRef;
+    private readonly MetaChatA2uiState _hudA2ui = new();
 
     /// <summary>Toast gate. Null (not empty) is what clears <c>DysonTransition</c>.</summary>
     private string? BannerError =>
@@ -1349,6 +1357,13 @@
     {
         var result = await Host.InvokeMetaConversationFuncAsync(click.Func);
         _chatFeed?.NoteConversationActionResult(click.TurnId, result);
+    }
+
+    /// <summary>HUD ActionButton: the same func path as the chat; an error shows on the HUD surface.</summary>
+    private async Task OnHudFuncAsync(string func)
+    {
+        var result = await Host.InvokeMetaConversationFuncAsync(func);
+        _hudA2ui.NoteError(DysonMetaHud.SurfaceId, result.IsError ? result.Error : null);
     }
 
     private async Task OnA2uiActionAsync(MetaChatA2uiAction action)

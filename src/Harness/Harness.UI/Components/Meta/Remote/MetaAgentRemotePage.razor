@@ -111,8 +111,14 @@
                 </aside>
 
                 <div class="meta-main">
-                    <div class="meta-chat">
-                        <CascadingValue TValue="A2uiRemoteContext" Name="@A2uiRemoteContext.CascadeName" Value="_a2uiRemote">
+                    @* One A2uiRemoteContext cascade for the HUD drawer (first child of .meta-main, plan 522) and the feed. *@
+                    <CascadingValue TValue="A2uiRemoteContext" Name="@A2uiRemoteContext.CascadeName" Value="_a2uiRemote">
+                        <MetaHudDrawer Surface="_hud?.Surface"
+                                       TurnId="_hud?.TurnId ?? Guid.Empty"
+                                       SessionKey="@_hudSessionKey"
+                                       OnOpen="OnHudFuncAsync"
+                                       State="_hudA2ui" />
+                        <div class="meta-chat">
                             <MetaChatFeed @ref="_chatFeed"
                                           Items="_items"
                                           SessionBusy="@(_status?.IsBusy == true)"
@@ -123,13 +129,13 @@
                                           ActionDisabledReason="ActionDisabledReason"
                                           DockVisible="_commentDockVisible"
                                           OnCommentRequested="@(IsConnected ? EventCallback.Factory.Create<MetaChatCommentRequest>(this, BeginChatComment) : default)" />
-                        </CascadingValue>
-                        <MetaChatComments @ref="_chatComments"
-                                          SessionId="@(_channel?.SessionId ?? Guid.Empty)"
-                                          CanSend="IsConnected"
-                                          SendPrompt="SendTextAsync"
-                                          OnVisibleChanged="OnCommentDockVisibleChanged" />
-                    </div>
+                            <MetaChatComments @ref="_chatComments"
+                                              SessionId="@(_channel?.SessionId ?? Guid.Empty)"
+                                              CanSend="IsConnected"
+                                              SendPrompt="SendTextAsync"
+                                              OnVisibleChanged="OnCommentDockVisibleChanged" />
+                        </div>
+                    </CascadingValue>
                     <div class="composer meta-composer">
                         <div @ref="_shell" class="composer-shell @(_dragOver ? "is-drop-target" : null)">
                             @if (_attachments.Count > 0)
@@ -441,6 +447,12 @@
     private MetaChatComments? _chatComments;
     private bool _commentDockVisible;
     private A2uiRemoteContext? _a2uiRemote;
+    /// <summary>Session HUD (plan 522, C45): loaded with the panel, then kept current by <see cref="DysonRemoteMetaHudEvent"/>.</summary>
+    private DysonRemoteMetaHud? _hud;
+    /// <summary>Drawer SessionKey: the bound meta root id, set only once its HUD has loaded so the drawer's first
+    /// observation is the loaded HUD (a render between bind and load would otherwise count it as new and open it).</summary>
+    private string? _hudSessionKey;
+    private readonly MetaChatA2uiState _hudA2ui = new();
 
     private string _draft = "";
     private readonly List<PendingAttachment> _attachments = [];
@@ -541,6 +553,13 @@
             if (e.SessionId != _channel?.SessionId)
                 return;
             _plans = e.Plans;
+            StateHasChanged();
+        })));
+        Add(Bus.Subscribe<DysonRemoteMetaHudEvent>(scope, e => _ = InvokeAsync(() =>
+        {
+            if (e.PeerId != PeerId || e.SessionId != _channel?.SessionId)
+                return;
+            _hud = e.Hud;
             StateHasChanged();
         })));
         Add(Bus.Subscribe<DysonRemoteScratchEvent>(scope, e => _ = InvokeAsync(() =>
@@ -684,11 +703,12 @@
     {
         if (_channel is not { } channel || _questionSource is not { } questions)
             return;
-        var (agents, plans, scratch, pending) = await Task.Run(async () => (
+        var (agents, plans, scratch, pending, hud) = await Task.Run(async () => (
             await channel.ListAgentsAsync(CancellationToken.None),
             await channel.ListPlansAsync(CancellationToken.None),
             await channel.ListScratchAsync(CancellationToken.None),
-            await questions.ListAsync(CancellationToken.None)));
+            await questions.ListAsync(CancellationToken.None),
+            await channel.GetMetaHudAsync(CancellationToken.None)));
         // A reopen or dispose replaced the channel meanwhile: these lists belong to the old one.
         if (_disposed || !ReferenceEquals(_channel, channel))
             return;
@@ -700,6 +720,9 @@
         _planError = plans.IsError ? DysonRemotePeerText.Describe(plans.Error) : null;
         _scratch = scratch.IsSuccess ? scratch.Value : [];
         _scratchError = scratch.IsError ? DysonRemotePeerText.Describe(scratch.Error) : null;
+        // Any failure (old server: feature_unavailable) is silent: no HUD.
+        _hud = hud.IsSuccess ? hud.Value : null;
+        _hudSessionKey = channel.SessionId.ToString();
         StateHasChanged();
     }
 
@@ -1026,6 +1049,13 @@
     private async Task OnConversationFuncAsync(MetaChatFuncClick click) =>
         _chatFeed?.NoteConversationActionResult(click.TurnId, await RunBuiltInAsync(click.Func));
 
+    /// <summary>HUD ActionButton: the same func routing as the chat; an error shows on the HUD surface.</summary>
+    private async Task OnHudFuncAsync(string func)
+    {
+        var result = await RunBuiltInAsync(func);
+        _hudA2ui.NoteError(DysonMetaHud.SurfaceId, result.IsError ? result.Error : null);
+    }
+
     /// <summary>Built-in actions on the remote PC's data; anything else runs on the host only.</summary>
     private async Task<Result<string, string>> RunBuiltInAsync(string func)
     {
@@ -1309,6 +1339,9 @@
         _tree = null;
         _model = null;
         _a2uiRemote = null;
+        _hud = null;
+        _hudSessionKey = null;
+        _hudA2ui.NoteError(DysonMetaHud.SurfaceId, null);
         if (lease is not null)
             await lease.DisposeAsync();
         if (channel is not null)

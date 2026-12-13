@@ -19,6 +19,10 @@ public static class DysonMetaChatWindow
     {
         ArgumentNullException.ThrowIfNull(turn);
 
+        // The HUD turn is a drawer, never a bubble: one guard keeps it out of IsVisible, DisplayStart, the remote feed and the chime.
+        if (DysonMetaHud.IsHudTurn(turn))
+            return 0;
+
         var count = 0;
         if (ShowsInstruction(turn)
             && (!string.IsNullOrWhiteSpace(turn.Instruction)
@@ -115,7 +119,7 @@ public static class DysonMetaChatWindow
         for (var i = 0; i < end; i++)
         {
             var t = turns[i];
-            if (!t.IsExcludedFromContext || t.CompletedUtc is null)
+            if (!t.IsExcludedFromContext || t.CompletedUtc is null || DysonMetaHud.IsHudTurn(t))
                 continue;
             if (t.UserQuestion is { Answer: null } || t.SecureDataRequest is { Outcome: null })
                 continue;

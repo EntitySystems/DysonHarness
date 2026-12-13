@@ -162,6 +162,9 @@
     <string name="meta_agents_show_all">Show all (%1$d)</string>
     <string name="meta_agents_show_less">Show less</string>
     <string name="meta_agents_todos">%1$d/%2$d todos</string>
+    <string name="meta_hud_collapsed">Collapsed</string>
+    <string name="meta_hud_expanded">Expanded</string>
+    <string name="meta_hud_tab">HUD</string>
     <string name="meta_panel_close">Close panel</string>
     <string name="meta_panel_open">Open Meta panel</string>
     <string name="meta_panel_state_closed">Closed</string>

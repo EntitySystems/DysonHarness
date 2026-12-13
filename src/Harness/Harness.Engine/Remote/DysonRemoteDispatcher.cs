@@ -92,6 +92,7 @@ public sealed class DysonRemoteDispatcher
             x => BoxVoid(x.Facade.DismissPendingQuestionAsync(G(x, 0), G(x, 1), x.Ct))),
         ["ListPlans"] = new([typeof(Guid)], x => Box(x.Facade.ListPlansAsync(G(x, 0), x.Ct))),
         ["ListScratchFiles"] = new([typeof(Guid)], x => Box(x.Facade.ListScratchFilesAsync(G(x, 0), x.Ct))),
+        ["GetMetaHud"] = new([typeof(Guid)], x => Box(x.Facade.GetMetaHudAsync(G(x, 0), x.Ct))),
         ["GetPlan"] = new(
             [typeof(Guid), typeof(long)],
             x => Box(x.Facade.GetPlanAsync(G(x, 0), L(x, 1), x.Ct))),
