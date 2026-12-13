@@ -1,4 +1,3 @@
-using System.Globalization;
 using DysonHarness;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,25 +15,20 @@ public sealed class RemoteMeController(DysonRemoteAccessService access) : Contro
     [HttpGet]
     public ActionResult<RemoteMe> Get()
     {
-        if (!Guid.TryParse(User.FindFirst("deviceId")?.Value, out var deviceId))
+        var caller = DysonDeviceAuthHandler.ReadCaller(User);
+        if (caller.IsError)
             return Unauthorized();
-        var created = DateTime.TryParse(
-            User.FindFirst("createdUtc")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var c)
-            ? c
-            : default;
-        return new RemoteMe(
-            deviceId,
-            User.FindFirst("name")?.Value ?? "",
-            User.FindFirst("platform")?.Value ?? "",
-            DateTime.SpecifyKind(created, DateTimeKind.Utc));
+        var me = caller.Value;
+        return new RemoteMe(me.DeviceId, me.Name, me.Platform, me.CreatedUtc);
     }
 
     [HttpDelete]
     public async Task<IActionResult> Delete(CancellationToken cancellationToken)
     {
-        if (!Guid.TryParse(User.FindFirst("deviceId")?.Value, out var deviceId))
+        var caller = DysonDeviceAuthHandler.ReadCaller(User);
+        if (caller.IsError)
             return Unauthorized();
-        var revoked = await access.RevokeAsync(deviceId, cancellationToken);
+        var revoked = await access.RevokeAsync(caller.Value.DeviceId, cancellationToken);
         if (revoked.IsSuccess)
             return NoContent();
         return revoked.Error == DysonRemoteErrors.NotFound

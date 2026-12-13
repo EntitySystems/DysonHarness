@@ -47,6 +47,7 @@ public static class DysonMetaAgentTools
         "DeleteNote",
         "DeletePlan",
         "DeleteSecureData",
+        "DeleteSubagentReport",
         "DeleteUserQuestion",
         "EditMetaPlan",
         "EditMetaScratchFile",
@@ -56,6 +57,7 @@ public static class DysonMetaAgentTools
         "ListPipelineRuns",
         "ListPlans",
         "ListSecureDataKeys",
+        "ListSubagentReports",
         "ListTodos",
         "ListUserQuestions",
         "ListWorkdirs",
@@ -67,6 +69,7 @@ public static class DysonMetaAgentTools
         "ReadMetaAgentDroneLog",
         "ReadMetaPlan",
         "ReadMetaScratchFile",
+        "ReadSubagentReport",
         "ReadTempFile",
         "RemoveTodos",
         "RenderA2ui",
@@ -187,6 +190,9 @@ public static class DysonMetaAgentTools
             pipeline.Tools[tool.Name] = tool;
 
         foreach (var tool in CreateScratchTools())
+            pipeline.Tools[tool.Name] = tool;
+
+        foreach (var tool in CreateSubagentReportTools())
             pipeline.Tools[tool.Name] = tool;
 
         foreach (var tool in CreateSecureDataUseTools())
@@ -543,12 +549,13 @@ public static class DysonMetaAgentTools
                 "Use it often: whenever a component would clarify or structure what you show the user. " +
                 "Users prefer to see: embed an existing file or URL (Image, AudioPlayer, LocalVideo, Model3D, Chart) over describing it. " +
                 "Skip it for a single-sentence reply or simple chatting. " +
-                "With a surface, put the actions in the surface as ActionButtons (open_plan:, open_scratch:, open_file:, open_url:); " +
+                "With a surface, put the actions in the surface as ActionButtons; " +
                 "PostConversationMessage actions are only for a message with no surface. " +
                 "JSON only (no markdown/HTML/fences). " +
-                "Kit: layout (Row, Grid, Card, Tabs...), text (Text, Heading, Markdown...), inputs (TextField, Select...), data (Table, Stat, Chart...); " +
+                "Kit: layout (Row, Grid, Card...), text (Text, Heading...), inputs (TextField...), data (Table, Stat, Chart...); " +
                 "Dyson catalog: ActionButton, QuestionSlot, LocalVideo, Model3D, PipelineRun, SubagentTasks, TreeDiagram. No Svg/HtmlView. Image/AudioPlayer path = work file. 2+ images: one ImageGallery, not several Image. " +
                 "Reuse a surfaceId to update it. " +
+                "surfaceId meta_hud_surface is the session HUD (drawer above the chat, not a bubble). " +
                 "Omit catalogId (default Dyson). Format: built-in dyson-a2ui skill.",
             InputSchemaJson = """
                 {"type":"object","additionalProperties":false,"required":["messages"],
@@ -1335,6 +1342,59 @@ public static class DysonMetaAgentTools
                     "reason": { "type": "string", "description": "Why this scratch file is being deleted (required; logged)." }
                   },
                   "required": ["id", "reason"]
+                }
+                """,
+        };
+    }
+
+    /// <summary>
+    /// List / Read / Delete for the subagent reports a root Meta Agent session has received.
+    /// Root Meta Agent only (not Meta Agent Drones, not the default catalog).
+    /// </summary>
+    internal static IEnumerable<DysonMcpTool> CreateSubagentReportTools()
+    {
+        const string use =
+            "Every subagent report this Meta Agent session receives is saved automatically; the newest 50 are kept and older ones are deleted. " +
+            "Use these tools to recover a report after context was compacted or summarized, or after DeleteMetaAgent removed the agent.";
+
+        yield return new DysonMcpTool
+        {
+            Name = "ListSubagentReports",
+            Description =
+                "List saved subagent reports for this Meta Agent session, newest first, as JSON {reports:[{id,title}]} (no bodies). " + use,
+            InputSchemaJson = """
+                { "type": "object", "properties": {} }
+                """,
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = "ReadSubagentReport",
+            Description =
+                "Return the full text of one saved subagent report as JSON {report}. Call ListSubagentReports first for the id. " + use,
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer", "description": "Report id from ListSubagentReports." }
+                  },
+                  "required": ["id"]
+                }
+                """,
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = "DeleteSubagentReport",
+            Description =
+                "Permanently delete one saved subagent report (no undo). Use when a report is obsolete. " + use,
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer", "description": "Report id to delete." }
+                  },
+                  "required": ["id"]
                 }
                 """,
         };

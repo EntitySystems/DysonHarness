@@ -18,11 +18,12 @@ public sealed class RemoteMediaController(DysonRemoteWorkFiles workFiles) : Cont
     [HttpGet]
     public async Task<IActionResult> Get(string token, CancellationToken cancellationToken)
     {
-        if (!Guid.TryParse(User.FindFirst("deviceId")?.Value, out var deviceId))
+        var caller = DysonDeviceAuthHandler.ReadCaller(User);
+        if (caller.IsError)
             return Unauthorized();
 
         var opened = await workFiles
-            .OpenMediaAsync(token, deviceId, Request.Headers.IfNoneMatch.ToString(), cancellationToken);
+            .OpenMediaAsync(token, caller.Value.DeviceId, Request.Headers.IfNoneMatch.ToString(), cancellationToken);
         if (opened.IsError)
         {
             if (opened.Error == DysonRemoteMediaError.Busy)

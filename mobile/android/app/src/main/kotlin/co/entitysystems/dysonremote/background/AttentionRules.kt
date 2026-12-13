@@ -83,7 +83,7 @@ object AttentionRules {
                 }
                 memory.copy(plans = memory.plans + (event.workDirectoryId to now))
             }
-            HubEvent.Revoked -> memory
+            HubEvent.Revoked, is HubEvent.MetaHudChanged -> memory
         }
         return AttentionResult(if (visible || !settings.notifyAttention) emptyList() else specs, next)
     }

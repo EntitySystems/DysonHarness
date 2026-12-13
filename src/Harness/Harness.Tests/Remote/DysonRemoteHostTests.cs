@@ -44,6 +44,15 @@ public partial class DysonRemoteHostTests
         public string WorkDir => _workDir!;
         public int Port => Client.BaseAddress!.Port;
 
+        /// <summary>The live session instance the facade subscribes to (the runtime caches loaded sessions).</summary>
+        public async Task<DysonAgentSession> LoadLiveAsync(Guid sessionId)
+        {
+            var runtime = await _registry!.GetOrCreateAsync(DysonSubjects.Local);
+            var loaded = await runtime.Value.LoadSessionAsync(sessionId);
+            Assert.True(loaded.IsSuccess, loaded.IsError ? loaded.Error : null);
+            return loaded.Value;
+        }
+
         public WebApplication App { get; }
         public HttpClient Client { get; }
         public string Fingerprint { get; }
@@ -583,7 +592,7 @@ public partial class DysonRemoteHostTests
         var open = new List<HubClient>();
         try
         {
-            for (var i = 0; i < DysonRemoteHubConnections.MaxConnectionsPerDevice; i++)
+            for (var i = 0; i < DysonRemoteConnections.MaxConnectionsPerDevice; i++)
             {
                 var hub = await HubClient.ConnectAsync(host, token);
                 open.Add(hub);

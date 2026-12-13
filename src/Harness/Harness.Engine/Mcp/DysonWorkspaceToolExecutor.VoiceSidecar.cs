@@ -140,7 +140,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         var posts = owner.Turns
             .Where(static turn =>
                 turn.Kind == DysonAgentTurnKind.DisplayInfo
-                && !DysonVoiceMode.IsVoiceInputDisplay(turn))
+                && !DysonVoiceMode.IsVoiceInputDisplay(turn)
+                && !DysonMetaHud.IsHudTurn(turn))
             .TakeLast(ReadMetaAgentLogPostCount)
             .Select(static turn => Cut(turn.AssistantText, ReadMetaAgentLogPostChars))
             .ToArray();

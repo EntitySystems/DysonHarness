@@ -1,0 +1,14 @@
+{
+  "turnId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
+  "surface": {
+    "surfaceId": "meta_hud_surface",
+    "components": [
+      { "id": "root", "component": "Column", "children": ["title", "status", "plan"] },
+      { "id": "title", "component": "Text", "text": "Meta HUD", "variant": "h2" },
+      { "id": "status", "component": "Text", "text": { "@path": "/status" } },
+      { "id": "plan", "component": "ActionButton", "@catalogId": "a2ui://dyson/catalogs/v1/catalog.json", "label": "Plan 464", "func": "open_plan:464" }
+    ],
+    "dataModel": { "status": "2 drones running" },
+    "revision": 3
+  }
+}

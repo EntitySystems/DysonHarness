@@ -38,6 +38,15 @@ public class DysonMetaChimeTests
     }
 
     [Fact]
+    public void Hud_turn_makes_no_chime()
+    {
+        var meta = new StubSession(DysonAgentModes.MetaAgent);
+
+        Assert.False(DysonMetaChime.Applies(meta, Display(DysonMetaHud.TurnText, surface: Surface(revision: 3, lastError: null))));
+        Assert.False(DysonMetaChime.Applies(meta, Display(DysonMetaHud.TurnText)));
+    }
+
+    [Fact]
     public void Publisher_raises_meta_message_posted_only_for_chime_turns()
     {
         using var bus = new DysonMessageBus();

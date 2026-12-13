@@ -254,7 +254,7 @@
   overflow-y: auto;
 }
 
-/* Quiet hint text in the files tab and the log / tasks / questions dialogs (the agents list owns its empty state). */
+/* Quiet hint text in the files tab and the log / tasks dialogs (the agents list owns its empty state). */
 .remote-hint {
   margin: 0;
   max-width: 17em;
@@ -560,28 +560,6 @@
 .remote-todos li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface-sunken); font-size: 13px; }
 .remote-todos li[data-status="Complete"] .remote-todos__name { color: var(--text-dim); text-decoration: line-through; }
 
-.remote-question { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); }
-.remote-question__choices { display: flex; flex-wrap: wrap; gap: 6px; }
-.remote-question__pick { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
-.remote-question__custom {
-  padding: 6px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
-  color: var(--text);
-}
-.remote-question__custom:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-
-.remote-model {
-  max-width: 180px;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-sunken);
-  color: var(--text);
-  font-size: 12px;
-}
-.remote-model:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .remote-queued { padding: 2px 8px; border-radius: var(--radius-full); background: var(--accent-soft); color: var(--text); font-size: 11px; }
 .remote-stop { color: var(--danger); }
 

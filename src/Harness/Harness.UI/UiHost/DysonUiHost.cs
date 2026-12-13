@@ -35,6 +35,7 @@ public sealed class DysonUiHost : IAsyncDisposable
     private readonly IDysonPendingUserQuestionRepository? _pendingUserQuestions;
     private readonly IDysonSessionSecretRepository? _sessionSecrets;
     private readonly IDysonFileChangeRepository? _fileChanges;
+    private readonly IDysonMetaSubagentReportRepository? _subagentReports;
     private readonly DysonVersionControlRegistry? _vcs;
     private readonly IDysonSubjectSettingsRepository _appSettings;
     private readonly IDysonConfiguredShellRepository _configuredShells;
@@ -159,7 +160,8 @@ public sealed class DysonUiHost : IAsyncDisposable
         IDysonPendingUserQuestionRepository? pendingUserQuestions = null,
         IDysonSessionSecretRepository? sessionSecrets = null,
         DysonVersionControlRegistry? vcs = null,
-        IDysonFileChangeRepository? fileChanges = null)
+        IDysonFileChangeRepository? fileChanges = null,
+        IDysonMetaSubagentReportRepository? subagentReports = null)
     {
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _models = models ?? throw new ArgumentNullException(nameof(models));
@@ -172,6 +174,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         _pendingUserQuestions = pendingUserQuestions;
         _sessionSecrets = sessionSecrets;
         _fileChanges = fileChanges;
+        _subagentReports = subagentReports;
         _vcs = vcs;
         _appSettings = appSettings ?? throw new ArgumentNullException(nameof(appSettings));
         _configuredShells = configuredShells ?? throw new ArgumentNullException(nameof(configuredShells));
@@ -5941,6 +5944,7 @@ public sealed class DysonUiHost : IAsyncDisposable
             BrowserControl = _browserControl,
             Bus = Bus,
             MetaScratchFiles = _scratchFiles,
+            MetaSubagentReports = _subagentReports,
             VoiceSidecarMemory = _voiceSidecarMemory,
             PendingUserQuestions = _pendingUserQuestions,
             SessionSecrets = _sessionSecrets,
@@ -7973,7 +7977,8 @@ public sealed class DysonUiHost : IAsyncDisposable
     {
         foreach (var turn in session.Turns)
         {
-            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.StartedUtc >= promptStartedUtc)
+            // The HUD drawer is not a chat post (plan 522 open question 4).
+            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.StartedUtc >= promptStartedUtc && !DysonMetaHud.IsHudTurn(turn))
                 return true;
         }
 
@@ -8151,6 +8156,16 @@ public sealed class DysonUiHost : IAsyncDisposable
                         return persistDropped;
 
                     await session.ApplyChildReportWatchAsync(token).ConfigureAwait(false);
+
+                    // Same stop/dispose gate as EnqueueHostFollowUpWork: a Stop that raced a successful
+                    // finish must not leave a reminder in the FIFO for the next user turn to drain.
+                    if (!_disposed
+                        && !IsUserStopped(sessionId)
+                        && !token.IsCancellationRequested
+                        && DysonPostMessageReminderFlow.TryCreate(session, HostHasQueuedPrompt(sessionId), out var reminder))
+                    {
+                        EnqueuePrompt(sessionId, reminder);
+                    }
 
                     EnqueueHostFollowUpWork(session);
                 }

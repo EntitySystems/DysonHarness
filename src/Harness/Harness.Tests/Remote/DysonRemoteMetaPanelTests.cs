@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DysonHarness;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -140,10 +141,13 @@ public class DysonRemoteMetaPanelTests
         private readonly List<MetaAgentsDto> _agents = [];
         private readonly List<IReadOnlyList<PlanDto>> _plans = [];
         private readonly List<(Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files)> _scratch = [];
+        private readonly List<MetaHudDto?> _huds = [];
 
         public int AgentPushes { get { lock (_gate) return _agents.Count; } }
         public int PlanPushes { get { lock (_gate) return _plans.Count; } }
         public int ScratchPushes { get { lock (_gate) return _scratch.Count; } }
+        public int HudPushes { get { lock (_gate) return _huds.Count; } }
+        public MetaHudDto? LastHud { get { lock (_gate) return _huds[^1]; } }
         public (Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files) LastScratch { get { lock (_gate) return _scratch[^1]; } }
         public MetaAgentsDto LastAgents { get { lock (_gate) return _agents[^1]; } }
         public IReadOnlyList<PlanDto> LastPlans { get { lock (_gate) return _plans[^1]; } }
@@ -164,6 +168,12 @@ public class DysonRemoteMetaPanelTests
         {
             lock (_gate)
                 _scratch.Add((workDirectoryId, files));
+        }
+
+        public void OnHud(Guid _, MetaHudDto? hud)
+        {
+            lock (_gate)
+                _huds.Add(hud);
         }
 
         public static async Task WaitUntilAsync(Func<bool> condition)
@@ -448,6 +458,44 @@ public class DysonRemoteMetaPanelTests
         await Recorder.WaitUntilAsync(() => rec.ScratchPushes >= 1);
         Assert.Equal(f.WorkDirectoryId, rec.LastScratch.WorkDirectoryId);
         Assert.Equal(id, Assert.Single(rec.LastScratch.Files).Id);
+    }
+
+    [Fact]
+    public async Task Feed_pushes_the_HUD_on_change_and_null_when_it_is_deleted()
+    {
+        await using var f = await Fixture.StartAsync();
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeMetaPanelAsync(f.RootId, rec.OnAgents, rec.OnPlans, onHud: rec.OnHud)).Value;
+
+        static IReadOnlyList<DysonA2uiMessage> Messages(JsonObject envelope)
+        {
+            var parsed = DysonA2uiValidator.Parse(new JsonArray(envelope).ToJsonString());
+            Assert.False(parsed.IsError, parsed.IsError ? parsed.Error.ToWireJson() : null);
+            return parsed.Value;
+        }
+
+        // A chat bubble is not a HUD change.
+        f.Root.AppendDisplayInfoTurn("just a bubble");
+        await Task.Delay(DysonRemoteSessionFacade.MetaPanelPushIntervalMs * 2);
+        Assert.Equal(0, rec.HudPushes);
+
+        var create = new JsonObject
+        {
+            ["version"] = "1.0",
+            ["createSurface"] = new JsonObject
+            {
+                ["surfaceId"] = DysonMetaHud.SurfaceId,
+                ["components"] = new JsonArray(new JsonObject { ["id"] = "root", ["component"] = "Text", ["text"] = "hi" }),
+            },
+        };
+        var applied = f.Root.TryApplyA2ui(Messages(create), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        await Recorder.WaitUntilAsync(() => rec.HudPushes >= 1);
+        Assert.Equal(applied.Value.TurnId, rec.LastHud!.TurnId);
+
+        var delete = new JsonObject { ["version"] = "1.0", ["deleteSurface"] = new JsonObject { ["surfaceId"] = DysonMetaHud.SurfaceId } };
+        Assert.False(f.Root.TryApplyA2ui(Messages(delete), null, null).IsError);
+        await Recorder.WaitUntilAsync(() => rec.LastHud is null);
     }
 
     [Fact]

@@ -34,6 +34,9 @@ public sealed class DysonRemoteMasterMachineReconnectTests
 
         public Func<object?[], ConversationDto>? Conversation { get; set; }
 
+        /// <summary>The C45 <c>GetMetaHud</c> answer; null is no HUD.</summary>
+        public MetaHudDto? Hud { get; set; }
+
         public async Task<Result<T, string>> InvokeAsync<T>(string method, object?[] args, CancellationToken ct)
         {
             lock (Calls)
@@ -46,7 +49,7 @@ public sealed class DysonRemoteMasterMachineReconnectTests
                     return Result<T, string>.AsError("connection_lost");
             }
 
-            object value = method switch
+            object? value = method switch
             {
                 "OpenMetaSession" => new SessionDto(SessionId, "meta", DysonAgentModes.MetaAgent, "Active", true, false, 0, DateTime.UtcNow),
                 "Subscribe" or "Unsubscribe" => new object(),
@@ -54,9 +57,10 @@ public sealed class DysonRemoteMasterMachineReconnectTests
                 "ListMetaAgents" => new MetaAgentsDto([]),
                 "ListPlans" => Array.Empty<PlanDto>(),
                 "ListScratchFiles" => Array.Empty<ScratchFileSummaryDto>(),
+                "GetMetaHud" => Hud,
                 _ => throw new NotSupportedException(method),
             };
-            return Result<T, string>.AsValue((T)value);
+            return Result<T, string>.AsValue((T)value!);
         }
 
         public IDisposable On(string eventName, Type[] argTypes, Func<object?[], Task> handler)
@@ -190,6 +194,7 @@ public sealed class DysonRemoteMasterMachineReconnectTests
         using var s1 = bus.Subscribe<DysonRemoteMetaAgentsEvent>(scope, e => { lock (events) events.Add(e); }).Value;
         using var s2 = bus.Subscribe<DysonRemotePlansEvent>(scope, e => { lock (events) events.Add(e); }).Value;
         using var s3 = bus.Subscribe<DysonRemoteScratchEvent>(scope, e => { lock (events) events.Add(e); }).Value;
+        using var s4 = bus.Subscribe<DysonRemoteMetaHudEvent>(scope, e => { lock (events) events.Add(e); }).Value;
         await using var machine = new DysonRemoteMasterMachine(
             peerId, "Host", new DysonPeerEndpoint("stub", "127.0.0.1", 1, "peer"), new string('a', 64), "dyson1.fake",
             new ScriptedPeerTransport(), fake, bus);
@@ -211,8 +216,9 @@ public sealed class DysonRemoteMasterMachineReconnectTests
             lock (events)
                 return events.OfType<DysonRemoteMetaAgentsEvent>().Any()
                     && events.OfType<DysonRemotePlansEvent>().Any()
-                    && events.OfType<DysonRemoteScratchEvent>().Any();
-        }, TimeSpan.FromSeconds(10)), "panel lists republished");
+                    && events.OfType<DysonRemoteScratchEvent>().Any()
+                    && events.OfType<DysonRemoteMetaHudEvent>().Any(e => e.Hud is null);
+        }, TimeSpan.FromSeconds(10)), "panel lists and the (empty) HUD republished");
         Assert.Equal(DysonMachineConnectionState.Connected, machine.State);
         Assert.Equal(2, fake.Count("Subscribe"));
         lock (fake.Calls)
@@ -222,6 +228,38 @@ public sealed class DysonRemoteMasterMachineReconnectTests
             Assert.Null(replay.Args[1]);
             Assert.Equal(turnId, replay.Args[2]);
             Assert.Equal(200, replay.Args[3]);
+        }
+    }
+
+    [Fact]
+    public async Task MetaHudChanged_publishes_the_surface_and_a_null_payload_clears_it()
+    {
+        var fake = new FakeChannel();
+        var peerId = Guid.NewGuid();
+        using var bus = new DysonMessageBus();
+        var seen = new List<DysonRemoteMetaHud?>();
+        using var sub = bus.Subscribe<DysonRemoteMetaHudEvent>(DysonBusScopes.RemotePeer(peerId), e => { lock (seen) seen.Add(e.Hud); }).Value;
+        await using var machine = NewMachine(fake, bus, peerId);
+        await using var meta = (await machine.OpenMetaAsync(Guid.NewGuid())).Value;
+
+        var turnId = Guid.NewGuid();
+        var wire = new System.Text.Json.Nodes.JsonObject
+        {
+            ["surfaceId"] = DysonMetaHud.SurfaceId,
+            ["dataModel"] = new System.Text.Json.Nodes.JsonObject(),
+            ["revision"] = 1,
+            ["lastError"] = "boom",
+            ["components"] = new System.Text.Json.Nodes.JsonArray(),
+        };
+        await fake.Push("MetaHudChanged", fake.SessionId, new MetaHudDto(turnId, wire));
+        await fake.Push("MetaHudChanged", fake.SessionId, null);
+
+        lock (seen)
+        {
+            Assert.Equal(2, seen.Count);
+            Assert.Equal(turnId, seen[0]?.TurnId);
+            Assert.Equal(DysonMetaHud.SurfaceId, seen[0]?.Surface.SurfaceId);
+            Assert.Null(seen[1]);
         }
     }
 }

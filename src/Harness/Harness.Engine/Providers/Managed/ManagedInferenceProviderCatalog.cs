@@ -11,10 +11,11 @@ public sealed class ManagedInferenceProviderCatalog
         XaiGrokAuthService xaiAuth,
         OpenAiCodexAuthService openAiCodexAuth,
         IDysonSubjectContext subject,
-        XaiGrokClientOptions? xaiOptions = null)
+        XaiGrokClientOptions? xaiOptions = null,
+        OpenAiCodexClientOptions? openAiCodexOptions = null)
     {
         XaiGrok = new XaiGrokManagedInferenceProvider(xaiAuth, http, models, subject, subjectSettings, xaiOptions);
-        OpenAiCodex = new OpenAiCodexManagedInferenceProvider(openAiCodexAuth, http, models, subject, subjectSettings);
+        OpenAiCodex = new OpenAiCodexManagedInferenceProvider(openAiCodexAuth, http, models, subject, subjectSettings, options: openAiCodexOptions);
         All =
         [
             new ManagedCodexInferenceProvider(host, http, models, subjectSettings),

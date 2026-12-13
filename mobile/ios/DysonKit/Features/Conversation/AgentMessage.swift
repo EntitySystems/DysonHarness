@@ -8,6 +8,7 @@ struct AgentMessage: View {
         "Normal", "ExpandThoughtProcess", "TaskCompletionConfirm", "Continuation", "ReportSummary", "InitializeSession", "PlanResult",
         "BeginBuildPlan", "SubagentReportProcessing", "ShellExited", "RethinkToolUsage", "DisplayInfo", "ModeSwitch", "DropContext",
         "TaskEndReflect", "BugReview", "FullSummarize", "WorktreeCreating", "MetaMaintenance", "ChildReportReminder", "ParentEvent",
+        "PostMessageReminder",
     ]
 
     let turn: TurnDto

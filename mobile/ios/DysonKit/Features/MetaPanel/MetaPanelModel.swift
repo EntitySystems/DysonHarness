@@ -49,8 +49,6 @@ nonisolated struct PlanSheetState: Equatable, Sendable {
 /// are opened before the first hub call, so no push is missed.
 @Observable @MainActor
 final class MetaPanelModel {
-    /// Longest message preview a pushed question row keeps (the server caps the listed ones at 400).
-    static let questionPreviewChars = 400
     static let relistTries = 3
 
     let sessionId: String
@@ -93,6 +91,9 @@ final class MetaPanelModel {
     @ObservationIgnored private var cards: [String: QuestionCardModel] = [:]
     @ObservationIgnored private var sendingTargets: Set<CommentTarget> = []
     @ObservationIgnored private var sheetTask: Task<Void, Never>?
+    /// The one relist loop for `questionEmbedded` pushes; a push while it runs only asks for one more pass (no task per push).
+    @ObservationIgnored private var relistTask: Task<Void, Never>?
+    @ObservationIgnored private var relistAgain = false
     /// Push snapshots seen per list: a list result that started before one of them is older than it and must not overwrite it.
     @ObservationIgnored private var agentPushes = 0
     @ObservationIgnored private var planPushes = 0
@@ -236,7 +237,7 @@ final class MetaPanelModel {
     private func applyTurn(_ turn: TurnDto) {
         let q = turn.question
         if q == nil && turn.questionEmbedded {
-            Task { await relistQuestions() }
+            scheduleRelist()
             return
         }
         // Most pushed turns have nothing to do with questions: leave those alone (and do not invalidate an in-flight list).
@@ -247,7 +248,7 @@ final class MetaPanelModel {
         let kept = list.filter { $0.question.id != q?.id && !(q == nil && $0.turnId == turn.id) }
         guard let q, q.answer == nil else { questions = .ready(kept); return }
         let row = PendingQuestionDto(
-            turnId: turn.id, message: (turn.assistantText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefixUTF16(Self.questionPreviewChars),
+            turnId: turn.id, message: (turn.assistantText ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             postedUtc: turn.startedUtc, question: q)
         if let at = list.firstIndex(where: { $0.question.id == q.id }) {
             var next = list
@@ -255,6 +256,19 @@ final class MetaPanelModel {
             questions = .ready(next)
         } else {
             questions = .ready(kept + [row])
+        }
+    }
+
+    /// Coalesces relists: a burst of embedded-question pushes (a streaming A2UI turn) used to start one task, each with up to
+    /// `relistTries` hub calls decoded on the main actor, per push; they also queued ahead of `AnswerQuestion` on the connection.
+    private func scheduleRelist() {
+        guard relistTask == nil else { relistAgain = true; return }
+        relistTask = Task {
+            repeat {
+                relistAgain = false
+                await relistQuestions()
+            } while relistAgain && !Task.isCancelled
+            relistTask = nil
         }
     }
 

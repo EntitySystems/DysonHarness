@@ -726,6 +726,7 @@ public class DysonContextCompactionSmokeTests
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.ReportSummary)));
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.BugReview)));
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.ChildReportReminder)));
+        Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.PostMessageReminder)));
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(DysonCompactionFlow.CreateContinuationTurn()));
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.ExpandThoughtProcess)));
         Assert.False(DysonQueuedTurnAfterSummary.KeepAfterSummary(Kind(DysonAgentTurnKind.BeginBuildPlan)));

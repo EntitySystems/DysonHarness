@@ -145,7 +145,8 @@
             <PlanResultBlock Turn="Turn" />
         }
         else if (Turn.Kind == DysonAgentTurnKind.DisplayInfo
-                 && !string.IsNullOrWhiteSpace(Turn.AssistantText))
+                 && !string.IsNullOrWhiteSpace(Turn.AssistantText)
+                 && !DysonMetaHud.IsHudTurn(Turn))
         {
             <div class="turn-block__display-info">@MarkdownRenderer.ToHtml(Turn.AssistantText)</div>
         }

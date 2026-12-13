@@ -359,6 +359,8 @@ fun ConversationScreen(
     loadingAction: FuncRoute? = null,
     /** A2UI: builds the render context of a turn's surface (Meta root); null renders no surfaces. */
     a2uiContext: ((TurnDto) -> A2uiContext)? = null,
+    /** S6.l: the Meta root's HUD drawer ([MetaHudDrawer]), drawn between the busy strip and the feed; null for other sessions. */
+    hud: (@Composable () -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val appContext = LocalContext.current
@@ -422,6 +424,7 @@ fun ConversationScreen(
         Column(Modifier.padding(padding).fillMaxSize()) {
             ConnectionBanner(banner, onRetryNow)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("S6.c"))
+            hud?.invoke()
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }

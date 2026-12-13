@@ -518,15 +518,16 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         return PromptWithTurnAsync(turn, turn.Instruction ?? planRelativePath, cancellationToken);
     }
 
-    public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
+    public override async Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
         DysonAgentInterrupt interrupt,
         string? title = null,
         CancellationToken cancellationToken = default)
     {
         MarkChildReportDelivered(interrupt.SubagentId);
+        await RecordSubagentReportAsync(interrupt, title, cancellationToken).ConfigureAwait(false);
         var turn = DysonSubagentReportPrompt.CreateTurn(interrupt, title);
         SeedDemoTools(turn);
-        return PromptWithTurnAsync(turn, turn.Instruction ?? "Subagent report", cancellationToken);
+        return await PromptWithTurnAsync(turn, turn.Instruction ?? "Subagent report", cancellationToken).ConfigureAwait(false);
     }
 
     public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(

@@ -10,11 +10,11 @@ namespace DysonHarness;
 /// </summary>
 public static class DysonA2uiSurfaceWindow
 {
-    /// <summary>True for a DisplayInfo turn holding a surface with components.</summary>
+    /// <summary>True for a DisplayInfo turn holding a surface with components. The HUD turn never counts: it takes no slot and never ages out.</summary>
     public static bool HasLiveSurface(DysonAgentTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
-        return turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.A2uiSurface is { Components.Count: > 0 };
+        return turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.A2uiSurface is { Components.Count: > 0 } && !DysonMetaHud.IsHudTurn(turn);
     }
 
     /// <summary>

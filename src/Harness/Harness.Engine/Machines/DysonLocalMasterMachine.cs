@@ -70,7 +70,8 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
                 (id, agents) => Publish(new DysonRemoteMetaAgentsEvent(Id.PeerId, id, agents)),
                 (id, plans) => Publish(new DysonRemotePlansEvent(Id.PeerId, id, plans)),
                 ct,
-                (id, files) => Publish(new DysonRemoteScratchEvent(Id.PeerId, id, files)))
+                (id, files) => Publish(new DysonRemoteScratchEvent(Id.PeerId, id, files)),
+                (id, hud) => Publish(new DysonRemoteMetaHudEvent(Id.PeerId, id, DysonRemoteTurnMapper.MapHud(hud))))
             .ConfigureAwait(false);
         if (panel.IsError)
             return Result<IDysonMetaAgentChannel, string>.AsError(panel.Error);
@@ -149,6 +150,20 @@ public sealed class DysonLocalMasterMachine : IDysonMasterMachine
 
         public Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(CancellationToken ct) =>
             _facade.ListPendingQuestionsAsync(SessionId, ct);
+
+        public Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(CancellationToken ct) =>
+            _facade.ListPendingUserQuestionsAsync(SessionId, ct);
+
+        public Task<VoidResult<string>> DismissPendingQuestionAsync(Guid questionId, CancellationToken ct) =>
+            _facade.DismissPendingQuestionAsync(SessionId, questionId, ct);
+
+        public async Task<Result<DysonRemoteMetaHud?, string>> GetMetaHudAsync(CancellationToken ct)
+        {
+            var hud = await _facade.GetMetaHudAsync(SessionId, ct).ConfigureAwait(false);
+            return hud.IsError
+                ? Result<DysonRemoteMetaHud?, string>.AsError(hud.Error)
+                : Result<DysonRemoteMetaHud?, string>.AsValue(DysonRemoteTurnMapper.MapHud(hud.Value));
+        }
 
         public Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct) =>
             _facade.ListPlansAsync(WorkDirectoryId, ct);

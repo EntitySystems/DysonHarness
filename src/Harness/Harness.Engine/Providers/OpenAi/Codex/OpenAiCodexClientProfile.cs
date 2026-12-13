@@ -2,11 +2,14 @@
 //   internal/auth/codex/openai_auth.go, internal/runtime/executor/codex_executor_request.go
 //   @ 6e6afab99a1939525ecb6bb1f0873c8e7a9df877. See THIRD-PARTY-NOTICES.md.
 
+using System.Text.RegularExpressions;
+
 namespace DysonHarness;
 
 /// <summary>
-/// Host-level override for the native ChatGPT Codex User-Agent, bound from config section
-/// <see cref="SectionName"/> (env <c>Dyson__OpenAiCodex__UserAgent</c>). Not stored per subject.
+/// Host-level overrides for the native ChatGPT Codex client identity, bound from config section
+/// <see cref="SectionName"/> (env <c>Dyson__OpenAiCodex__UserAgent</c> / <c>Dyson__OpenAiCodex__CodexVersion</c>).
+/// Not stored per subject.
 /// </summary>
 public sealed class OpenAiCodexClientOptions
 {
@@ -14,6 +17,12 @@ public sealed class OpenAiCodexClientOptions
 
     /// <summary>Replaces <see cref="OpenAiCodexClientProfile.DefaultUserAgent"/> when non-blank.</summary>
     public string? UserAgent { get; set; }
+
+    /// <summary>
+    /// Replaces <see cref="OpenAiCodexClientProfile.CodexVersion"/> (the <c>/models</c> <c>client_version</c> query and the
+    /// default User-Agent version) when it is <c>major.minor.patch</c>; a <c>-suffix</c> is stripped, anything else is ignored.
+    /// </summary>
+    public string? CodexVersion { get; set; }
 }
 
 /// <summary>
@@ -45,17 +54,45 @@ public static class OpenAiCodexClientProfile
     public const string InferenceHost = "chatgpt.com";
 
     /// <summary>
-    /// <c>GET {InferenceBaseUrl}/models?client_version=…</c>. The query is required (400 without it) and the version
-    /// should match <see cref="DefaultUserAgent"/>'s codex-tui version.
+    /// Codex CLI version the identity headers and the <c>client_version</c> query claim. The backend filters the
+    /// <c>/models</c> list by this version, so an old value hides newer models. Bump it to the latest stable
+    /// openai/codex release, or override with <see cref="OpenAiCodexClientOptions.CodexVersion"/>.
     /// </summary>
-    public const string ModelsUrl = InferenceBaseUrl + "/models?client_version=" + CodexVersion;
+    public const string CodexVersion = "0.175.0";
 
-    /// <summary>Go const <c>codexUserAgent</c>.</summary>
-    public const string DefaultUserAgent =
-        "codex-tui/" + CodexVersion + " (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; " + CodexVersion + ")";
+    /// <summary>Go const <c>codexUserAgent</c> at <see cref="CodexVersion"/>.</summary>
+    public static string DefaultUserAgent => UserAgentFor(CodexVersion);
 
-    /// <summary>Codex CLI version the identity headers and the <c>client_version</c> query claim.</summary>
-    public const string CodexVersion = "0.154.0";
+    private static string UserAgentFor(string version) =>
+        "codex-tui/" + version + " (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; " + version + ")";
+
+    private static readonly Regex VersionPattern = new(@"^([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})(?:[-+].*)?$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The configured <see cref="OpenAiCodexClientOptions.CodexVersion"/> as bare <c>major.minor.patch</c> (prerelease
+    /// suffix stripped, as upstream does), else <see cref="CodexVersion"/>. Invalid input is logged and ignored.
+    /// </summary>
+    public static string EffectiveCodexVersion(OpenAiCodexClientOptions? options)
+    {
+        var raw = options?.CodexVersion;
+        if (string.IsNullOrWhiteSpace(raw))
+            return CodexVersion;
+
+        var match = VersionPattern.Match(raw.Trim());
+        if (match.Success)
+            return match.Groups[1].Value;
+
+        System.Diagnostics.Debug.WriteLine(
+            $"{OpenAiCodexClientOptions.SectionName}:CodexVersion '{raw}' is not major.minor.patch; using {CodexVersion}.");
+        return CodexVersion;
+    }
+
+    /// <summary>
+    /// <c>GET {InferenceBaseUrl}/models?client_version=…</c>. The query is required (400 without it) and it gates which
+    /// models the backend lists.
+    /// </summary>
+    public static string ModelsUrl(OpenAiCodexClientOptions? options) =>
+        InferenceBaseUrl + "/models?client_version=" + EffectiveCodexVersion(options);
 
     /// <summary>Go const <c>codexOriginator</c>. Header name is <c>Originator</c>.</summary>
     public const string Originator = "codex-tui";
@@ -78,7 +115,9 @@ public static class OpenAiCodexClientProfile
     public static readonly TimeSpan CallbackWait = TimeSpan.FromMinutes(5);
 
     public static string EffectiveUserAgent(OpenAiCodexClientOptions? options) =>
-        string.IsNullOrWhiteSpace(options?.UserAgent) ? DefaultUserAgent : options.UserAgent.Trim();
+        string.IsNullOrWhiteSpace(options?.UserAgent)
+            ? UserAgentFor(EffectiveCodexVersion(options))
+            : options.UserAgent.Trim();
 
     /// <summary>
     /// Identity headers for chatgpt.com requests (everything except <c>Authorization</c> and

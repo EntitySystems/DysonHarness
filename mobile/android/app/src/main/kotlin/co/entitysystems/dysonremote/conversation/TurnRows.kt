@@ -50,6 +50,7 @@ private val MARKDOWN_KINDS = setOf(
     "Normal", "ExpandThoughtProcess", "TaskCompletionConfirm", "Continuation", "ReportSummary", "InitializeSession", "PlanResult",
     "BeginBuildPlan", "SubagentReportProcessing", "ShellExited", "RethinkToolUsage", "DisplayInfo", "ModeSwitch", "DropContext",
     "TaskEndReflect", "BugReview", "FullSummarize", "WorktreeCreating", "MetaMaintenance", "ChildReportReminder", "ParentEvent",
+    "PostMessageReminder",
 )
 
 internal fun isMarkdownKind(kind: String) = kind in MARKDOWN_KINDS

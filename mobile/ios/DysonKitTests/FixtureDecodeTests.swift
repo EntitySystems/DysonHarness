@@ -33,7 +33,8 @@ struct FixtureDecodeTests {
         "hub-conversation-a2ui": one(ConversationDto.self), "hub-conversation-meta": one(ConversationDto.self),
         "hub-conversation-minimal": one(ConversationDto.self), "hub-conversation-page": one(ConversationDto.self),
         "hub-conversation-tool-calls": one(ConversationDto.self),
-        "hub-event-meta-agents-changed": idAnd(MetaAgentsDto.self), "hub-event-plans-changed": idAnd([PlanDto].self),
+        "hub-event-meta-agents-changed": idAnd(MetaAgentsDto.self), "hub-event-meta-hud-changed": idAnd(MetaHudDto.self),
+        "hub-meta-hud": one(MetaHudDto.self), "hub-event-plans-changed": idAnd([PlanDto].self),
         "hub-event-scratch-changed": idAnd([ScratchFileSummaryDto].self), "hub-event-session-status": idAnd(SessionStatusDto.self),
         "hub-event-turn-upserted": idAnd(TurnDto.self), "hub-event-turn-upserted-a2ui": idAnd(TurnDto.self),
         "hub-event-turn-upserted-a2ui-deleted": idAnd(TurnDto.self), "hub-event-turn-upserted-a2ui-question": { data in
@@ -145,6 +146,17 @@ struct FixtureDecodeTests {
         #expect(agents.agents[1].modelLabel == nil)
         let plan: PlanDetailDto = try TestFixtures.decode("hub-plan")
         #expect(plan.plan.id == 14 && plan.markdown.hasPrefix("# Plan A"))
+    }
+
+    @Test @MainActor func metaHudKeepsTheSurfaceAsRawJson() throws {
+        let hud: MetaHudDto = try TestFixtures.decode("hub-meta-hud")
+        #expect(hud.turnId == "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f" && hud.revision == 3)
+        #expect(hud.surface["surfaceId"]?.string == "meta_hud_surface" && hud.surface["components"]?.array?.count == 4)
+        let pushed = try TestFixtures.decode([JSONValue].self, "hub-event-meta-hud-changed")
+        let e = RemoteRepository.event(target: "MetaHudChanged", arguments: pushed)
+        #expect(e == .metaHudChanged(sessionId: "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70", hud: hud))
+        #expect(RemoteRepository.event(target: "MetaHudChanged", arguments: [.string("s"), .null]) == .metaHudChanged(sessionId: "s", hud: nil))
+        #expect(RemoteRepository.event(target: "MetaHudChanged", arguments: [.string("s"), .int(1)]) == nil)
     }
 
     @Test func authBodyEncodesPlatformIos() throws {

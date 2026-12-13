@@ -30,6 +30,7 @@ public class DysonMetaAgentNoFileAccessTests
         {
             "ListPlans", "SetPlanStatus", "BeginBuildPlan", "DeletePlan",
             "CreateMetaScratchFile", "ReadMetaScratchFile", "EditMetaScratchFile", "DeleteMetaScratchFile",
+            "ListSubagentReports", "ReadSubagentReport", "DeleteSubagentReport",
         })
         {
             Assert.True(pipeline.Tools.ContainsKey(name), $"Meta Agent catalog must contain '{name}'.");

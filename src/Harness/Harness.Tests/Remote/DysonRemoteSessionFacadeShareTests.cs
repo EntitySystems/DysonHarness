@@ -132,7 +132,7 @@ public class DysonRemoteSessionFacadeShareTests
         Assert.True(sent.IsSuccess, sent.IsError ? sent.Error : null);
         Assert.Equal("cid-1", sent.Value.ClientMessageId);
         Assert.Equal("%PDF-1.4 test", File.ReadAllText(Path.Combine(ComposerUploadsDir(f.WorkRoot), "report.pdf")));
-        var turn = Assert.Single(f.Session.Prompted);
+        var turn = Assert.Single(f.Session.Prompted, t => t.Kind == DysonAgentTurnKind.Normal);
         Assert.Equal("see attached", turn.Instruction);
         Assert.Equal(DysonComposerUploads.FormatAttachedPaths([".dyson/composer-uploads/report.pdf"]), turn.HiddenInstruction);
         Assert.Empty(turn.UserImages);
@@ -149,7 +149,7 @@ public class DysonRemoteSessionFacadeShareTests
         var sent = await f.Facade.SendPromptWithUploadsAsync(f.DeviceId, f.SessionId, null, null, [staged.Id]);
 
         Assert.True(sent.IsSuccess, sent.IsError ? sent.Error : null);
-        var turn = Assert.Single(f.Session.Prompted);
+        var turn = Assert.Single(f.Session.Prompted, t => t.Kind == DysonAgentTurnKind.Normal);
         Assert.Equal(string.Empty, turn.Instruction);
         var image = Assert.Single(turn.UserImages);
         Assert.Equal("photo.jpg", image.FileName);
@@ -210,7 +210,7 @@ public class DysonRemoteSessionFacadeShareTests
         var sent = await f.Facade.SendPromptWithImagesAsync(f.SessionId, "look", null, [dto]);
 
         Assert.True(sent.IsSuccess, sent.IsError ? sent.Error : null);
-        var image = Assert.Single(Assert.Single(f.Session.Prompted).UserImages);
+        var image = Assert.Single(Assert.Single(f.Session.Prompted, t => t.Kind == DysonAgentTurnKind.Normal).UserImages);
         Assert.False(string.IsNullOrEmpty(image.Base64Data));
         Assert.Null(image.RemoteUrl);
         Assert.Null(image.ObjectKey);

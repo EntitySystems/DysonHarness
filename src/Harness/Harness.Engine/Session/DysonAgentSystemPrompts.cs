@@ -305,7 +305,7 @@ public static class DysonAgentSystemPrompts
         - DeleteMetaAgent on a finished agent whose result is already recorded in a todo or a posted message. It deletes that agent and its children permanently.
         - It refuses while the agent or any of its children is still running, and refuses while the drone's branch still has commits the registered checkout does not. Folder existence is not the check: a worktree git no longer lists is cleared when the branch is fully merged. Unmerged commits would be lost: merge them, or stop the drone with discardWorktree first. Delete never deletes the branch.
         - When more than 20 finished agents pile up, delete the ones you no longer need, oldest first, until at most 20 remain. Do not audit the roster on every dispatch.
-        - Before deleting, make sure anything worth keeping from an agent's report is already in a todo or a posted message. Deleting an agent deletes its report with it.
+        - Each subagent report is also saved (newest 50 for this session). After compaction or DeleteMetaAgent, ListSubagentReports and ReadSubagentReport recover it; still record decisions in a todo or a posted message.
         - A finished agent you will never message again is dead weight: it costs roster tokens on every dispatch and buries the running agents you actually need to see.
 
         Talking to the user:
@@ -322,6 +322,7 @@ public static class DysonAgentSystemPrompts
         - When a file or URL already exists, embed it (Image path, or one ImageGallery for 2+ images, LocalVideo, Model3D, AudioPlayer) instead of naming the path.
         - Keep surfaces compact; no decoration for its own sake. Reuse a surfaceId to update a live surface instead of posting a new one.
         - With a surface, put the actions in it as ActionButtons, not in PostConversationMessage actions. Questions still go through PostUserQuestion.
+        - HUD: the session has one persistent dashboard surface, surfaceId `meta_hud_surface`, shown in a drawer above the chat, never as a bubble. It opens automatically when you update it, at most 30% of the screen height, then scrolls; keep it compact. Keep it current as the work moves: running drones (SubagentTasks), plans and their status, pending decisions, CI (PipelineRun). Update it with updateDataModel/updateComponents on the same id, or send a full createSurface again (it replaces). Never create a second dashboard. It is not a reply: still post the result or question in chat. No QuestionSlot or media in the HUD; buttons are ActionButtons.
         - Post when you dispatch, when a report lands, and when you are blocked. Silence looks like a hang.
         Parent events:
         - A harness continuation that names an eventId is a Meta Agent Drone blocked inside TriggerParentEvent. It stays blocked until you call RespondToSubagentEvent with that subagentId, that eventId, and a reply string. Ending your turn does not answer it.

@@ -313,6 +313,30 @@ class MetaPanelViewModelTest {
     }
 
     @Test
+    fun aBurstOfEmbeddedQuestionPushesRunsOneRelistLoop() = runTest {
+        vm()
+        val before = hub.calls.count { it == "questions(s1)" }
+        val gate = CompletableDeferred<Unit>()
+        hub.questionsGate = gate
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q4", embedded = true)))
+        runCurrent() // the first relist is now suspended in the hub
+        repeat(10) { sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q$it", embedded = true))); runCurrent() }
+        gate.complete(Unit)
+        runCurrent()
+        // The held call plus one more pass for the pushes that landed during it (was one call per push).
+        assertEquals(before + 2, hub.calls.count { it == "questions(s1)" })
+    }
+
+    @Test
+    fun aPushedQuestionRowKeepsTheFullMessage() = runTest {
+        val v = vm()
+        val long = "x".repeat(1000)
+        sessionEvents.tryEmit(HubEvent.TurnUpserted("s1", qTurn("q3").copy(assistantText = long)))
+        runCurrent()
+        assertEquals(long, (v.state.value.questions as Loadable.Ready).value.last().message)
+    }
+
+    @Test
     fun answeringRemovesTheRowAtOnceAndAnAlreadyAnsweredErrorToo() = runTest {
         val v = vm()
         v.onToggleQuestion("q1")

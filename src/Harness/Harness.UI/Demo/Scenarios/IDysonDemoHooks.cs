@@ -24,6 +24,12 @@ public interface IDysonDemoHooks
     /// <summary>DisplayInfo message carrying a rendered visualization (the same payload RenderHtmlVisualization produces). Returns its id.</summary>
     Task<Result<Guid, string>> PostVisualizationAsync(string message, DysonDemoVisualization visualization, CancellationToken ct);
 
+    /// <summary>
+    /// Applies RenderA2ui <paramref name="messagesJson"/> the way the tool does (validate, then the session's surface):
+    /// a new surface is a DisplayInfo bubble with <paramref name="message"/>, the same surfaceId updates it in place.
+    /// </summary>
+    Task<VoidResult<string>> RenderA2uiAsync(string message, string messagesJson, CancellationToken ct);
+
     /// <summary>Opens the latest posted visualization in the Visualizations modal, as the feed's "View visualization" button does.</summary>
     Task<VoidResult<string>> OpenVisualizationAsync(CancellationToken ct);
 

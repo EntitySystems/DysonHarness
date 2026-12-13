@@ -34,6 +34,30 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("app_settings", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(65536)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("SubjectId");
+
+                    b.ToTable("composer_drafts", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonConfiguredShellEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -191,6 +215,40 @@ namespace Harness.LocalDb.Migrations
                     b.HasIndex("WorkDirectoryId", "SortIndex");
 
                     b.ToTable("meta_scratch_files", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasAnnotation("Sqlite:Autoincrement", true);
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Report")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "Id");
+
+                    b.HasIndex("SubjectId", "SessionId");
+
+                    b.ToTable("meta_subagent_reports", (string)null);
                 });
 
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
@@ -1499,6 +1557,17 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("work_directories", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
             modelBuilder.Entity("DysonHarness.DysonFileChangeEntity", b =>
                 {
                     b.HasOne("DysonHarness.DysonSessionEntity", "RootSession")
@@ -1524,6 +1593,17 @@ namespace Harness.LocalDb.Migrations
                         .IsRequired();
 
                     b.Navigation("WorkDirectory");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
                 });
 
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
