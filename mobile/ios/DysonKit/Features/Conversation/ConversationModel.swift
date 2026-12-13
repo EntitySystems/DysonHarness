@@ -163,11 +163,13 @@ final class ConversationModel {
         setHud(h)
     }
 
-    /// Every HUD snapshot goes through here: a newer revision (or a re-created HUD) after the first observation opens the drawer
-    /// (no unseen dot: every bump opens it, LAYOUT S6.l).
+    /// Every HUD snapshot goes through here: in Auto mode a newer revision (or a re-created HUD) after the first observation opens
+    /// the drawer (no unseen dot: every bump opens it, LAYOUT S6.l); in Manual mode only the pull tab opens it. The content is
+    /// replaced either way.
     private func setHud(_ h: MetaHudDto?) {
         let now = (turnId: h?.turnId ?? "", revision: h?.revision ?? -1)
-        if h != nil, Self.isNewHudRevision(seen: hudSeen, now: now) { hudOpen = true }
+        let manual = UserDefaults.standard.bool(forKey: Self.hudManualKey)
+        if h != nil, Self.shouldAutoOpenHud(manual: manual, seen: hudSeen, now: now) { hudOpen = true }
         hudSeen = now
         hud = h
     }
@@ -177,6 +179,14 @@ final class ConversationModel {
     nonisolated static func isNewHudRevision(seen: (turnId: String, revision: Int)?, now: (turnId: String, revision: Int)) -> Bool {
         guard let seen else { return false }
         return now.turnId != seen.turnId || now.revision > seen.revision
+    }
+
+    /// S6.l open mode (F62): a per-device client preference in UserDefaults; false (the default) = Auto, true = Manual.
+    nonisolated static let hudManualKey = "meta_hud_manual"
+
+    /// Port of the engine's `DysonMetaHud.ShouldAutoOpen`: Manual never opens by itself; Auto opens on a new revision.
+    nonisolated static func shouldAutoOpenHud(manual: Bool, seen: (turnId: String, revision: Int)?, now: (turnId: String, revision: Int)) -> Bool {
+        !manual && isNewHudRevision(seen: seen, now: now)
     }
 
     /// S6.l pull tab.

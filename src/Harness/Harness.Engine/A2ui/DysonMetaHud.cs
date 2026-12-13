@@ -63,6 +63,13 @@ public static class DysonMetaHud
     public static bool IsNewRevision((Guid TurnId, int Revision)? seen, (Guid TurnId, int Revision)? now) =>
         seen is { } s && now is { } n && (n.TurnId != s.TurnId || n.Revision > s.Revision);
 
+    /// <summary>
+    /// Drawer auto-open with the per-device open mode: Auto (<paramref name="manual"/> false) opens on <see cref="IsNewRevision"/>;
+    /// Manual never opens by itself (only the pull tab does).
+    /// </summary>
+    public static bool ShouldAutoOpen(bool manual, (Guid TurnId, int Revision)? seen, (Guid TurnId, int Revision)? now) =>
+        !manual && IsNewRevision(seen, now);
+
     /// <summary>True when a RenderA2ui call targets the HUD (cheap peek at <c>messages[0].*.surfaceId</c>; false on bad JSON).</summary>
     public static bool IsHudCall(DysonToolCall call)
     {
