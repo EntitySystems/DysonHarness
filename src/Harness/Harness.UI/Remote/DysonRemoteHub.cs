@@ -9,7 +9,7 @@ namespace Harness.UI.Remote;
 /// <see cref="DysonRemoteConnections"/>, and every typed method delegates to the one method table in
 /// <see cref="DysonRemoteDispatcher"/> (drift-tested against this class). A failed <c>Result</c> becomes a
 /// <see cref="HubException"/>, whose message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
-/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
+/// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>, <c>DesktopActive(bool)</c> (C46, on connect and on change); for a Meta root also
 /// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c>, <c>PlansChanged(workDirectoryId, PlanDto[])</c> and
 /// <c>ScratchChanged(workDirectoryId, ScratchFileSummaryDto[])</c> and <c>MetaHudChanged(sessionId, MetaHudDto?)</c> (null: HUD cleared).
 /// </summary>

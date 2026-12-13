@@ -3,7 +3,8 @@ namespace DysonHarness;
 /// <summary>
 /// Singleton (per remote app) connection registry: connections per device (max 3), subscription leases per
 /// connection (max 10), ordered pushes, and revocation (<c>Revoked()</c> then abort). Subscribes once to
-/// <see cref="DysonRemoteAccessChangedEvent"/> and drops that subscription on dispose.
+/// <see cref="DysonRemoteAccessChangedEvent"/> and drops that subscription on dispose. With a <see cref="DysonDesktopPresence"/>
+/// every connection gets <c>DesktopActive(bool)</c> (C46) on connect and on each change, subscribed or not.
 /// ponytail: ceiling = in-memory, single process; upgrade path = a shared store if the hub is ever scaled out.
 /// </summary>
 public sealed class DysonRemoteConnections : IDisposable
@@ -16,6 +17,7 @@ public sealed class DysonRemoteConnections : IDisposable
     private const int RevokeSendTimeoutMs = 1000;
 
     private readonly IDisposable? _busSubscription;
+    private readonly DysonDesktopPresence? _presence;
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     // Revocation is permanent: remembering ids closes the race where a token validated just before the revoke
@@ -23,8 +25,14 @@ public sealed class DysonRemoteConnections : IDisposable
     private readonly HashSet<Guid> _revoked = [];
     private bool _disposed;
 
-    public DysonRemoteConnections(DysonMessageBus? bus = null)
+    public DysonRemoteConnections(DysonMessageBus? bus = null, DysonDesktopPresence? presence = null)
     {
+        if (presence is not null)
+        {
+            _presence = presence;
+            presence.Changed += OnDesktopChanged;
+        }
+
         if (bus is null)
             return;
 
@@ -47,7 +55,10 @@ public sealed class DysonRemoteConnections : IDisposable
             if (_disposed || _revoked.Contains(deviceId)
                 || _entries.Values.Count(e => e.DeviceId == deviceId) >= MaxConnectionsPerDevice)
                 return false;
-            _entries[peer.ConnectionId] = new Entry(peer.ConnectionId, deviceId, peer);
+            var entry = _entries[peer.ConnectionId] = new Entry(peer.ConnectionId, deviceId, peer);
+            // Queued under _gate so a concurrent transition broadcast cannot be ordered before this connect-time value.
+            if (_presence is not null)
+                _ = Send(entry, "DesktopActive", _presence.IsActive);
             return true;
         }
     }
@@ -137,6 +148,8 @@ public sealed class DysonRemoteConnections : IDisposable
     public void Dispose()
     {
         _busSubscription?.Dispose();
+        if (_presence is not null)
+            _presence.Changed -= OnDesktopChanged;
         IDisposable[] leases;
         lock (_gate)
         {
@@ -149,6 +162,16 @@ public sealed class DysonRemoteConnections : IDisposable
     }
 
     private const string ClosedError = "Connection is closed.";
+
+    private void OnDesktopChanged(bool active)
+    {
+        // Read the current value, not the event arg: two racing transitions cannot leave a stale last push.
+        lock (_gate)
+        {
+            foreach (var entry in _entries.Values)
+                _ = Send(entry, "DesktopActive", _presence!.IsActive);
+        }
+    }
 
     private void OnAccessChanged(DysonRemoteAccessChangedEvent change)
     {

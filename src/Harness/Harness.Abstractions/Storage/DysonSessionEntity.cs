@@ -60,6 +60,12 @@ public sealed class DysonSessionEntity
     /// <summary>Composer worktree checkbox. Default false; existing rows stay false.</summary>
     public bool WorktreeEnabled { get; set; }
 
+    /// <summary>
+    /// Desktop Meta HUD drawer open mode for this session: true = Manual, false = Auto (default; existing rows).
+    /// Phones keep their own per-device setting and never read this.
+    /// </summary>
+    public bool HudManual { get; set; }
+
     /// <summary>Absolute path of the session git worktree; null until created.</summary>
     public string? WorktreeAbsolutePath { get; set; }
 

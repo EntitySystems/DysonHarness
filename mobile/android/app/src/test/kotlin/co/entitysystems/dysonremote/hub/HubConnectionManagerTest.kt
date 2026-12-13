@@ -277,6 +277,21 @@ class HubConnectionManagerTest {
     }
 
     @Test
+    fun desktopActivePushesReachTheHostsDesktopTopicOnly(): Unit = runBlocking {
+        rig().use { r ->
+            r.start()
+            r.connect()
+            val got = collectAsync(r) { r.bus.subscribe(Topics.desktopActive(HOST_ID)).take(2).toList() }
+            val onHub = collectAsync(r) { r.bus.subscribe(Topics.hub(HOST_ID)).take(1).toList() }
+            r.server.push("DesktopActive", fixture("hub-event-desktop-active"))
+            r.server.push("DesktopActive", "[false]")
+            assertEquals(listOf(true, false), withTimeout(10_000) { got.await() })
+            assertFalse(onHub.isCompleted) // not a HubEvent: AttentionRules never sees it
+            onHub.cancel()
+        }
+    }
+
+    @Test
     fun getMetaHudDecodesTheFixtureAndANull(): Unit = runBlocking {
         rig().use { r ->
             r.server.replies["GetMetaHud"] = { Reply.Result(fixture("hub-meta-hud")) }

@@ -254,6 +254,17 @@ struct ConversationModelTests {
         #expect(ConversationModel.isNewHudRevision(seen: ("a", 5), now: ("b", 1)))
     }
 
+    /// F62: Auto follows the revision rule; Manual never opens by itself.
+    @Test func hudAutoOpenRespectsTheMode() {
+        #expect(ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 1), now: ("a", 2)))
+        #expect(ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 5), now: ("b", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: false, seen: nil, now: ("a", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 1), now: ("a", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: ("a", 1), now: ("a", 2)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: ("a", 5), now: ("b", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: nil, now: ("a", 1)))
+    }
+
     @Test func titleAndFeedFollowTheRoute() throws {
         let (m, _, _, _) = model({ _, _ in nil }, meta: true)
         #expect(m.title == "Meta - Site")

@@ -11,6 +11,8 @@ nonisolated enum HubEvent: Equatable, Sendable {
     case plansChanged(workDirectoryId: String, plans: [PlanDto])
     /// C45: the Meta root's HUD; nil = cleared.
     case metaHudChanged(sessionId: String, hud: MetaHudDto?)
+    /// C46: someone uses Dyson on the host PC right now (sent on connect and on each change); notifications go silent (F63).
+    case desktopActive(Bool)
 }
 
 /// State of the one hub connection (F13, F14).

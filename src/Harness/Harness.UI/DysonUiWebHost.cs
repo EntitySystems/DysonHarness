@@ -188,6 +188,7 @@ public static class DysonUiWebHost
         builder.Services.AddSingleton<IDysonSessionRuntimeScopeFactory, DysonUiSessionRuntimeScopeFactory>();
         builder.Services.AddSingleton<DysonSessionRuntimeRegistry>();
         builder.Services.AddSingleton<DysonMessageBus>();
+        builder.Services.AddSingleton(sp => new DysonDesktopPresence());
         global::Harness.UI.Remote.DysonRemoteAccessHost.Register(builder.Services, hostingMode);
         // Master machines (local now; remote peers register themselves later). Local needs the facade registered above.
         if (hostingMode == DysonHostingMode.Local)

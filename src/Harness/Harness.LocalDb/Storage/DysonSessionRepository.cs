@@ -126,6 +126,25 @@ public sealed class DysonSessionRepository(
             cancellationToken);
     }
 
+    public Task<Result<bool, string>> GetHudManualAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync((db, ct) => GetHudManualCoreAsync(db, subjectId, sessionId, ct), cancellationToken);
+    }
+
+    public Task<VoidResult<string>> SetHudManualAsync(
+        Guid sessionId,
+        bool manual,
+        CancellationToken cancellationToken = default)
+    {
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync(
+            (db, ct) => SetHudManualCoreAsync(db, subjectId, sessionId, manual, ct),
+            cancellationToken);
+    }
+
     public Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>>
         ListActiveSessionsWithUnfinishedTurnsAsync(CancellationToken cancellationToken = default)
     {
@@ -662,6 +681,56 @@ public sealed class DysonSessionRepository(
         catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
         {
             return Result<Guid?, string>.AsError($"Failed to read compaction marker: {ex.Message}");
+        }
+    }
+
+    private static async Task<Result<bool, string>> GetHudManualCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var row = await db.Sessions
+                .AsNoTracking()
+                .Where(s => s.Id == sessionId && s.SubjectId == subjectId)
+                .Select(s => new { s.HudManual })
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            return row is null
+                ? Result<bool, string>.AsError($"Session '{sessionId}' not found.")
+                : Result<bool, string>.AsValue(row.HudManual);
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return Result<bool, string>.AsError($"Failed to read HUD mode: {ex.Message}");
+        }
+    }
+
+    private static async Task<VoidResult<string>> SetHudManualCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        bool manual,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // A view preference: no UpdatedUtc / LastActivityUtc bump, so the session list order stays put.
+            var updated = await db.Sessions
+                .Where(s => s.Id == sessionId && s.SubjectId == subjectId)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.HudManual, manual), cancellationToken)
+                .ConfigureAwait(false);
+
+            return updated == 0
+                ? new VoidResult<string>($"Session '{sessionId}' not found.")
+                : VoidResult<string>.Success;
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return new VoidResult<string>($"Failed to save HUD mode: {ex.Message}");
         }
     }
 

@@ -948,6 +948,9 @@ namespace Harness.LocalDb.Migrations
                     b.Property<DateTime>("CreatedUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("HudManual")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("LastActivityUtc")
                         .HasColumnType("TEXT");
 

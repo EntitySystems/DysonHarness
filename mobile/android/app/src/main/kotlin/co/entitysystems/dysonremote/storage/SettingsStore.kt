@@ -32,6 +32,8 @@ data class AppSettings(
     val notifyAttention: Boolean = true,
     val notifPromptShown: Boolean = false,
     val lastActiveHostId: String? = null,
+    /** S6.l: the Meta HUD drawer opens only from its tab (Manual) instead of on every new revision (Auto, the default). */
+    val hudManual: Boolean = false,
 )
 
 object SettingsFileSerializer : Serializer<AppSettings> {

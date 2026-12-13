@@ -32,7 +32,7 @@ struct FixtureDecodeTests {
         "auth-request-created": one(AuthRequestCreated.self),
         "hub-conversation-a2ui": one(ConversationDto.self), "hub-conversation-meta": one(ConversationDto.self),
         "hub-conversation-minimal": one(ConversationDto.self), "hub-conversation-page": one(ConversationDto.self),
-        "hub-conversation-tool-calls": one(ConversationDto.self),
+        "hub-conversation-tool-calls": one(ConversationDto.self), "hub-event-desktop-active": one([Bool].self),
         "hub-event-meta-agents-changed": idAnd(MetaAgentsDto.self), "hub-event-meta-hud-changed": idAnd(MetaHudDto.self),
         "hub-meta-hud": one(MetaHudDto.self), "hub-event-plans-changed": idAnd([PlanDto].self),
         "hub-event-scratch-changed": idAnd([ScratchFileSummaryDto].self), "hub-event-session-status": idAnd(SessionStatusDto.self),
@@ -157,6 +157,15 @@ struct FixtureDecodeTests {
         #expect(e == .metaHudChanged(sessionId: "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70", hud: hud))
         #expect(RemoteRepository.event(target: "MetaHudChanged", arguments: [.string("s"), .null]) == .metaHudChanged(sessionId: "s", hud: nil))
         #expect(RemoteRepository.event(target: "MetaHudChanged", arguments: [.string("s"), .int(1)]) == nil)
+    }
+
+    @Test func desktopActiveParsesABoolAndDropsMalformed() throws {
+        let pushed = try TestFixtures.decode([JSONValue].self, "hub-event-desktop-active")
+        #expect(RemoteRepository.event(target: "DesktopActive", arguments: pushed) == .desktopActive(true))
+        #expect(RemoteRepository.event(target: "DesktopActive", arguments: [.bool(false)]) == .desktopActive(false))
+        #expect(RemoteRepository.event(target: "DesktopActive", arguments: []) == nil)
+        #expect(RemoteRepository.event(target: "DesktopActive", arguments: [.string("true")]) == nil)
+        #expect(RemoteRepository.event(target: "DesktopActive", arguments: [.null]) == nil)
     }
 
     @Test func authBodyEncodesPlatformIos() throws {

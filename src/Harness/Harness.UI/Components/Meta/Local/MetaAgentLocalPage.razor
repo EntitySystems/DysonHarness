@@ -160,6 +160,7 @@
                         <MetaHudDrawer Surface="hud?.Surface"
                                        TurnId="hud?.TurnId ?? Guid.Empty"
                                        SessionKey="@(IsMetaFocused ? _metaSessionId?.ToString() : null)"
+                                       PersistMode="true"
                                        OnOpen="OnHudFuncAsync"
                                        State="_hudA2ui" />
 

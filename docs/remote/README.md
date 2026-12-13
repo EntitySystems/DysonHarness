@@ -106,6 +106,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)). Desktop-only follow-up: `ListPendingUserQuestions(sessionId)` (C43) and `DismissPendingQuestion(sessionId, questionId)` (C44).
 - New with the Meta HUD (additive, plan 522): `GetMetaHud(sessionId)` (C45) and the `MetaHudChanged` push, see [Meta panel](#meta-panel-additive). Only the desktop remote page consumes them so far.
+- New with desktop presence (additive): the `DesktopActive` push (C46), see Server to client below. Android and iOS consume it.
 - New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)), `GetSessionTodos(sessionId)` (C41) and `StopAgent(sessionId)` (C42, see [Agent todos and stop](#c41-c42-agent-todos-and-stop)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
@@ -142,6 +143,12 @@ Server to client:
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22): the full plan list of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40): the full scratch file list (no bodies) of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `MetaHudChanged(sessionId, MetaHudDto?)` (C45): the Meta root's HUD, or null when cleared. Same subscription. See [Meta panel](#meta-panel-additive).
+- `DesktopActive(active: bool)` (C46): whether someone is using Dyson on the host PC right now, i.e. a Dyson desktop window or a `localhost` browser tab of the host's own UI is visible and focused. Sent to **every** authenticated connection, subscribed or not:
+  - once right after the connection registers (the current value, so a late connect starts correct), then
+  - on every change (transitions only; never repeated with the same value).
+  - The host counts a window active while it is focused and visible and its page heartbeat (every 10 s) is fresh; 30 s without one, a closed window or a lost circuit counts as inactive. It is `false` when the host process starts.
+  - Clients keep the value per host and reset it to `false` on disconnect. While it is `true` they still post attention notifications (F37) but **silently** (no sound, no vibration; F63). There is no setting. A remote desktop client viewing this host from another PC runs on its own server and does not count.
+  - Older clients ignore the unknown event. Fixture `hub-event-desktop-active.json`.
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
@@ -225,8 +232,9 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - `GetMetaHud(sessionId)` returns `MetaHudDto?` = `{ turnId, surface }` for a **Meta root**: the session's persistent HUD, a single A2UI surface (`surfaceId` `meta_hud_surface`) the agent writes with `RenderA2ui` and the UI draws in a drawer above the chat. `surface` is exactly the C34 wire surface (`surfaceId`, `components`, `dataModel`, `revision`, optional `lastError`); the HUD allows no `QuestionSlot` or media component, so it never has `embeddedQuestions` or `@media`. `turnId` is the hosting turn.
 - The result is **null** when there is no HUD (never written, deleted, or empty) and for a session that is not a Meta root. Errors: `unknown_session`.
 - The HUD turn is **never** in `GetConversation` or `TurnUpserted` (it is a drawer, not a bubble).
-- A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. The drawer is at most 30% of the screen height and scrolls.
+- A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. That is the default Auto open mode; an Auto / Manual switch next to the pull tab (shown while expanded, a per-device client preference, never sent to the server) selects Manual, where only the pull tab opens the drawer. The drawer is at most 30% of the screen height and scrolls.
 - `ActionButton` funcs in the HUD go through the existing client func router: there is no new method.
+- The drawer's Auto / Manual open mode is **not** on the hub. The desktop host stores it per meta session in its DB (`sessions.HudManual`); phones keep their own per-device local setting and never read or change the host value. The desktop remote page starts in Auto and keeps the pick only while bound to that session.
 - Additive (`api` stays 1); an old server answers "Method does not exist." and the client treats that as no HUD (silent).
 
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)

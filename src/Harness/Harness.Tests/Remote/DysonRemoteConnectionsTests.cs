@@ -31,6 +31,12 @@ public class DysonRemoteConnectionsTests
             }
         }
 
+        public List<object?[]> ArgsOf(string method)
+        {
+            lock (_gate)
+                return [.. _sent.Where(s => s.Method == method).Select(s => s.Args)];
+        }
+
         public void FailNextSend() => Interlocked.Exchange(ref _failNext, 1);
 
         public async Task<VoidResult<string>> SendAsync(string method, object?[] args)
@@ -178,6 +184,66 @@ public class DysonRemoteConnectionsTests
         // First Revoked is lost (error result), the second still goes out, and both revocations abort.
         await EventuallyAsync(() => peer.Aborts == 2);
         Assert.Equal(["Revoked"], peer.Methods);
+    }
+
+    [Fact]
+    public async Task Connect_sends_current_DesktopActive_and_without_presence_nothing()
+    {
+        using var presence = new DysonDesktopPresence();
+        using var connections = new DysonRemoteConnections(presence: presence);
+        var first = new FakePeer(Guid.NewGuid());
+        Assert.True(connections.TryAdd(first));
+        await EventuallyAsync(() => first.Methods.Count == 1);
+        Assert.Equal([false], first.ArgsOf("DesktopActive").Single());
+
+        presence.Report("c", true);
+        var second = new FakePeer(Guid.NewGuid());
+        Assert.True(connections.TryAdd(second));
+        await EventuallyAsync(() => second.Methods.Count == 1);
+        Assert.Equal([true], second.ArgsOf("DesktopActive").Single());
+
+        using var bare = new DysonRemoteConnections();
+        var quiet = new FakePeer(Guid.NewGuid());
+        Assert.True(bare.TryAdd(quiet));
+        await Task.Delay(50);
+        Assert.Empty(quiet.Methods);
+    }
+
+    [Fact]
+    public async Task Transition_broadcasts_to_every_connection_and_repeats_do_not()
+    {
+        using var presence = new DysonDesktopPresence();
+        using var connections = new DysonRemoteConnections(presence: presence);
+        var a = new FakePeer(Guid.NewGuid());
+        var b = new FakePeer(Guid.NewGuid());
+        Assert.True(connections.TryAdd(a));
+        Assert.True(connections.TryAdd(b));
+        // Neither has a session subscription: the push does not depend on one.
+
+        presence.Report("c", true);
+        presence.Report("c", true);
+        presence.Remove("c");
+
+        await EventuallyAsync(() => a.ArgsOf("DesktopActive").Count == 3 && b.ArgsOf("DesktopActive").Count == 3);
+        await Task.Delay(50);
+        foreach (var peer in new[] { a, b })
+            Assert.Equal([false, true, false], peer.ArgsOf("DesktopActive").Select(x => (bool)x[0]!));
+    }
+
+    [Fact]
+    public async Task Dispose_unsubscribes_from_presence()
+    {
+        using var presence = new DysonDesktopPresence();
+        var connections = new DysonRemoteConnections(presence: presence);
+        var peer = new FakePeer(Guid.NewGuid());
+        Assert.True(connections.TryAdd(peer));
+        await EventuallyAsync(() => peer.Methods.Count == 1);
+
+        connections.Dispose();
+        presence.Report("c", true);
+
+        await Task.Delay(50);
+        Assert.Single(peer.Methods);
     }
 
     [Fact]

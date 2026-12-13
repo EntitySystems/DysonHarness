@@ -336,6 +336,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             services.AddSingleton(forwardFrom.GetRequiredService<DysonRemoteAccessService>());
             if (forwardFrom.GetService<DysonMessageBus>() is { } bus)
                 services.AddSingleton(bus);
+            // Desktop focus (C46): the UI circuits report into the main provider's instance; the hub pushes its changes.
+            if (forwardFrom.GetService<DysonDesktopPresence>() is { } presence)
+                services.AddSingleton(presence);
             // Optional so host tests without a session facade still start; the hub needs it on first use.
             var facade = forwardFrom.GetService<DysonRemoteSessionFacade>();
             if (facade is not null)
@@ -354,7 +357,7 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             // 50 MB leaves headroom for image batches; files go through POST /api/remote/uploads instead.
             services.AddSignalR(o => o.MaximumReceiveMessageSize = HubMaxReceiveMessageBytes)
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
-            services.AddSingleton(sp => new DysonRemoteConnections(sp.GetService<DysonMessageBus>()));
+            services.AddSingleton(sp => new DysonRemoteConnections(sp.GetService<DysonMessageBus>(), sp.GetService<DysonDesktopPresence>()));
             services.AddSingleton(new DysonRemoteServerInfo(
                 cfg.InstallId,
                 cfg.DisplayName,

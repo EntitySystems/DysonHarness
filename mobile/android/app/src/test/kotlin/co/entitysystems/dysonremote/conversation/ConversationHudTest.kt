@@ -142,4 +142,15 @@ class ConversationHudTest {
         assertFalse(isNewHudRevision("a" to 1, null))
         assertEquals(3, MetaHudDto("t", buildJsonObject { put("revision", JsonPrimitive(3)) }).revision)
     }
+
+    @Test
+    fun manualModeNeverAutoOpens() {
+        assertTrue(shouldAutoOpenHud(manual = false, "a" to 1, "a" to 2)) // Auto: newer revision opens
+        assertTrue(shouldAutoOpenHud(manual = false, "" to -1, "a" to 1))
+        assertFalse(shouldAutoOpenHud(manual = true, "a" to 1, "a" to 2)) // Manual: never
+        assertFalse(shouldAutoOpenHud(manual = true, "a" to 5, "b" to 1))
+        assertFalse(shouldAutoOpenHud(manual = false, null, "a" to 1)) // first observation: never
+        assertFalse(shouldAutoOpenHud(manual = true, null, "a" to 1))
+        assertFalse(shouldAutoOpenHud(manual = false, "a" to 1, "a" to 1))
+    }
 }
