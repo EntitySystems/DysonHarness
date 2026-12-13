@@ -1,12 +1,15 @@
 @namespace Harness.UI.Components.Meta
 @using DysonHarness
 @using Harness.UI.Components.Meta.A2ui
+@inject IJSRuntime JS
 
 @* Session HUD (plan 522): the one persistent meta_hud_surface in a drawer above the chat. Rules live in the engine
    DysonMetaHud (Find, IsNewRevision); this only holds the open/seen state. Nothing renders without a HUD. *@
 @if (Surface is { } surface)
 {
     <section class="meta-hud @(_open ? "is-open" : null)" aria-label="Session HUD">
+        @* __tabs is as wide as the tab, so the tab stays centred; the mode switch hangs off its right edge. *@
+        <div class="meta-hud__tabs">
         <button @ref="_tab"
                 id="meta-hud-tab"
                 type="button"
@@ -24,6 +27,19 @@
                 <span class="sr-only">, updated</span>
             }
         </button>
+        @* Per-device open mode (localStorage). Native radios: arrow keys move the choice; hidden while collapsed. *@
+        <fieldset class="meta-hud__mode" @onkeydown="OnPanelKeyDownAsync">
+            <legend class="sr-only">HUD open mode</legend>
+            <label class="meta-hud__mode-option">
+                <input type="radio" class="sr-only" name="meta-hud-mode" checked="@(!_manual)" @onchange="() => SetManualAsync(false)" />
+                Auto
+            </label>
+            <label class="meta-hud__mode-option">
+                <input type="radio" class="sr-only" name="meta-hud-mode" checked="@_manual" @onchange="() => SetManualAsync(true)" />
+                Manual
+            </label>
+        </fieldset>
+        </div>
         @* Collapsed = CSS visibility: hidden (not the hidden attribute, so the grid-template-rows transition can run);
            that still drops it from the tab order and the a11y tree. __clip animates 0fr -> 1fr; __slide is its row and
            pins the full-size panel to its bottom edge, so the panel slides down instead of stretching. *@
@@ -53,12 +69,16 @@
     /// <summary>Observed "focused session, no HUD": a HUD created after this counts as new and opens the drawer.</summary>
     private static readonly (Guid TurnId, int Revision) NoHud = (Guid.Empty, -1);
 
+    /// <summary>localStorage key of the per-device open mode: "manual", or absent for Auto (the default).</summary>
+    private const string ModeKey = "dyson-hud-mode";
+
     private ElementReference _tab;
     private string? _sessionKey;
     private (Guid TurnId, int Revision)? _seen;
     private bool _open;
     private bool _unseen;
     private bool _openBusy;
+    private bool _manual;
 
     /// <summary>The HUD (<see cref="DysonMetaHud.Find"/>), or null: no tab, nothing rendered.</summary>
     [Parameter] public DysonA2uiSurface? Surface { get; set; }
@@ -90,15 +110,37 @@
 
         (Guid TurnId, int Revision) now = Surface is null ? NoHud : (TurnId, Surface.Revision);
         // Engine rule: false on the first observation (load, session switch) and on the same revision.
-        if (Surface is not null && DysonMetaHud.IsNewRevision(_seen, now))
+        if (Surface is not null)
         {
-            // Auto-open never moves focus. The dot marks a revision that arrived while collapsed; with today's
-            // always-auto-open rule it only shows if auto-open is ever throttled (plan 522 open question 5).
-            _unseen |= !_open;
-            _open = true;
+            // Auto-open never moves focus. The dot marks a revision that arrived while collapsed: in Auto the drawer
+            // opens at once (no dot); in Manual only the pull tab opens it, so the dot stays until then.
+            _unseen |= !_open && DysonMetaHud.IsNewRevision(_seen, now);
+            _open |= DysonMetaHud.ShouldAutoOpen(_manual, _seen, now);
         }
 
         _seen = now;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        // Null on a JS failure (private mode, disconnect): stays Auto.
+        if (await DysonCircuitJs.InvokeAsync<string?>(JS, "localStorage.getItem", ModeKey) == "manual")
+        {
+            _manual = true;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Only the mode changes: Manual leaves an open drawer open, Auto does not force it open.</summary>
+    private async Task SetManualAsync(bool manual)
+    {
+        _manual = manual;
+        await (manual
+            ? DysonCircuitJs.InvokeVoidAsync(JS, "localStorage.setItem", ModeKey, "manual")
+            : DysonCircuitJs.InvokeVoidAsync(JS, "localStorage.removeItem", ModeKey));
     }
 
     private void Toggle()

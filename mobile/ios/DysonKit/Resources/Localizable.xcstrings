@@ -1871,6 +1871,39 @@
         }
       }
     },
+    "meta_hud_mode": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HUD open mode"
+          }
+        }
+      }
+    },
+    "meta_hud_mode_auto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        }
+      }
+    },
+    "meta_hud_mode_manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual"
+          }
+        }
+      }
+    },
     "meta_hud_tab": {
       "extractionState": "manual",
       "localizations": {

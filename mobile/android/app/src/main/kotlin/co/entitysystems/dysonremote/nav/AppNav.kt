@@ -412,8 +412,17 @@ private fun ConversationRoute(
     // S6.l: composed on every Meta root, even while there is no HUD, so a clear then re-create still auto-opens.
     val hud by vm.hud.collectAsStateWithLifecycle()
     val hudLoaded by vm.hudLoaded.collectAsStateWithLifecycle()
+    // Per-device Auto/Manual open mode (UI-only preference, persisted in settings.json).
+    val settings by container.settingsStore.data.collectAsStateWithLifecycle(initialValue = null)
+    val hudManual = settings?.hudManual == true
     val hudDrawer: (@Composable () -> Unit)? = a2uiCtx?.let { c ->
-        { MetaHudDrawer(hud, hudLoaded, hud?.let { c(it.turnId, it.surface) } ?: A2uiContext.Inert, sessionId) }
+        {
+            MetaHudDrawer(
+                hud, hudLoaded, hud?.let { c(it.turnId, it.surface) } ?: A2uiContext.Inert, sessionId,
+                manual = hudManual,
+                onManualChange = { m -> scope.launch { container.settingsStore.update { it.copy(hudManual = m) } } },
+            )
+        }
     }
     val screen: @Composable () -> Unit = {
         ConversationScreen(

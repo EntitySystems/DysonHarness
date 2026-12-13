@@ -234,6 +234,16 @@ public class DysonMetaHudTests
     }
 
     [Fact]
+    public void ShouldAutoOpen_only_in_auto_mode()
+    {
+        var a = Guid.NewGuid();
+        Assert.True(DysonMetaHud.ShouldAutoOpen(manual: false, (a, 1), (a, 2)));
+        Assert.False(DysonMetaHud.ShouldAutoOpen(manual: true, (a, 1), (a, 2)));
+        Assert.False(DysonMetaHud.ShouldAutoOpen(manual: false, (a, 1), (a, 1)));
+        Assert.False(DysonMetaHud.ShouldAutoOpen(manual: false, null, (a, 1)));
+    }
+
+    [Fact]
     public void IsHudCall_peeks_at_the_first_message_surface_id()
     {
         static DysonToolCall Call(string tool, string args) => new() { CallId = "c", ToolName = tool, Stage = 0, ArgumentsJson = args };

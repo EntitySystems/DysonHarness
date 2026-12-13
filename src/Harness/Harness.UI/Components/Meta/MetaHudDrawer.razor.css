@@ -8,9 +8,15 @@
   margin: 0 auto;
 }
 
+/* Shrink-wrapped to the tab and centred, so the tab never moves; the mode switch is positioned off its right edge. */
+.meta-hud__tabs {
+  position: relative;
+  width: fit-content;
+  margin-inline: auto;
+}
+
 .meta-hud__tab {
   display: flex;
-  margin-inline: auto;
   align-items: center;
   gap: 6px;
   padding: 2px 12px 2px 8px;
@@ -50,6 +56,59 @@
 
 .meta-hud.is-open .meta-hud__chevron {
   transform: rotate(180deg);
+}
+
+/* Auto / Manual: the tab's pill, height and type. Out of flow, faded in with the panel; hidden (no focus, no a11y)
+   while collapsed. */
+.meta-hud__mode {
+  position: absolute;
+  inset-block: 0;
+  left: calc(100% + var(--sp-2));
+  display: flex;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface-raised);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--motion-base) var(--ease),
+    visibility 0s linear var(--motion-base);
+}
+
+.meta-hud.is-open .meta-hud__mode {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.meta-hud__mode-option {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease),
+    background var(--motion-fast) var(--ease);
+}
+
+.meta-hud__mode-option:hover {
+  color: var(--text);
+}
+
+.meta-hud__mode-option:has(input:checked) {
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+}
+
+.meta-hud__mode-option:has(input:focus-visible) {
+  box-shadow: var(--focus-ring);
 }
 
 .meta-hud__dot {
@@ -115,6 +174,8 @@
 @media (prefers-reduced-motion: reduce) {
   .meta-hud__clip,
   .meta-hud__tab,
+  .meta-hud__mode,
+  .meta-hud__mode-option,
   .meta-hud__chevron,
   .meta-hud__panel {
     transition: none;

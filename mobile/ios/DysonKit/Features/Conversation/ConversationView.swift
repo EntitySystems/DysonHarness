@@ -320,9 +320,9 @@ private struct FilesPresenter: ViewModifier {
     }
 }
 
-/// S6.l HUD drawer (C45, Meta root only): a pull tab over the HUD surface, collapsed by default. The model opens it on a newer
-/// revision after the first snapshot; the content is capped at 30% of the screen and scrolls. No question context: ActionButton
-/// funcs go through the conversation's func router.
+/// S6.l HUD drawer (C45, Meta root only): a pull tab over the HUD surface, collapsed by default. In Auto mode the model opens it on
+/// a newer revision after the first snapshot; in Manual mode (F62) only the tab does. The content is capped at 30% of the screen
+/// and scrolls. No question context: ActionButton funcs go through the conversation's func router.
 private struct MetaHudDrawer: View {
     let hud: MetaHudDto
     let model: ConversationModel
@@ -332,6 +332,8 @@ private struct MetaHudDrawer: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contentHeight: CGFloat = 88
+    /// F62 open mode, per device; switching never opens or closes the drawer.
+    @AppStorage(ConversationModel.hudManualKey) private var hudManual = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -348,7 +350,10 @@ private struct MetaHudDrawer: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
                 .accessibilityIdentifier("S6.l.panel")
             }
-            tab
+            // The tab stays centred; the mode toggle hangs off its trailing edge (8pt gap), outside the centring layout.
+            tab.overlay(alignment: .trailing) {
+                modeToggle.alignmentGuide(.trailing) { $0[.leading] - 8 }
+            }
         }
         .frame(maxWidth: .infinity)
         .background(.bar)
@@ -385,6 +390,23 @@ private struct MetaHudDrawer: View {
         .accessibilityValue(L(model.hudOpen ? "meta_hud_expanded" : "meta_hud_collapsed"))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("S6.l.tab")
+    }
+
+    /// F62 Auto / Manual segmented control: visible (and reachable) only while the drawer is expanded; fades with the drawer.
+    private var modeToggle: some View {
+        Picker(L("meta_hud_mode"), selection: $hudManual) {
+            Text(L("meta_hud_mode_auto")).tag(false)
+            Text(L("meta_hud_mode_manual")).tag(true)
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .font(.footnote.weight(.semibold))
+        .fixedSize()
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("S6.l.mode")
+        .opacity(model.hudOpen ? 1 : 0)
+        .allowsHitTesting(model.hudOpen)
+        .accessibilityHidden(!model.hudOpen)
     }
 }
 

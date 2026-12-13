@@ -232,7 +232,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - `GetMetaHud(sessionId)` returns `MetaHudDto?` = `{ turnId, surface }` for a **Meta root**: the session's persistent HUD, a single A2UI surface (`surfaceId` `meta_hud_surface`) the agent writes with `RenderA2ui` and the UI draws in a drawer above the chat. `surface` is exactly the C34 wire surface (`surfaceId`, `components`, `dataModel`, `revision`, optional `lastError`); the HUD allows no `QuestionSlot` or media component, so it never has `embeddedQuestions` or `@media`. `turnId` is the hosting turn.
 - The result is **null** when there is no HUD (never written, deleted, or empty) and for a session that is not a Meta root. Errors: `unknown_session`.
 - The HUD turn is **never** in `GetConversation` or `TurnUpserted` (it is a drawer, not a bubble).
-- A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. The drawer is at most 30% of the screen height and scrolls.
+- A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. That is the default Auto open mode; an Auto / Manual switch next to the pull tab (shown while expanded, a per-device client preference, never sent to the server) selects Manual, where only the pull tab opens the drawer. The drawer is at most 30% of the screen height and scrolls.
 - `ActionButton` funcs in the HUD go through the existing client func router: there is no new method.
 - Additive (`api` stays 1); an old server answers "Method does not exist." and the client treats that as no HUD (silent).
 

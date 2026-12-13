@@ -164,6 +164,9 @@
     <string name="meta_agents_todos">%1$d/%2$d todos</string>
     <string name="meta_hud_collapsed">Collapsed</string>
     <string name="meta_hud_expanded">Expanded</string>
+    <string name="meta_hud_mode">HUD open mode</string>
+    <string name="meta_hud_mode_auto">Auto</string>
+    <string name="meta_hud_mode_manual">Manual</string>
     <string name="meta_hud_tab">HUD</string>
     <string name="meta_panel_close">Close panel</string>
     <string name="meta_panel_open">Open Meta panel</string>
