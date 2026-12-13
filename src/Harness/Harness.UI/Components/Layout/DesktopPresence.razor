@@ -19,32 +19,45 @@
         if (!firstRender)
             return;
 
-        var module = await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
+        // No re-render ever retries (ShouldRender is false), so a cold start that trips the 2 s interop cap retries here.
+        // The awaits yield; nothing blocks the circuit. start() is idempotent (it stops first).
+        for (var attempt = 0; attempt < StartAttempts && !_disposed; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(RetryDelay);
+            if (await TryStartAsync())
+                return;
+            // A failed JS side must not leave a stale "active" (the engine TTL also covers it).
+            Presence.Remove(_key);
+        }
+    }
+
+    private const int StartAttempts = 5;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
+
+    private async Task<bool> TryStartAsync()
+    {
+        var module = _module ??= await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
             Js,
             "import",
             "./" + Assets["Components/Layout/DesktopPresence.razor.js"]);
         if (_disposed)
         {
+            _module = null;
             await DisposeModuleAsync(module);
-            return;
+            return true;
         }
 
-        // A failed JS side must not leave a stale "active" (the engine TTL also covers it).
         if (module is null)
-        {
-            Presence.Remove(_key);
-            return;
-        }
+            return false;
 
-        _module = module;
-        _ref = DotNetObjectReference.Create(this);
+        _ref ??= DotNetObjectReference.Create(this);
         var failed = await DysonCircuitJs.InvokeVoidAsync(
             module,
             "start",
             _ref,
             DysonDesktopPresence.HeartbeatInterval.TotalMilliseconds);
-        if (failed is not null)
-            Presence.Remove(_key);
+        return failed is null;
     }
 
     // Cheap, non-blocking engine call only.

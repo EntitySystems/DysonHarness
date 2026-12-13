@@ -81,6 +81,9 @@ class NotificationsChannelTest {
         assertEquals(app.getString(R.string.notif_channel_attention_silent), silent.name)
         assertEquals(Notifications.CHANNEL_ATTENTION_SILENT, Notifications.attentionChannelId(silent = true))
         assertEquals(Notifications.CHANNEL_ATTENTION, Notifications.attentionChannelId(silent = false))
+        assertEquals(Notifications.CHANNEL_ATTENTION_SILENT, Notifications.attentionChannelId(true, NotificationManager.IMPORTANCE_HIGH))
+        // A user-lowered attention channel is already quiet and less prominent than the silent twin: keep it.
+        assertEquals(Notifications.CHANNEL_ATTENTION, Notifications.attentionChannelId(true, NotificationManager.IMPORTANCE_LOW))
     }
 
     @Test

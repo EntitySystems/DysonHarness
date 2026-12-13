@@ -39,8 +39,13 @@ object Notifications {
     /** Needs a real permission check on API 33+ (areNotificationsEnabled covers the runtime permission and the app-level switch). */
     fun canPost(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-    /** F63: the silent twin while the desktop is in use (C46 DesktopActive true), else the sounding channel. */
-    fun attentionChannelId(silent: Boolean): String = if (silent) CHANNEL_ATTENTION_SILENT else CHANNEL_ATTENTION
+    /**
+     * F63: the silent twin while the desktop is in use (C46 DesktopActive true), else the sounding channel. A user who lowered
+     * [CHANNEL_ATTENTION] below DEFAULT already gets no sound there, so it keeps that (less prominent) channel; null = unknown/default.
+     */
+    fun attentionChannelId(silent: Boolean, attentionImportance: Int? = null): String =
+        if (silent && (attentionImportance == null || attentionImportance >= NotificationManager.IMPORTANCE_DEFAULT)) CHANNEL_ATTENTION_SILENT
+        else CHANNEL_ATTENTION
 
     /**
      * One attention notification (DEFAULT channel), grouped per host. [text] is the finished sentence; the tap opens MainActivity with the
@@ -51,7 +56,8 @@ object Notifications {
     fun attention(context: Context, hostId: String, spec: NotificationSpec, text: String, silent: Boolean = false) {
         if (!canPost(context)) return
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (silent && manager.getNotificationChannel(CHANNEL_ATTENTION)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val importance = manager.getNotificationChannel(CHANNEL_ATTENTION)?.importance
+        if (silent && importance == NotificationManager.IMPORTANCE_NONE) return
         val id = attentionId(spec.key)
         val open = PendingIntent.getActivity(
             context, id,
@@ -59,7 +65,7 @@ object Notifications {
                 .putExtra(EXTRA_HOST_ID, hostId).putExtra(EXTRA_WORK_DIR_ID, spec.workDirId).putExtra(EXTRA_SESSION_ID, spec.sessionId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = NotificationCompat.Builder(context, attentionChannelId(silent))
+        val n = NotificationCompat.Builder(context, attentionChannelId(silent, importance))
             .setSmallIcon(R.drawable.ic_stat_dyson)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(text)
