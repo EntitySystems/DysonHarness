@@ -234,6 +234,7 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - The HUD turn is **never** in `GetConversation` or `TurnUpserted` (it is a drawer, not a bubble).
 - A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. That is the default Auto open mode; an Auto / Manual switch next to the pull tab (shown while expanded, a per-device client preference, never sent to the server) selects Manual, where only the pull tab opens the drawer. The drawer is at most 30% of the screen height and scrolls.
 - `ActionButton` funcs in the HUD go through the existing client func router: there is no new method.
+- The drawer's Auto / Manual open mode is **not** on the hub. The desktop host stores it per meta session in its DB (`sessions.HudManual`); phones keep their own per-device local setting and never read or change the host value. The desktop remote page starts in Auto and keeps the pick only while bound to that session.
 - Additive (`api` stays 1); an old server answers "Method does not exist." and the client treats that as no HUD (silent).
 
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)

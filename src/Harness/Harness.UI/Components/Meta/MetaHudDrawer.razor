@@ -1,7 +1,8 @@
 @namespace Harness.UI.Components.Meta
 @using DysonHarness
 @using Harness.UI.Components.Meta.A2ui
-@inject IJSRuntime JS
+@inject IDysonSessionRepository Sessions
+@inject DysonUiHost Host
 
 @* Session HUD (plan 522): the one persistent meta_hud_surface in a drawer above the chat. Rules live in the engine
    DysonMetaHud (Find, IsNewRevision); this only holds the open/seen state. Nothing renders without a HUD. *@
@@ -27,7 +28,7 @@
                 <span class="sr-only">, updated</span>
             }
         </button>
-        @* Per-device open mode (localStorage). Native radios: arrow keys move the choice; hidden while collapsed. *@
+        @* Open mode: per session in the DB (local page) or in memory (remote page). Native radios: arrow keys move the choice; hidden while collapsed. *@
         <fieldset class="meta-hud__mode" @onkeydown="OnPanelKeyDownAsync">
             <legend class="sr-only">HUD open mode</legend>
             <label class="meta-hud__mode-option">
@@ -69,9 +70,6 @@
     /// <summary>Observed "focused session, no HUD": a HUD created after this counts as new and opens the drawer.</summary>
     private static readonly (Guid TurnId, int Revision) NoHud = (Guid.Empty, -1);
 
-    /// <summary>localStorage key of the per-device open mode: "manual", or absent for Auto (the default).</summary>
-    private const string ModeKey = "dyson-hud-mode";
-
     private ElementReference _tab;
     private string? _sessionKey;
     private (Guid TurnId, int Revision)? _seen;
@@ -79,8 +77,10 @@
     private bool _unseen;
     private bool _openBusy;
     private bool _manual;
-    /// <summary>False until the localStorage read finished: until then a new revision only marks the tab (dot), never opens.</summary>
+    /// <summary>False until the session's mode is read: until then a new revision only marks the tab (dot), never opens.</summary>
     private bool _modeLoaded;
+    /// <summary>Bumped per session switch and per user pick: a late mode read for an older session (or older pick) is dropped.</summary>
+    private int _modeGeneration;
 
     /// <summary>The HUD (<see cref="DysonMetaHud.Find"/>), or null: no tab, nothing rendered.</summary>
     [Parameter] public DysonA2uiSurface? Surface { get; set; }
@@ -91,22 +91,48 @@
     /// <summary>Focused session id. A change resets the drawer (collapsed, first observation). Null: no session focused yet.</summary>
     [Parameter] public string? SessionKey { get; set; }
 
+    /// <summary>
+    /// True (local page): <see cref="SessionKey"/> is a session in this host's DB and its Auto/Manual mode is loaded from
+    /// and saved there (<see cref="DysonMetaHud.LoadManualAsync"/>). False (remote page, a session on another host):
+    /// Auto on open, the pick lasts while the page is open.
+    /// </summary>
+    [Parameter] public bool PersistMode { get; set; }
+
     /// <summary>ActionButton func key; the page routes it like a meta-chat func.</summary>
     [Parameter] public EventCallback<string> OnOpen { get; set; }
 
     /// <summary>Busy/error map for the HUD surface (the page notes func errors under <see cref="DysonMetaHud.SurfaceId"/>).</summary>
     [Parameter] public MetaChatA2uiState? State { get; set; }
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
+        Guid? load = null;
         if (!string.Equals(SessionKey, _sessionKey, StringComparison.Ordinal))
         {
             _sessionKey = SessionKey;
             _seen = null;
             _open = false;
             _unseen = false;
+            _modeGeneration++;
+            if (PersistMode && Guid.TryParse(SessionKey, out var id) && id != Guid.Empty)
+            {
+                _manual = false;
+                _modeLoaded = false;
+                load = id;
+            }
+            else
+            {
+                _modeLoaded = true;
+            }
         }
 
+        Observe();
+        if (load is { } sessionId)
+            await LoadModeAsync(sessionId);
+    }
+
+    private void Observe()
+    {
         if (SessionKey is null)
             return;
 
@@ -123,25 +149,34 @@
         _seen = now;
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    /// <summary>A read failure stays Auto (reported). A revision that arrived during the read opens now in Auto.</summary>
+    private async Task LoadModeAsync(Guid sessionId)
     {
-        if (!firstRender)
+        var gen = _modeGeneration;
+        var loaded = await DysonMetaHud.LoadManualAsync(Sessions, sessionId);
+        if (gen != _modeGeneration)
             return;
 
-        // Null on a JS failure (private mode, disconnect): stays Auto. A revision that arrived during the read opens now in Auto.
-        _manual = await DysonCircuitJs.InvokeAsync<string?>(JS, "localStorage.getItem", ModeKey) == "manual";
+        if (loaded.IsError)
+            Host.ReportError(loaded.Error);
+        _manual = loaded.IsSuccess && loaded.Value;
         _modeLoaded = true;
         _open |= !_manual && _unseen;
-        StateHasChanged();
     }
 
     /// <summary>Only the mode changes: Manual leaves an open drawer open, Auto does not force it open.</summary>
     private async Task SetManualAsync(bool manual)
     {
+        // The user's pick wins over a read still in flight.
+        _modeGeneration++;
         _manual = manual;
-        await (manual
-            ? DysonCircuitJs.InvokeVoidAsync(JS, "localStorage.setItem", ModeKey, "manual")
-            : DysonCircuitJs.InvokeVoidAsync(JS, "localStorage.removeItem", ModeKey));
+        _modeLoaded = true;
+        if (!PersistMode || !Guid.TryParse(_sessionKey, out var id) || id == Guid.Empty)
+            return;
+
+        var saved = await DysonMetaHud.SaveManualAsync(Sessions, id, manual);
+        if (saved.IsError)
+            Host.ReportError(saved.Error);
     }
 
     private void Toggle()

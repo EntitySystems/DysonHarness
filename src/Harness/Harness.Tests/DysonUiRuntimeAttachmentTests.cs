@@ -355,6 +355,17 @@ public class DysonUiRuntimeAttachmentTests
             CancellationToken cancellationToken = default) =>
             Unused<Guid?>();
 
+        public Task<Result<bool, string>> GetHudManualAsync(
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Unused<bool>();
+
+        public Task<VoidResult<string>> SetHudManualAsync(
+            Guid sessionId,
+            bool manual,
+            CancellationToken cancellationToken = default) =>
+            UnusedVoid();
+
         public Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>>
             ListActiveSessionsWithUnfinishedTurnsAsync(
                 CancellationToken cancellationToken = default)
@@ -467,6 +478,17 @@ public class DysonUiRuntimeAttachmentTests
             Guid sessionId,
             CancellationToken cancellationToken = default) =>
             Unused<Guid?>();
+
+        public Task<Result<bool, string>> GetHudManualAsync(
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Unused<bool>();
+
+        public Task<VoidResult<string>> SetHudManualAsync(
+            Guid sessionId,
+            bool manual,
+            CancellationToken cancellationToken = default) =>
+            UnusedVoid();
 
         public Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>>
             ListActiveSessionsWithUnfinishedTurnsAsync(

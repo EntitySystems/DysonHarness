@@ -21,6 +21,7 @@ Contracts: `IDysonSessionRepository` in `Harness.Abstractions`. Implementation: 
 | `CompactionPendingTurnId` | Guid? — durable live-compaction marker (migration `AddSessionCompactionPendingTurnId`). Set to the tripping turn's id when the live count passes the limit, or when a turn ends over the limit and cannot compact right away; cleared when the compaction summary succeeds (or a `FullSummarize` turn completes). Loaded on activate and read at prompt start (`GetCompactionPendingTurnIdAsync`); non-null means the session summarizes before it sends anything. Null on existing rows |
 | `WorkDirectoryId` | Guid? FK to `work_directories` (`SetNull` on delete; required for new sessions) |
 | `WorktreeEnabled` | bool, default `false` — composer **Worktree** checkbox (copied from workdir `forkWorktree` on create). Not a second `work_directories` row. |
+| `HudManual` | bool, default `false` (Auto) — desktop Meta HUD drawer open mode of this session (migration `AddSessionHudManual`; existing rows are Auto). Read/written only by `GetHudManualAsync` / `SetHudManualAsync` (no `UpdatedUtc` / `LastActivityUtc` bump); goes with the row on delete. Phones keep their own per-device setting and never read or write it. |
 | `WorktreeAbsolutePath` | string? — absolute git worktree checkout; null until created. Clearing after merge/remove is allowed. |
 | `WorktreeBranch` | string? — e.g. `dyson/{8-hex of session id}`; null until created |
 | `McpAccessMode` | enum |
@@ -190,6 +191,8 @@ Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListSessionsAsync(Guid?
 Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListChildSessionsAsync(Guid parentSessionId, CancellationToken ct = default);
 Task<Result<DysonPersistedSession, string>> GetFullSessionAsync(Guid sessionId, CancellationToken ct = default);
 Task<Result<Guid?, string>> GetCompactionPendingTurnIdAsync(Guid sessionId, CancellationToken ct = default);
+Task<Result<bool, string>> GetHudManualAsync(Guid sessionId, CancellationToken ct = default);
+Task<VoidResult<string>> SetHudManualAsync(Guid sessionId, bool manual, CancellationToken ct = default);
 Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>> ListActiveSessionsWithUnfinishedTurnsAsync(CancellationToken ct = default);
 Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListActiveDescendantSessionsAsync(CancellationToken ct = default);
 Task<VoidResult<string>> DeleteSessionAsync(Guid sessionId, CancellationToken ct = default);

@@ -238,19 +238,8 @@ public class DysonMetaSubagentReportRepositoryTests
                     .ToListAsync();
                 Assert.Empty(tables);
 
-                var now = DateTime.UtcNow;
-                old.Sessions.Add(new DysonSessionEntity
-                {
-                    Id = sessionId,
-                    SubjectId = DysonSubjects.Local,
-                    RuntimeId = 1,
-                    AgentMode = DysonAgentModes.MetaAgent,
-                    SystemPromptSnapshot = "old",
-                    CreatedUtc = now,
-                    UpdatedUtc = now,
-                    LastActivityUtc = now,
-                });
-                await old.SaveChangesAsync();
+                // Raw SQL: the current EF model may have session columns this old schema lacks.
+                await DysonTempDb.InsertOldSessionRowAsync(old, sessionId);
             }
 
             await using (var upgraded = new DysonDbContext(options))

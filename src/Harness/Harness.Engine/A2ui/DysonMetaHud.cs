@@ -64,11 +64,42 @@ public static class DysonMetaHud
         seen is { } s && now is { } n && (n.TurnId != s.TurnId || n.Revision > s.Revision);
 
     /// <summary>
-    /// Drawer auto-open with the per-device open mode: Auto (<paramref name="manual"/> false) opens on <see cref="IsNewRevision"/>;
+    /// Drawer auto-open with the open mode (desktop: per session, <see cref="LoadManualAsync"/>; phones: per device): Auto (<paramref name="manual"/> false) opens on <see cref="IsNewRevision"/>;
     /// Manual never opens by itself (only the pull tab does).
     /// </summary>
     public static bool ShouldAutoOpen(bool manual, (Guid TurnId, int Revision)? seen, (Guid TurnId, int Revision)? now) =>
         !manual && IsNewRevision(seen, now);
+
+    /// <summary>
+    /// Desktop open mode of one session (<see cref="DysonSessionEntity.HudManual"/>; false = Auto, the default).
+    /// Hops to the thread pool so a Blazor circuit never runs the DB work; never throws.
+    /// </summary>
+    public static async Task<Result<bool, string>> LoadManualAsync(IDysonSessionRepository sessions, Guid sessionId)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        try
+        {
+            return await Task.Run(() => sessions.GetHudManualAsync(sessionId)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return Result<bool, string>.AsError($"Failed to load HUD mode: {ex.Message}");
+        }
+    }
+
+    /// <summary>Saves the desktop open mode of one session; same thread-pool hop as <see cref="LoadManualAsync"/>.</summary>
+    public static async Task<VoidResult<string>> SaveManualAsync(IDysonSessionRepository sessions, Guid sessionId, bool manual)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        try
+        {
+            return await Task.Run(() => sessions.SetHudManualAsync(sessionId, manual)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new VoidResult<string>($"Failed to save HUD mode: {ex.Message}");
+        }
+    }
 
     /// <summary>True when a RenderA2ui call targets the HUD (cheap peek at <c>messages[0].*.surfaceId</c>; false on bad JSON).</summary>
     public static bool IsHudCall(DysonToolCall call)
