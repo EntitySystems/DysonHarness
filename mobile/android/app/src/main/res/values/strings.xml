@@ -198,6 +198,7 @@
     <string name="notif_allow">Allow</string>
     <string name="notif_available">%1$s is available. Tap to reconnect.</string>
     <string name="notif_channel_attention">Questions and updates</string>
+    <string name="notif_channel_attention_silent">Questions and updates while you use the PC</string>
     <string name="notif_channel_connection">Connection</string>
     <string name="notif_connected">Connected to %1$s</string>
     <string name="notif_looking">Looking for %1$s…</string>

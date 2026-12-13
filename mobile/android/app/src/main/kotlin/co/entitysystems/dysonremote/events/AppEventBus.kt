@@ -34,6 +34,9 @@ object Topics {
     /** MetaHudChanged of that Meta root (C45; delivered while its session is subscribed). */
     fun metaHud(sessionId: String) = Topic<HubEvent.MetaHudChanged>("meta/$sessionId/hud", 16)
 
+    /** C46 DesktopActive of that host: true while a Dyson window on the PC is focused (sent on connect and on each change). */
+    fun desktopActive(hostId: String) = Topic<Boolean>("hub/$hostId/desktop-active", 8)
+
     val Connection = Topic<ConnectionEvent>("connection", 64)
     val App = Topic<AppVisibility>("app", 8)
     val Keeper = Topic<KeeperChanged>("keeper", 8)

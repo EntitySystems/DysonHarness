@@ -196,6 +196,7 @@
   "notif_allow": "Allow",
   "notif_available": "{1} is available. Tap to reconnect.",
   "notif_channel_attention": "Questions and updates",
+  "notif_channel_attention_silent": "Questions and updates while you use the PC",
   "notif_channel_connection": "Connection",
   "notif_connected": "Connected to {1}",
   "notif_looking": "Looking for {1}…",

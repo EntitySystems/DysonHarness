@@ -12,6 +12,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonPrimitive
 import com.microsoft.signalr.Action
+import com.microsoft.signalr.Action1
 import com.microsoft.signalr.Action2
 import com.microsoft.signalr.HttpRequestException
 import com.microsoft.signalr.HubConnection
@@ -43,6 +44,8 @@ class SignalRTransport(
     private val tokenStored: (hostId: String) -> Boolean,
     private val userAgent: String,
     private val onPush: (HubEvent) -> Unit,
+    /** C46 `DesktopActive(bool)`: host-wide presence, not a [HubEvent] (no session, never routed to the hub topic). */
+    private val onDesktopActive: (Boolean) -> Unit = {},
 ) : HubTransport {
     private val _closed = CompletableDeferred<Unit>()
     override val closed: Deferred<Unit> get() = _closed
@@ -151,6 +154,11 @@ class SignalRTransport(
                 onPush(HubEvent.MetaHudChanged(id, dto))
             },
             JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "DesktopActive",
+            Action1<JsonElement> { a -> (a as? JsonPrimitive)?.takeIf { it.isBoolean }?.let { onDesktopActive(it.asBoolean) } },
             JsonElement::class.java,
         )
         conn.on(

@@ -43,6 +43,7 @@ class AttentionNotifierTest {
             bus.publish(Topics.Connection, ConnectionEvent.HubConnection(host, state, epoch))
         fun visible(v: Boolean) = bus.publish(Topics.App, AppVisibility(v))
         fun push(host: String, e: HubEvent) = bus.publish(Topics.hub(host), e)
+        fun desktop(host: String, active: Boolean) = bus.publish(Topics.desktopActive(host), active)
     }
 
     private fun rig(scope: kotlinx.coroutines.CoroutineScope): Rig {
@@ -109,6 +110,33 @@ class AttentionNotifierTest {
         assertEquals(0, posted.size)
         r.push("h2", question("q3"))
         assertEquals(1, posted.size)
+    }
+
+    @Test
+    fun desktopActivePostsSilentlyUntilTheConnectionDropsOrTheHostChanges() = runTest(UnconfinedTestDispatcher()) {
+        val r = rig(backgroundScope)
+        r.conn("h1")
+        r.conn("h1", ConnState.Connected, 1)
+        r.desktop("h1", true)
+        r.push("h1", question("q1"))
+        assertEquals(Notifications.CHANNEL_ATTENTION_SILENT, posted.single().channelId) // same key: each post replaces the last
+        r.desktop("h1", false)
+        r.push("h1", question("q2"))
+        assertEquals(Notifications.CHANNEL_ATTENTION, posted.single().channelId)
+        // A drop resets the flag; the server re-sends the current value after the next connect.
+        r.desktop("h1", true)
+        r.conn("h1", ConnState.Reconnecting(1, 1))
+        r.push("h1", question("q3"))
+        assertEquals(Notifications.CHANNEL_ATTENTION, posted.single().channelId)
+        r.conn("h1", ConnState.Connected, 2)
+        r.desktop("h1", true)
+        r.desktop("h2", false) // another host's value is not heard
+        r.push("h1", question("q4"))
+        assertEquals(Notifications.CHANNEL_ATTENTION_SILENT, posted.single().channelId)
+        // Host switch: the new host starts loud.
+        r.conn("h2")
+        r.push("h2", question("q5"))
+        assertEquals(Notifications.CHANNEL_ATTENTION, posted.single().channelId)
     }
 
     @Test

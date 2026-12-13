@@ -148,6 +148,10 @@ class ProtocolFixturesTest {
             val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
             a[0] to DysonJson.decodeFromString<MetaHudDto>(a[1].toString())
         },
+        // C46 (F63): `[active]`, one JSON boolean.
+        "hub-event-desktop-active.json" to { s ->
+            DysonJson.parseToJsonElement(s).jsonArray.also { assertEquals(true, it.single().toString().toBooleanStrict()) }
+        },
         // C39-C42 (plan 468): desktop-only consumers, PARITY.md rows C39-C42 (Android n/a); here only that the fixtures parse.
         "auth-request-body-desktop.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject },
         "hub-scratch-files.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },

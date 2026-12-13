@@ -2245,6 +2245,17 @@
         }
       }
     },
+    "notif_channel_attention_silent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questions and updates while you use the PC"
+          }
+        }
+      }
+    },
     "notif_channel_connection": {
       "extractionState": "manual",
       "localizations": {

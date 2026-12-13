@@ -193,6 +193,9 @@ final class RemoteRepository {
             guard a.indices.contains(1), a[1] != .null else { return .metaHudChanged(sessionId: id, hud: nil) }
             guard let h = dto(1, MetaHudDto.self) else { return nil }
             return .metaHudChanged(sessionId: id, hud: h)
+        case "DesktopActive":
+            guard let active = a.first?.bool else { return nil }
+            return .desktopActive(active)
         default:
             return nil
         }
@@ -213,7 +216,7 @@ final class RemoteRepository {
             bus.publish(Topics.plans(id), .snapshot(workDirectoryId: id, plans: plans))
         case .metaHudChanged(let id, let hud):
             bus.publish(Topics.metaHud(id), .changed(sessionId: id, hud: hud))
-        case .revoked:
+        case .revoked, .desktopActive:
             break
         }
     }

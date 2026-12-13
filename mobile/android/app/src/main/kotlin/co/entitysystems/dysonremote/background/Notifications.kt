@@ -22,6 +22,9 @@ import co.entitysystems.dysonremote.R
 object Notifications {
     const val CHANNEL_CONNECTION = "connection"
     const val CHANNEL_ATTENTION = "attention_v2"
+
+    /** F63: same posts while the host's desktop window is in use, no sound and no vibration. */
+    const val CHANNEL_ATTENTION_SILENT = "attention_silent_v1"
     private const val LEGACY_ATTENTION = "attention"
     const val CONNECTION_ID = 1
 
@@ -36,13 +39,19 @@ object Notifications {
     /** Needs a real permission check on API 33+ (areNotificationsEnabled covers the runtime permission and the app-level switch). */
     fun canPost(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+    /** F63: the silent twin while the desktop is in use (C46 DesktopActive true), else the sounding channel. */
+    fun attentionChannelId(silent: Boolean): String = if (silent) CHANNEL_ATTENTION_SILENT else CHANNEL_ATTENTION
+
     /**
      * One attention notification (DEFAULT channel), grouped per host. [text] is the finished sentence; the tap opens MainActivity with the
      * host / work directory / session extras. The request code is the notification id, so each key keeps its own immutable PendingIntent.
-     * No-op without notification permission.
+     * No-op without notification permission. [silent] (F63) posts on [CHANNEL_ATTENTION_SILENT], but never when the user blocked
+     * [CHANNEL_ATTENTION]: the silent channel must not bypass that.
      */
-    fun attention(context: Context, hostId: String, spec: NotificationSpec, text: String) {
+    fun attention(context: Context, hostId: String, spec: NotificationSpec, text: String, silent: Boolean = false) {
         if (!canPost(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (silent && manager.getNotificationChannel(CHANNEL_ATTENTION)?.importance == NotificationManager.IMPORTANCE_NONE) return
         val id = attentionId(spec.key)
         val open = PendingIntent.getActivity(
             context, id,
@@ -50,7 +59,7 @@ object Notifications {
                 .putExtra(EXTRA_HOST_ID, hostId).putExtra(EXTRA_WORK_DIR_ID, spec.workDirId).putExtra(EXTRA_SESSION_ID, spec.sessionId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = NotificationCompat.Builder(context, CHANNEL_ATTENTION)
+        val n = NotificationCompat.Builder(context, attentionChannelId(silent))
             .setSmallIcon(R.drawable.ic_stat_dyson)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(text)
@@ -59,7 +68,7 @@ object Notifications {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(id, n)
+        manager.notify(id, n)
     }
 
     /**
@@ -69,7 +78,8 @@ object Notifications {
     fun soundUri(context: Context): Uri = Uri.parse("android.resource://${context.packageName}/raw/meta_notify")
 
     /**
-     * The silent connection channel (LOW, no badge) and the attention channel (DEFAULT, [soundUri]). Idempotent; call from Application.onCreate.
+     * The silent connection channel (LOW, no badge), the attention channel (DEFAULT, [soundUri]) and its silent twin
+     * [CHANNEL_ATTENTION_SILENT] (DEFAULT, no sound, no vibration; F63). Idempotent; call from Application.onCreate.
      * Migration: a legacy `attention` channel (system default sound) is deleted once [CHANNEL_ATTENTION] exists; if the user had blocked it
      * (IMPORTANCE_NONE) the new channel starts blocked. Later launches find no legacy channel, so the user's own edits to the new one stay.
      */
@@ -87,6 +97,10 @@ object Notifications {
             )
         }
         manager.createNotificationChannel(attention)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ATTENTION_SILENT, context.getString(R.string.notif_channel_attention_silent), NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { setSound(null, null); enableVibration(false) },
+        )
         if (legacy != null) manager.deleteNotificationChannel(LEGACY_ATTENTION)
     }
 

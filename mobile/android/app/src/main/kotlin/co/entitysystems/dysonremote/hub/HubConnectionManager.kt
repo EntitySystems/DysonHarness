@@ -59,7 +59,8 @@ data class HubTiming(
  *
  * [connectivity] is true while the phone has a network; a false-to-true flip skips the current wait.
  *
- * Pushes go to [bus] through [push] (hub/{hostId}, plus session/{id} for per-session events); state changes are
+ * Pushes go to [bus] through [push] (hub/{hostId}, plus session/{id} for per-session events; C46 DesktopActive goes to
+ * [Topics.desktopActive] straight from the transport); state changes are
  * published on [Topics.Connection]. There is no callback or SharedFlow for consumers: subscribe to a topic.
  */
 class HubConnectionManager(
@@ -76,7 +77,7 @@ class HubConnectionManager(
     private val bus: AppEventBus = AppEventBus(),
     /** Makes the transport of one connection attempt; tests script it (plan 491). */
     private val transportFactory: HubTransportFactory = { ep, onPush ->
-        SignalRTransport(ep, tokenBlocking, tokenStored, userAgent, onPush)
+        SignalRTransport(ep, tokenBlocking, tokenStored, userAgent, onPush) { bus.publish(Topics.desktopActive(ep.id), it) }
     },
 ) {
     private val _state = MutableStateFlow<ConnState>(ConnState.Idle)
