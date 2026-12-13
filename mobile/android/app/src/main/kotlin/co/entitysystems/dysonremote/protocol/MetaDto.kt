@@ -1,6 +1,9 @@
 package co.entitysystems.dysonremote.protocol
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Meta panel DTOs (docs/remote/README.md, C21 agents and C22 plans). status is the desktop DysonSessionStatus name
@@ -35,6 +38,15 @@ data class PlanDto(
     val archivedUtc: String? = null,
     val buildAgentId: String? = null,
 )
+
+/**
+ * C45 `GetMetaHud` result and `MetaHudChanged` payload: the Meta root's persistent HUD. [surface] is the C34 wire surface
+ * (`surfaceId` `meta_hud_surface`), kept raw for [co.entitysystems.dysonremote.a2ui.A2uiSurface].
+ */
+@Serializable
+data class MetaHudDto(val turnId: String, val surface: JsonObject) {
+    val revision: Int get() = (surface["revision"] as? JsonPrimitive)?.intOrNull ?: 0
+}
 
 /** GetPlan: the plan row plus its markdown body. */
 @Serializable

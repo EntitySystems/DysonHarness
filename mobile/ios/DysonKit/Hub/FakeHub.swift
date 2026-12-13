@@ -82,6 +82,8 @@ final class FakeHub {
             return try toolCall(sid, turnId: text(1) ?? "", callId: text(2) ?? "")
         case "GetPipelineCard":
             return Self.pipelineCard
+        case "GetMetaHud":
+            return sid.hasPrefix("meta-") ? Self.metaHud : .null
         case "SubmitA2uiAction":
             try submitA2uiAction(sid, turnId: text(1) ?? "", surfaceId: text(2) ?? "", model: a.indices.contains(4) ? a[4] : .null)
             return .object(["ok": .bool(true)])
@@ -107,6 +109,23 @@ final class FakeHub {
         .object(["id": .string("ag-4"), "subagentId": .int(1), "agentMode": .string("Drone"), "title": .string("Typed roster"),
                  "status": .string("Completed"), "isRunning": .bool(false), "children": .array([])]),
     ])])
+
+    /// C45 / S6.l: the Meta root's HUD (collapsed on open: the first snapshot never auto-opens).
+    private static let metaHud: JSONValue = .object([
+        "turnId": .string("mt-hud"),
+        "surface": .object([
+            "surfaceId": .string("meta_hud_surface"), "revision": .int(1), "dataModel": .object([:]),
+            "components": .array([
+                .object(["id": .string("root"), "component": .string("Column"), "children": .array([.string("stats"), .string("plan")])]),
+                .object(["id": .string("stats"), "component": .string("StatGroup"), "items": .array([
+                    .object(["label": .string("Drones"), "value": .string("2")]),
+                    .object(["label": .string("Plans"), "value": .string("1 building")]),
+                    .object(["label": .string("Questions"), "value": .string("1")]),
+                ])]),
+                .object(["id": .string("plan"), "component": .string("ActionButton"), "label": .string("Plan 14"), "func": .string("open_plan:14")]),
+            ]),
+        ]),
+    ])
 
     private static let plans: JSONValue = .array([
         .object(["id": .int(14), "title": .string("Meta panel on iOS"), "status": .string("Building"), "updatedUtc": .string("2026-12-06T09:40:12Z")]),

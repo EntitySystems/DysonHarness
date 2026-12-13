@@ -342,6 +342,14 @@ nonisolated extension MetaAgentsDto {
     init(from d: Decoder) throws { agents = try d.container(keyedBy: AnyKey.self).val("agents", []) }
 }
 
+/// C45 `GetMetaHud` / `MetaHudChanged`: the Meta root's HUD. `surface` is the raw C34 wire surface (kept as JSON like `TurnDto.a2ui`);
+/// `turnId` is the hosting turn.
+nonisolated struct MetaHudDto: Decodable, Equatable, Sendable {
+    var turnId: String
+    var surface: JSONValue
+    var revision: Int { surface["revision"]?.int ?? 0 }
+}
+
 /// status: Draft | Building | Completed | Stale (unknown renders raw); `archivedUtc` set = archived.
 nonisolated struct PlanDto: Decodable, Equatable, Sendable, Identifiable {
     var id: Int

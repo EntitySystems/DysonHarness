@@ -31,6 +31,9 @@ object Topics {
     /** PlansChanged snapshots of that work directory (delivered while a Meta root of it is subscribed). */
     fun plans(workDirectoryId: String) = Topic<PlansEvent>("plans/$workDirectoryId", 16)
 
+    /** MetaHudChanged of that Meta root (C45; delivered while its session is subscribed). */
+    fun metaHud(sessionId: String) = Topic<HubEvent.MetaHudChanged>("meta/$sessionId/hud", 16)
+
     val Connection = Topic<ConnectionEvent>("connection", 64)
     val App = Topic<AppVisibility>("app", 8)
     val Keeper = Topic<KeeperChanged>("keeper", 8)

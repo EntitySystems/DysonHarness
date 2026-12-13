@@ -4,10 +4,12 @@ import co.entitysystems.dysonremote.net.HostEndpoint
 import co.entitysystems.dysonremote.net.applyPinning
 import co.entitysystems.dysonremote.protocol.DysonJson
 import co.entitysystems.dysonremote.protocol.MetaAgentsDto
+import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.protocol.PlanDto
 import co.entitysystems.dysonremote.protocol.SessionStatusDto
 import co.entitysystems.dysonremote.protocol.TurnDto
 import com.google.gson.JsonElement
+import com.google.gson.JsonNull
 import com.google.gson.JsonPrimitive
 import com.microsoft.signalr.Action
 import com.microsoft.signalr.Action2
@@ -136,6 +138,17 @@ class SignalRTransport(
                 val id = (wd as? JsonPrimitive)?.asString ?: return@Action2
                 val dto = decode<List<PlanDto>>(plans) ?: return@Action2
                 onPush(HubEvent.PlansChanged(id, dto))
+            },
+            JsonElement::class.java,
+            JsonElement::class.java,
+        )
+        conn.on(
+            "MetaHudChanged",
+            Action2<JsonElement, JsonElement> { sid, hud ->
+                val id = (sid as? JsonPrimitive)?.asString ?: return@Action2
+                // A null payload is the cleared HUD (C45); a malformed one is dropped like any other push.
+                val dto = if (hud == null || hud is JsonNull) null else decode<MetaHudDto>(hud) ?: return@Action2
+                onPush(HubEvent.MetaHudChanged(id, dto))
             },
             JsonElement::class.java,
             JsonElement::class.java,
