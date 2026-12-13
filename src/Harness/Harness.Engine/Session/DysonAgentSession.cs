@@ -6005,7 +6005,13 @@ public abstract class DysonAgentSession
             if (stored.IsError)
                 AppendLog($"Subagent report not stored: {stored.Error}");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            // Stop while waiting on the DB gate: let the turn itself observe the cancellation, so the
+            // host drain gets "Prompt was cancelled" instead of an escaped exception.
+            AppendLog("Subagent report not stored: cancelled.");
+        }
+        catch (Exception ex)
         {
             AppendLog($"Subagent report not stored: {ex.Message}");
         }

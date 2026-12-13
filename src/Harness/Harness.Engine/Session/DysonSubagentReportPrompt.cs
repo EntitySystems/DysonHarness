@@ -65,8 +65,16 @@ public static class DysonSubagentReportPrompt
         ArgumentNullException.ThrowIfNull(interrupt);
 
         var name = string.IsNullOrWhiteSpace(title) ? "(untitled)" : title.Trim();
-        var line = $"{name} · #{interrupt.SubagentId} · {OutcomeLabel(interrupt.Kind)}";
-        return line.Length > 200 ? line[..200] : line;
+        var suffix = $" · #{interrupt.SubagentId} · {OutcomeLabel(interrupt.Kind)}";
+        var room = Math.Max(0, 200 - suffix.Length);
+        if (name.Length > room)
+        {
+            // Clip the name, not the suffix; never split a surrogate pair.
+            var cut = room > 0 && char.IsHighSurrogate(name[room - 1]) ? room - 1 : room;
+            name = name[..cut];
+        }
+
+        return name + suffix;
     }
 
     /// <summary>

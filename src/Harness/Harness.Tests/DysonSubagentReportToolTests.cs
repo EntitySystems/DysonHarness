@@ -183,6 +183,15 @@ public class DysonSubagentReportToolTests
     }
 
     [Fact]
+    public void StoredTitle_ClipsName_KeepsSuffix()
+    {
+        var title = DysonSubagentReportPrompt.BuildStoredTitle(Interrupt(), new string('a', 300));
+
+        Assert.Equal(200, title.Length);
+        Assert.EndsWith(" · #7 · completed", title, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task NonRootOrNonMeta_OrUnpersisted_StoresNothing()
     {
         var workDir = CreateWorkDir();
