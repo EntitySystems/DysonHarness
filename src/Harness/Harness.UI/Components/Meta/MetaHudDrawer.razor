@@ -29,7 +29,7 @@
             }
         </button>
         @* Open mode: per session in the DB (local page) or in memory (remote page). Native radios: arrow keys move the choice; hidden while collapsed. *@
-        <fieldset class="meta-hud__mode" @onkeydown="OnPanelKeyDownAsync">
+        <fieldset class="meta-hud__mode" disabled="@(!_modeLoaded)" @onkeydown="OnPanelKeyDownAsync">
             <legend class="sr-only">HUD open mode</legend>
             <label class="meta-hud__mode-option">
                 <input type="radio" class="sr-only" name="meta-hud-mode" checked="@(!_manual)" @onchange="() => SetManualAsync(false)" />
@@ -114,9 +114,9 @@
             _open = false;
             _unseen = false;
             _modeGeneration++;
+            _manual = false;
             if (PersistMode && Guid.TryParse(SessionKey, out var id) && id != Guid.Empty)
             {
-                _manual = false;
                 _modeLoaded = false;
                 load = id;
             }
@@ -171,6 +171,7 @@
         _modeGeneration++;
         _manual = manual;
         _modeLoaded = true;
+        _open |= !_manual && _unseen;
         if (!PersistMode || !Guid.TryParse(_sessionKey, out var id) || id == Guid.Empty)
             return;
 
