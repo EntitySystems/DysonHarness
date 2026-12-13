@@ -37,6 +37,20 @@ public class DysonMetaHudTests
     }
 
     [Fact]
+    public void A_plain_post_with_the_marker_text_is_not_a_HUD_turn()
+    {
+        var session = new StubSession();
+        var post = session.AppendDisplayInfoTurn(DysonMetaHud.TurnText);
+        Assert.False(DysonMetaHud.IsHudTurn(post));
+        Assert.Null(DysonMetaHud.FindTurn(session.Turns));
+        Assert.Equal(1, DysonMetaChatWindow.InteractionCount(post));
+
+        var hud = session.TryApplyA2ui(Parse(Create(Hud, Text("root", "one"))), null, null);
+        Assert.False(hud.IsError, hud.IsError ? hud.Error.Message : null);
+        Assert.Equal(hud.Value.TurnId, DysonMetaHud.FindTurn(session.Turns)!.Id);
+    }
+
+    [Fact]
     public void Message_is_ignored_and_turn_text_is_the_marker()
     {
         var session = new StubSession();

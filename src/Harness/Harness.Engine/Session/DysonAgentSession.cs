@@ -5139,11 +5139,16 @@ public abstract class DysonAgentSession
         DysonA2uiSurface? a2uiSurface = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        var text = message.Trim();
+        // Only the HUD surface may carry the HUD marker; any other post with that exact text is escaped
+        // (same rendered text) so it can never be hidden, kept forever, or shadow the real HUD turn.
+        if (text == DysonMetaHud.TurnText && a2uiSurface?.SurfaceId != DysonMetaHud.SurfaceId)
+            text = "\\" + text;
         var now = DateTime.UtcNow;
         var turn = new DysonAgentTurn
         {
             Kind = DysonAgentTurnKind.DisplayInfo,
-            AssistantText = message.Trim(),
+            AssistantText = text,
             StartedUtc = now,
             CompletedUtc = now,
             VisualizationId = visualizationId,
