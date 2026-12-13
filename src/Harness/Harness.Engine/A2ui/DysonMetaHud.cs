@@ -1,0 +1,106 @@
+using System.Text.Json;
+
+namespace DysonHarness;
+
+/// <summary>
+/// The root Meta Agent session HUD: one persistent A2UI surface (<see cref="SurfaceId"/>) written with the
+/// ordinary RenderA2ui tool. It lives on one DisplayInfo turn whose <c>AssistantText</c> is <see cref="TurnText"/>,
+/// renders in a drawer above the chat (never as a bubble), never ages out of the surface window and is never trimmed.
+/// Pure rules only; the session, chat window and UI call into these.
+/// </summary>
+public static class DysonMetaHud
+{
+    /// <summary>Reserved surface id. Underscores: the UAX #31 surfaceId check rejects hyphens.</summary>
+    public const string SurfaceId = "meta_hud_surface";
+
+    /// <summary>AssistantText marker of the hosting DisplayInfo turn. Survives deleteSurface and reloads.</summary>
+    public const string TurnText = "[hud]";
+
+    /// <summary>Drawer height cap in percent of the viewport (prompt, desktop CSS and both mobile apps).</summary>
+    public const int MaxHeightPercent = 30;
+
+    /// <summary>Components the HUD rejects: question-bound, media and feed-bound ones (compact, no hidden forms).</summary>
+    public static readonly IReadOnlySet<string> DisallowedComponents = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "QuestionSlot",
+        DysonA2uiImage.ComponentName,
+        DysonA2uiImageGallery.ComponentName,
+        DysonA2uiLocalVideo.ComponentName,
+        DysonA2uiModel3D.ComponentName,
+        DysonA2uiAudio.ComponentName,
+    };
+
+    /// <summary>True for the DisplayInfo turn that hosts the HUD.</summary>
+    public static bool IsHudTurn(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        return turn.Kind == DysonAgentTurnKind.DisplayInfo && string.Equals(turn.AssistantText, TurnText, StringComparison.Ordinal);
+    }
+
+    /// <summary>The first HUD turn, or null.</summary>
+    public static DysonAgentTurn? FindTurn(IReadOnlyList<DysonAgentTurn> turns)
+    {
+        ArgumentNullException.ThrowIfNull(turns);
+        foreach (var turn in turns)
+        {
+            if (IsHudTurn(turn))
+                return turn;
+        }
+
+        return null;
+    }
+
+    /// <summary>The HUD to draw, or null when there is none or it holds neither components nor an error.</summary>
+    public static (Guid TurnId, DysonA2uiSurface Surface)? Find(IReadOnlyList<DysonAgentTurn> turns) =>
+        FindTurn(turns) is { A2uiSurface: { } surface } turn && (surface.Components.Count > 0 || surface.LastError is not null)
+            ? (turn.Id, surface)
+            : null;
+
+    /// <summary>
+    /// UI auto-open rule. False on the first observation (<paramref name="seen"/> null) and on the same revision;
+    /// true when the revision went up or the HUD was re-created on another turn.
+    /// </summary>
+    public static bool IsNewRevision((Guid TurnId, int Revision)? seen, (Guid TurnId, int Revision)? now) =>
+        seen is { } s && now is { } n && (n.TurnId != s.TurnId || n.Revision > s.Revision);
+
+    /// <summary>True when a RenderA2ui call targets the HUD (cheap peek at <c>messages[0].*.surfaceId</c>; false on bad JSON).</summary>
+    public static bool IsHudCall(DysonToolCall call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        if (!string.Equals(call.ToolName, "RenderA2ui", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("messages", out var messages)
+                && IsHudMessages(messages);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsHudMessages(JsonElement messages)
+    {
+        if (messages.ValueKind != JsonValueKind.Array || messages.GetArrayLength() == 0)
+            return false;
+        var first = messages[0];
+        if (first.ValueKind != JsonValueKind.Object)
+            return false;
+        foreach (var property in first.EnumerateObject())
+        {
+            if (property.Name != "version"
+                && property.Value.ValueKind == JsonValueKind.Object
+                && property.Value.TryGetProperty("surfaceId", out var id)
+                && id.ValueKind == JsonValueKind.String)
+            {
+                return string.Equals(id.GetString(), SurfaceId, StringComparison.Ordinal);
+            }
+        }
+
+        return false;
+    }
+}

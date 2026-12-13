@@ -105,6 +105,7 @@ Client to server (invocations; results are DTOs or a `HubException` message):
 - New in plan 465 (additive): `SendPromptWithUploads(sessionId, text?, clientMessageId?, uploadIds)` (C33) sends a prompt with files staged through `POST /api/remote/uploads`. See [C33](#c33-share-to-dyson-uploads).
 - New in plan 462 (additive): `TurnDto.a2ui?` / `questionEmbedded?` (C34, C34b), `SubmitA2uiAction(sessionId, turnId, surfaceId, sourceComponentId, localModel)` (C35), `GetPipelineCard(sessionId, turnId, componentId)` (C36) and per-device `@media` on surfaces (C37). See [C34-C37](#c34-c37-a2ui-surfaces).
 - New with the Questions tab (additive): `ListPendingQuestions(sessionId)` (C38, see [Meta panel](#meta-panel-additive)). Desktop-only follow-up: `ListPendingUserQuestions(sessionId)` (C43) and `DismissPendingQuestion(sessionId, questionId)` (C44).
+- New with the Meta HUD (additive, plan 522): `GetMetaHud(sessionId)` (C45) and the `MetaHudChanged` push, see [Meta panel](#meta-panel-additive). Only the desktop remote page consumes them so far.
 - New with remote workdir mode (additive, plan 468): `ListScratchFiles(workDirectoryId)` (C40, see [Meta panel](#meta-panel-additive)), `GetSessionTodos(sessionId)` (C41) and `StopAgent(sessionId)` (C42, see [Agent todos and stop](#c41-c42-agent-todos-and-stop)) and `platform` `"desktop"` on pairing (C39). Only the desktop client consumes them; Android and iOS ignore them.
 - `SendPrompt(sessionId, text, clientMessageId?)` returns `{ turnId, queued, clientMessageId? }`.
   - `text` is 1 to 20,000 chars. The prompt is queued if the session is busy.
@@ -140,6 +141,7 @@ Server to client:
 - `MetaAgentsChanged(sessionId, { agents })` (C21): the full agent tree of a Meta root. Sent only to a client subscribed to that Meta root. See [Meta panel](#meta-panel-additive).
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22): the full plan list of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
 - `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40): the full scratch file list (no bodies) of the Meta root's work directory. Same subscription. See [Meta panel](#meta-panel-additive).
+- `MetaHudChanged(sessionId, MetaHudDto?)` (C45): the Meta root's HUD, or null when cleared. Same subscription. See [Meta panel](#meta-panel-additive).
 - `Revoked()`: sent just before the server aborts the connection. The client wipes its token.
 
 `TurnDto` fields:
@@ -219,20 +221,29 @@ The Meta panel shows a Meta root's agents and its work directory's plans. It is 
 - Answering stays `AnswerQuestion(sessionId, questionId, selected, customText)`. Live changes: the root's usual `TurnUpserted` (a client re-lists).
 - Both are additive (`api` stays 1); an old server answers "Method does not exist." and the desktop client falls back to C38 (questions only).
 
+**Meta HUD (C45)** (plan 522; the desktop remote page consumes it first, Android and iOS follow as F62)
+- `GetMetaHud(sessionId)` returns `MetaHudDto?` = `{ turnId, surface }` for a **Meta root**: the session's persistent HUD, a single A2UI surface (`surfaceId` `meta_hud_surface`) the agent writes with `RenderA2ui` and the UI draws in a drawer above the chat. `surface` is exactly the C34 wire surface (`surfaceId`, `components`, `dataModel`, `revision`, optional `lastError`); the HUD allows no `QuestionSlot` or media component, so it never has `embeddedQuestions` or `@media`. `turnId` is the hosting turn.
+- The result is **null** when there is no HUD (never written, deleted, or empty) and for a session that is not a Meta root. Errors: `unknown_session`.
+- The HUD turn is **never** in `GetConversation` or `TurnUpserted` (it is a drawer, not a bubble).
+- A client auto-opens the drawer when `revision` goes up (or `turnId` changes) between two snapshots; the first snapshot after connecting does not auto-open. The drawer is at most 30% of the screen height and scrolls.
+- `ActionButton` funcs in the HUD go through the existing client func router: there is no new method.
+- Additive (`api` stays 1); an old server answers "Method does not exist." and the client treats that as no HUD (silent).
+
 **Events** (full snapshots; idempotent; a new snapshot replaces the old one wholesale)
 - `MetaAgentsChanged(sessionId, { agents })` (C21) is sent when an agent is added, ends or is deleted, or when a status, title, step activity, model or todo count changes anywhere in the tree.
 - `PlansChanged(workDirectoryId, [PlanDto])` (C22) is sent when a plan is created, edited, changes status, starts a build, is archived or restored, or is deleted.
 - `ScratchChanged(workDirectoryId, [ScratchFileSummaryDto])` (C40) is sent when a scratch file is created, edited, renamed, reordered or deleted.
+- `MetaHudChanged(sessionId, MetaHudDto?)` (C45) is sent when the root's HUD turn changes. The payload is the full HUD, or **null** when it was cleared (`deleteSurface`).
 - All are coalesced to at most one push per 500 ms per Meta root (leading and trailing). They are snapshots, not deltas, so a lost or repeated event is harmless.
 
 **Subscription (no new method)**
-- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` for that root and `PlansChanged` and `ScratchChanged` for the root's work directory.
+- `Subscribe(sessionId)` on a **Meta root** also delivers `MetaAgentsChanged` and `MetaHudChanged` for that root and `PlansChanged` and `ScratchChanged` for the root's work directory.
 - It uses the same lease and counts once toward the 10-subscription cap. `Unsubscribe(sessionId)` stops both.
 - A non-Meta session gets nothing new.
 
 **Reconnect resync** (extends checklist item 8):
 1. `Subscribe(sessionId)` first.
-2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)`, `ListPendingQuestions(sessionId)` and (desktop client) `ListScratchFiles(workDirectoryId)`.
+2. Then `ListMetaAgents(sessionId)`, `ListPlans(workDirectoryId)`, `ListPendingQuestions(sessionId)` and (desktop client) `ListScratchFiles(workDirectoryId)` and `GetMetaHud(sessionId)`.
 3. Replace the held lists wholesale with the newest snapshot, whether it came from a list result or an event.
    Invocation results are not ordered with server pushes, so a list result can arrive after a newer push. A client must therefore drop a list result when a push snapshot for the same list arrived while the list call was in flight.
 
@@ -404,6 +415,7 @@ Additive contract items only (`api` stays 1; Android and iOS ignore them, each h
 - **C39:** `POST /api/remote/auth/requests` accepts `platform: "desktop"` (body fixture `auth-request-body-desktop.json`). The host's pairing modal and device list show a PC icon for it. A paired desktop is as trusted as a phone: it can run prompts, and so tools and shells, on the host.
 - **C40:** `ListScratchFiles(workDirectoryId)` and the `ScratchChanged` push, see [Meta panel](#meta-panel-additive).
 - **C41 / C42:** `GetSessionTodos` and `StopAgent`, see [Agent todos and stop](#c41-c42-agent-todos-and-stop) (kept there; not repeated here).
+- **C45:** `GetMetaHud` and the `MetaHudChanged` push, see [Meta panel](#meta-panel-additive). Consumed by the desktop remote page; Android and iOS in plan 522 phase 3 (F62).
 - **C43 / C44:** `ListPendingUserQuestions` and `DismissPendingQuestion`, see [Meta panel](#meta-panel-additive) (pending question rows incl. read-only secure-data requests).
 
 Transport: the client uses `skipNegotiation` WebSockets with the bearer in the `Authorization` header, like iOS (`DysonLanHubTransport`, via the .NET SignalR client). It pins SHA-256 of the leaf certificate before sending anything, treats a different certificate as "server identity changed" (never replaced silently), and refuses a peer whose `api` is not 1. The token is stored sealed in the client's database. The client does not use: remote secure-data submission (answered on the host only), creating normal sessions, creating or deleting work directories, voice, the browser window, or HTML visualizations.

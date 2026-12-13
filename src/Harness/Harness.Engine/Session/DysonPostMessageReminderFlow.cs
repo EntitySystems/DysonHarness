@@ -127,7 +127,8 @@ public static class DysonPostMessageReminderFlow
         {
             if (call.Status == DysonToolCallStatus.Completed
                 && call.Result?.IsError != true
-                && PostToolNames.Contains(call.Call.ToolName))
+                && PostToolNames.Contains(call.Call.ToolName)
+                && !DysonMetaHud.IsHudCall(call.Call))
             {
                 return true;
             }

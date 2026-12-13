@@ -11,7 +11,7 @@ namespace Harness.UI.Remote;
 /// <see cref="HubException"/>, whose message reaches the client. Server to client: <c>TurnUpserted(sessionId, TurnDto)</c>,
 /// <c>SessionStatus(sessionId, SessionStatusDto)</c>, <c>Revoked()</c>; for a Meta root also
 /// <c>MetaAgentsChanged(sessionId, MetaAgentsDto)</c>, <c>PlansChanged(workDirectoryId, PlanDto[])</c> and
-/// <c>ScratchChanged(workDirectoryId, ScratchFileSummaryDto[])</c>.
+/// <c>ScratchChanged(workDirectoryId, ScratchFileSummaryDto[])</c> and <c>MetaHudChanged(sessionId, MetaHudDto?)</c> (null: HUD cleared).
 /// </summary>
 [Authorize(AuthenticationSchemes = DysonDeviceAuthHandler.SchemeName)]
 public sealed class DysonRemoteHub(
@@ -86,6 +86,10 @@ public sealed class DysonRemoteHub(
     /// <summary>C40. Meta scratch files without bodies, newest first. Errors: <c>unknown_work_directory</c>.</summary>
     public async Task<IReadOnlyList<ScratchFileSummaryDto>> ListScratchFiles(Guid workDirectoryId) =>
         await Call<IReadOnlyList<ScratchFileSummaryDto>>(nameof(ListScratchFiles), workDirectoryId).ConfigureAwait(false);
+
+    /// <summary>C45. The Meta root's persistent HUD surface, or null (no HUD, or not a Meta root). Errors: <c>unknown_session</c>.</summary>
+    public async Task<MetaHudDto?> GetMetaHud(Guid sessionId) =>
+        await Call<MetaHudDto?>(nameof(GetMetaHud), sessionId).ConfigureAwait(false);
 
     public async Task<PlanDetailDto> GetPlan(Guid workDirectoryId, long planId) =>
         await Call<PlanDetailDto>(nameof(GetPlan), workDirectoryId, planId).ConfigureAwait(false);

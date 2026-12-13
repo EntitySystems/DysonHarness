@@ -581,6 +581,14 @@ public class DysonRemoteA2uiTests
         Assert.True(conversation.Turns[1].QuestionEmbedded);
         Assert.Null(conversation.Turns[1].Question);
 
+        var hud = DysonRemoteToolCallsTests.Load<MetaHudDto>("hub-meta-hud.json", out var hudNode);
+        DysonRemoteToolCallsTests.AssertSameKeys(hudNode, JsonSerializer.SerializeToNode(hud, DysonRemoteToolCallsTests.HubJson)!);
+        Assert.Equal(DysonMetaHud.SurfaceId, hud.Surface["surfaceId"]!.GetValue<string>());
+        var hudEvent = DysonRemoteToolCallsTests.Parse("hub-event-meta-hud-changed.json").AsArray();
+        Assert.Equal(2, hudEvent.Count);
+        Assert.True(Guid.TryParse(hudEvent[0]!.GetValue<string>(), out _));
+        DysonRemoteToolCallsTests.AssertSameKeys(hudNode, hudEvent[1]!);
+
         var pipeline = DysonRemoteToolCallsTests.Load<PipelineCardDto>("hub-pipeline-card.json", out var pipelineNode);
         DysonRemoteToolCallsTests.AssertSameKeys(pipelineNode, JsonSerializer.SerializeToNode(pipeline, DysonRemoteToolCallsTests.HubJson)!);
 
@@ -751,6 +759,84 @@ public class DysonRemoteA2uiTests
         Assert.True(list[1].Question.MultiSelect);
         for (var i = 0; i < list.Count; i++)
             DysonRemoteToolCallsTests.AssertSameKeys(node.AsArray()[i]!, JsonSerializer.SerializeToNode(list[i], DysonRemoteToolCallsTests.HubJson)!);
+    }
+
+    // ---- C45 --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task GetMetaHud_returns_the_surface_and_null_without_one_or_for_a_non_meta_session()
+    {
+        await using var meta = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        await using var work = await Fixture.StartAsync(DysonAgentModes.Work);
+
+        Assert.Null((await meta.Facade.GetMetaHudAsync(meta.RootId)).Value);
+
+        var applied = meta.Root.TryApplyA2ui(Parse(Create(DysonMetaHud.SurfaceId, Comp("root", "Text", o => o["text"] = "hi"))), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        var hud = (await meta.Facade.GetMetaHudAsync(meta.RootId)).Value;
+        Assert.NotNull(hud);
+        Assert.Equal(applied.Value.TurnId, hud.TurnId);
+        Assert.Equal(DysonMetaHud.SurfaceId, hud.Surface["surfaceId"]!.GetValue<string>());
+        Assert.Null(hud.Surface["embeddedQuestions"]);
+
+        var cleared = meta.Root.TryApplyA2ui(
+            Parse(new JsonObject { ["version"] = "1.0", ["deleteSurface"] = new JsonObject { ["surfaceId"] = DysonMetaHud.SurfaceId } }), null, null);
+        Assert.False(cleared.IsError, cleared.IsError ? cleared.Error.Message : null);
+        Assert.Null((await meta.Facade.GetMetaHudAsync(meta.RootId)).Value);
+
+        Assert.Null((await work.Facade.GetMetaHudAsync(work.RootId)).Value);
+        Assert.Equal(DysonRemoteSessionFacade.UnknownSessionError, (await meta.Facade.GetMetaHudAsync(Guid.NewGuid())).Error);
+    }
+
+    [Fact]
+    public async Task The_HUD_turn_is_not_in_GetConversation()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var applied = f.Root.TryApplyA2ui(Parse(Create(DysonMetaHud.SurfaceId, Comp("root", "Text", o => o["text"] = "hi"))), null, null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+        f.Root.AppendDisplayInfoTurn("a bubble");
+
+        var conversation = (await f.Facade.GetConversationAsync(f.RootId)).Value;
+
+        Assert.DoesNotContain(conversation.Turns, t => t.Id == applied.Value.TurnId);
+        Assert.Contains(conversation.Turns, t => t.AssistantText == "a bubble");
+    }
+
+    [Fact]
+    public async Task Meta_HUD_fixtures_match_engine_output()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var surface = new DysonA2uiSurface(
+            DysonMetaHud.SurfaceId,
+            null,
+            new[]
+            {
+                Comp("root", "Column", o => o["children"] = new JsonArray("title", "status", "plan")),
+                Comp("title", "Text", o => { o["text"] = "Meta HUD"; o["variant"] = "h2"; }),
+                Comp("status", "Text", o => o["text"] = new JsonObject { ["@path"] = "/status" }),
+                Comp("plan", "ActionButton", o => { o["@catalogId"] = DysonCatalog; o["label"] = "Plan 464"; o["func"] = "open_plan:464"; }),
+            }.ToDictionary(c => c["id"]!.GetValue<string>(), c => c),
+            new JsonObject { ["status"] = "2 drones running" },
+            3,
+            null);
+        f.Root.AppendDisplayInfoTurn(DysonMetaHud.TurnText, a2uiSurface: surface);
+
+        var hud = (await f.Facade.GetMetaHudAsync(f.RootId)).Value!;
+        var actual = JsonSerializer.SerializeToNode(hud, DysonRemoteToolCallsTests.HubJson)!;
+        var fileNode = DysonRemoteToolCallsTests.Parse("hub-meta-hud.json");
+        var eventNode = DysonRemoteToolCallsTests.Parse("hub-event-meta-hud-changed.json").AsArray()[1]!;
+
+        foreach (var fixture in new[] { fileNode, eventNode })
+        {
+            Assert.True(Guid.TryParse((string?)fixture["turnId"], out _));
+            Assert.True(Canon(fixture["surface"]) == Canon(actual["surface"]), "HUD fixture drifted from the engine: " + Canon(actual["surface"]));
+        }
+
+        // The wire surface reads back into the desktop model (what the remote page and the machines do).
+        var mapped = DysonRemoteTurnMapper.MapHud(hud);
+        Assert.Equal(hud.TurnId, mapped!.TurnId);
+        Assert.Equal(3, mapped.Surface.Revision);
+        Assert.Null(DysonRemoteTurnMapper.MapHud(null));
     }
 
     // ---- shared scaffolding -----------------------------------------------------------------

@@ -294,6 +294,8 @@ public class DysonPendingQuestionSourceTests
 
         public Task<Result<MetaAgentsDto, string>> ListAgentsAsync(CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<Result<DysonRemoteMetaHud?, string>> GetMetaHudAsync(CancellationToken ct) => throw new NotSupportedException();
+
         public Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct) => throw new NotSupportedException();
 
         public Task<Result<PlanDetailDto, string>> GetPlanAsync(long planId, CancellationToken ct) => throw new NotSupportedException();

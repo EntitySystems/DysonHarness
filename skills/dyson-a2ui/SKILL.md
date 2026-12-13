@@ -25,7 +25,7 @@ description: >-
 - Stable UAX#31 `surfaceId` (e.g. `deploy_form`; no `dyson_` prefix).
 - `createSurface {surfaceId, catalogId?, components, dataModel?}` once; exactly one `"id":"root"`, every child id must exist.
 - Then `updateComponents {surfaceId, components}` (same id replaces) / `updateDataModel {surfaceId, path?, value}` (RFC 6901, default `/`; `null` deletes). Re-create is `INTEGRITY_ERROR`; `deleteSurface {surfaceId}` drops it.
-- No surface-count limit: you never need to delete surfaces to make room. The chat shows only the newest 50 surfaces per session (by creation order; an update does not reorder). Older ones silently stop rendering while their message text stays; updating one still succeeds but returns `"rendered":false` (the user will not see it), so re-create important content under a new `surfaceId` instead.
+- No surface-count limit: you never need to delete surfaces to make room. The chat shows only the newest 50 surfaces per session (by creation order; an update does not reorder). Older ones silently stop rendering while their message text stays; updating one still succeeds but returns `"rendered":false` (the user will not see it), so re-create important content under a new `surfaceId` instead. Except the HUD (§6b5), which never ages out.
 - `ActionButton` / `QuestionSlot` / `LocalVideo` / `Model3D` / `DirectoryView` / `PipelineRun` / `SubagentTasks` / `TreeDiagram` are Dyson catalog components. They work with `catalogId` omitted (or set to `a2ui://dyson/catalogs/v1/catalog.json`). Only an explicit basic surface `catalogId` or component `"@catalogId"` rejects them. No component needs `@catalogId`.
 - The CopilotKit playground id `https://copilotkit.ai/a2ui/catalogs/playground/v1` is accepted as an alias of the Dyson catalog.
 - Prefer omitting `catalogId` (default: the Dyson catalog). An explicit `catalogId` / `"@catalogId"` must be one of these full literals: `a2ui://dyson/catalogs/v1/catalog.json` (Dyson), `https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json` (basic), or the playground id above. Shorthands such as `"dyson"` or `"basic"` are `VALIDATION_FAILED`.
@@ -196,6 +196,26 @@ Cards linked by lines, drawn by the host. `nodes` is the root array; each node n
   {"id":"auth","title":"Auth","tags":[{"label":"degraded","color":"red"}]},
   {"id":"orders","title":"Orders","text":"Postgres + queue","tags":[{"label":"new","color":"accent"}],"children":[
    {"id":"billing","title":"Billing"}]}]}]}
+```
+
+## 6b5. Session HUD (meta_hud_surface)
+
+One persistent dashboard per session: the reserved `surfaceId` `meta_hud_surface` (underscores: surface ids follow UAX #31, so no hyphens, and `dyson_` is reserved). It shows in a drawer above the chat, never as a bubble, never ages out of the 50-surface window, and opens by itself on each update. The drawer is at most 30% of the screen height and then scrolls, so keep it to about 6-10 rows.
+
+- Put on it: a Row of `Stat` counts, `SubagentTasks` for running drones, a `Table` of plans with `open_plan:` ActionButtons, pending decisions as a short list, `PipelineRun` for CI.
+- Allowed: everything in the catalog except `QuestionSlot`, `Image`, `ImageGallery`, `LocalVideo`, `Model3D` and `AudioPlayer` (`VALIDATION_FAILED`: not allowed in the HUD). Buttons are `ActionButton` only.
+- `createSurface` on an existing HUD replaces it (no `INTEGRITY_ERROR`), so after compaction or a restart just send a full snapshot. Otherwise update with `updateDataModel` / `updateComponents`. `deleteSurface` clears it.
+- `message` is ignored and `questionId` is rejected. A HUD update is not a reply: still post the answer or question in chat.
+
+```json
+{"messages":[{"version":"1.0","createSurface":{"surfaceId":"meta_hud_surface","catalogId":"a2ui://dyson/catalogs/v1/catalog.json","components":[
+{"id":"root","component":"Column","children":["counts","drones","open_plan"]},
+{"id":"counts","component":"Row","children":["running","open"]},
+{"id":"running","component":"Stat","label":"Drones","value":{"@path":"/running"}},
+{"id":"open","component":"Stat","label":"Open questions","value":{"@path":"/open"}},
+{"id":"drones","component":"SubagentTasks","agentId":3},
+{"id":"open_plan","component":"ActionButton","label":"Plan 522","func":"open_plan:522"}],
+"dataModel":{"running":1,"open":0}}}]}
 ```
 
 ## 6c. Actions (ActionButton)

@@ -98,6 +98,9 @@ public interface IDysonMetaAgentChannel : IAsyncDisposable
     /// <summary>C42: stops a descendant of the Meta root, recursively.</summary>
     Task<VoidResult<string>> StopAgentAsync(Guid agentSessionId, CancellationToken ct);
 
+    /// <summary>C45: the Meta root's HUD, or null when it has none (an old host without the method also answers null).</summary>
+    Task<Result<DysonRemoteMetaHud?, string>> GetMetaHudAsync(CancellationToken ct);
+
     /// <summary>C24.</summary>
     Task<Result<SessionModelDto, string>> GetModelAsync(CancellationToken ct);
 

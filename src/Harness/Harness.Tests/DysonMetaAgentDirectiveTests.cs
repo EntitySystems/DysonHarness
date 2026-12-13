@@ -30,6 +30,16 @@ public class DysonMetaAgentDirectiveTests
     }
 
     [Fact]
+    public void Hud_bullet_is_in_the_meta_directive_only()
+    {
+        var meta = DysonAgentSystemPrompts.MetaAgentDirective;
+        MustContain(meta, DysonMetaHud.SurfaceId, "MetaAgentDirective");
+        MustContain(meta, $"at most {DysonMetaHud.MaxHeightPercent}% of the screen height", "MetaAgentDirective");
+        MustContain(meta, "Never create a second dashboard", "MetaAgentDirective");
+        MustNotContain(DysonAgentSystemPrompts.MetaAgentDroneDirective, DysonMetaHud.SurfaceId, "MetaAgentDroneDirective");
+    }
+
+    [Fact]
     public void Classic_drone_child_of_meta_agent_drone_gets_worker_mandate_only_there()
     {
         const string heading = "Coordinated worker mandate";

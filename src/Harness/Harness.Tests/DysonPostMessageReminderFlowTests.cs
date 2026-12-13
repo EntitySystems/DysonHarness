@@ -31,6 +31,18 @@ public class DysonPostMessageReminderFlowTests
         Assert.False(DysonPostMessageReminderFlow.TryCreate(session, false, out _));
     }
 
+    [Fact]
+    public void A_hud_only_turn_still_gets_a_reminder_but_a_chat_surface_does_not()
+    {
+        var hudOnly = Meta();
+        hudOnly.AddTurnForTest(RenderTurn(DysonMetaHud.SurfaceId));
+        Assert.True(DysonPostMessageReminderFlow.TryCreate(hudOnly, false, out _));
+
+        var chat = Meta();
+        chat.AddTurnForTest(RenderTurn("status"));
+        Assert.False(DysonPostMessageReminderFlow.TryCreate(chat, false, out _));
+    }
+
     [Theory]
     [InlineData("MessageVoiceModeSidecar")]
     [InlineData("RenderHtmlVisualization")]
@@ -217,6 +229,29 @@ public class DysonPostMessageReminderFlowTests
             [.. tools.Select(t => (t, DysonToolCallStatus.Completed, false))]);
 
     private static DysonAgentTurn Done(DysonAgentTurn turn) => WithCalls(turn);
+
+    /// <summary>A user turn whose only call is a completed RenderA2ui on <paramref name="surfaceId"/>.</summary>
+    private static DysonAgentTurn RenderTurn(string surfaceId)
+    {
+        var turn = DysonAgentSession.CreateNormalTurn("hi");
+        turn.ToolCalls.Add(new DysonToolCall
+        {
+            CallId = "r0",
+            ToolName = "RenderA2ui",
+            Stage = 0,
+            ArgumentsJson = DysonMetaHudTests.HudArgs(surfaceId),
+        });
+        turn.RestoreTrackedCalls([
+            new DysonPersistedTrackedToolCall
+            {
+                CallId = "r0",
+                Status = DysonToolCallStatus.Completed,
+                Result = new DysonToolCallResult { CallId = "r0", ToolName = "RenderA2ui", Stage = 0, IsError = false },
+            },
+        ]);
+        turn.CompletedUtc = DateTime.UtcNow;
+        return turn;
+    }
 
     private static DysonAgentTurn WithCalls(
         DysonAgentTurn turn,
