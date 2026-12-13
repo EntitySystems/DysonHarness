@@ -33,6 +33,7 @@ public static class DysonLocalDbServiceCollectionExtensions
         services.AddScoped<IDysonWorkDirectoryConfigurationRepository, DysonWorkDirectoryConfigurationRepository>();
         services.AddScoped<IDysonPlanRepository, DysonPlanRepository>();
         services.AddScoped<IDysonMetaScratchFileRepository, DysonMetaScratchFileRepository>();
+        services.AddScoped<IDysonMetaSubagentReportRepository, DysonMetaSubagentReportRepository>();
         services.AddScoped<IDysonVoiceSidecarMemoryRepository, DysonVoiceSidecarMemoryRepository>();
         services.AddScoped<IDysonPendingUserQuestionRepository, DysonPendingUserQuestionRepository>();
         services.AddScoped<IDysonSessionSecretRepository, DysonSessionSecretRepository>();

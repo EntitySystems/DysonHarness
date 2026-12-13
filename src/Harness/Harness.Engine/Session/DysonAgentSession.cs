@@ -5976,6 +5976,42 @@ public abstract class DysonAgentSession
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Saves the report block of a delivered subagent report (newest 50 per root Meta Agent session).
+    /// No-op unless this is a persisted root Meta Agent with a store configured. A store failure is logged
+    /// and never blocks the report turn.
+    /// </summary>
+    protected async Task RecordSubagentReportAsync(
+        DysonAgentInterrupt interrupt,
+        string? title,
+        CancellationToken cancellationToken)
+    {
+        var repo = Config.MetaSubagentReports;
+        if (repo is null
+            || Parent is not null
+            || PersistenceId == Guid.Empty
+            || !string.Equals(Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            var stored = await repo.AddAsync(
+                    PersistenceId,
+                    DysonSubagentReportPrompt.BuildStoredTitle(interrupt, title),
+                    DysonSubagentReportPrompt.FormatReportBlock(interrupt, title),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (stored.IsError)
+                AppendLog($"Subagent report not stored: {stored.Error}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AppendLog($"Subagent report not stored: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Parent auto-turn after subagent completion: creates a
     /// <see cref="DysonAgentTurnKind.SubagentReportProcessing"/> turn and runs the same
     /// tool/reply loop as <see cref="PromptAsync"/> (analyze report, then continue — one turn).

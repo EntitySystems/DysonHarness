@@ -22,6 +22,7 @@ public sealed class DysonDbContext : DbContext
         Set<DysonWorkDirectoryConfigurationEntity>();
     public DbSet<DysonPlanEntity> Plans => Set<DysonPlanEntity>();
     public DbSet<DysonMetaScratchFileEntity> MetaScratchFiles => Set<DysonMetaScratchFileEntity>();
+    public DbSet<DysonMetaSubagentReportEntity> MetaSubagentReports => Set<DysonMetaSubagentReportEntity>();
     public DbSet<DysonVoiceSidecarMemoryEntity> VoiceSidecarMemories => Set<DysonVoiceSidecarMemoryEntity>();
     public DbSet<DysonPendingUserQuestionEntity> PendingUserQuestions => Set<DysonPendingUserQuestionEntity>();
     public DbSet<DysonFileChangeEntity> FileChanges => Set<DysonFileChangeEntity>();
@@ -196,6 +197,25 @@ public sealed class DysonDbContext : DbContext
                 .HasConversion(new StringListJsonValueConverter(), StringListJsonValueConverter.Comparer)
                 .HasColumnType("TEXT")
                 .IsRequired();
+            e.HasIndex(x => new { x.SubjectId, x.SessionId });
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMetaSubagentReportEntity>(e =>
+        {
+            e.ToTable("meta_subagent_reports");
+            e.HasKey(x => x.Id);
+            // AUTOINCREMENT: deleted ids are never reused, so an old id never points at a different report.
+            e.Property(x => x.Id)
+                .ValueGeneratedOnAdd()
+                .HasAnnotation("Sqlite:Autoincrement", true);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Title).IsRequired();
+            e.Property(x => x.Report).IsRequired();
+            e.HasIndex(x => new { x.SessionId, x.Id });
             e.HasIndex(x => new { x.SubjectId, x.SessionId });
             e.HasOne(x => x.Session)
                 .WithMany()

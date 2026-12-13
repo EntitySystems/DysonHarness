@@ -10,12 +10,16 @@ internal sealed class DysonPlanToolFixture : IAsyncDisposable
         SqliteConnection connection,
         DysonPlanRepository plans,
         DysonMetaScratchFileRepository scratchFiles,
+        DysonMetaSubagentReportRepository subagentReports,
+        Guid rootSessionId,
         Guid workDirectoryId,
         Guid otherWorkDirectoryId)
     {
         Connection = connection;
         Plans = plans;
         ScratchFiles = scratchFiles;
+        SubagentReports = subagentReports;
+        RootSessionId = rootSessionId;
         WorkDirectoryId = workDirectoryId;
         OtherWorkDirectoryId = otherWorkDirectoryId;
     }
@@ -23,6 +27,10 @@ internal sealed class DysonPlanToolFixture : IAsyncDisposable
     public SqliteConnection Connection { get; }
     public DysonPlanRepository Plans { get; }
     public DysonMetaScratchFileRepository ScratchFiles { get; }
+    public DysonMetaSubagentReportRepository SubagentReports { get; }
+
+    /// <summary>Persisted session row the subagent-report tools scope to (set it as the root session's PersistenceId).</summary>
+    public Guid RootSessionId { get; }
     public Guid WorkDirectoryId { get; }
     public Guid OtherWorkDirectoryId { get; }
 
@@ -32,9 +40,19 @@ internal sealed class DysonPlanToolFixture : IAsyncDisposable
         var subject = DysonTempDb.Subject();
         var plans = DysonTempDb.Plans(accessor, subject);
         var scratchFiles = DysonTempDb.ScratchFiles(accessor, subject);
+        var subagentReports = DysonTempDb.SubagentReports(accessor, subject);
         var wd = await SeedWorkDirectoryAsync(accessor, subject.SubjectId);
         var other = await SeedWorkDirectoryAsync(accessor, subject.SubjectId);
-        return new DysonPlanToolFixture(connection, plans, scratchFiles, wd, other);
+        var created = await DysonTempDb.Sessions(accessor, subject).CreateSessionAsync(new DysonSessionCreateRequest
+        {
+            RuntimeId = 1,
+            AgentMode = DysonAgentModes.MetaAgent,
+            SystemPromptSnapshot = "test",
+            Title = "root",
+        });
+        if (created.IsError)
+            throw new InvalidOperationException(created.Error);
+        return new DysonPlanToolFixture(connection, plans, scratchFiles, subagentReports, created.Value, wd, other);
     }
 
     public Task<DysonWorkspaceToolExecutor> ExecutorAsync(
@@ -43,6 +61,7 @@ internal sealed class DysonPlanToolFixture : IAsyncDisposable
         Guid? workDirectoryId = null)
     {
         session.Config.MetaScratchFiles = ScratchFiles;
+        session.Config.MetaSubagentReports = SubagentReports;
         return DysonWorkspaceTestFs.CreateExecutorAsync(
             session,
             Path.GetTempPath(),

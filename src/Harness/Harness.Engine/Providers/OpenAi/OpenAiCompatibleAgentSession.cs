@@ -669,14 +669,15 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         return PromptWithTurnAsync(turn, [], cancellationToken);
     }
 
-    public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
+    public override async Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
         DysonAgentInterrupt interrupt,
         string? title = null,
         CancellationToken cancellationToken = default)
     {
         MarkChildReportDelivered(interrupt.SubagentId);
+        await RecordSubagentReportAsync(interrupt, title, cancellationToken).ConfigureAwait(false);
         var turn = DysonSubagentReportPrompt.CreateTurn(interrupt, title);
-        return PromptWithTurnAsync(turn, [], cancellationToken);
+        return await PromptWithTurnAsync(turn, [], cancellationToken).ConfigureAwait(false);
     }
 
     public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(

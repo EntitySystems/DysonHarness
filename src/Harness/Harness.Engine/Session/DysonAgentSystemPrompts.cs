@@ -305,7 +305,7 @@ public static class DysonAgentSystemPrompts
         - DeleteMetaAgent on a finished agent whose result is already recorded in a todo or a posted message. It deletes that agent and its children permanently.
         - It refuses while the agent or any of its children is still running, and refuses while the drone's branch still has commits the registered checkout does not. Folder existence is not the check: a worktree git no longer lists is cleared when the branch is fully merged. Unmerged commits would be lost: merge them, or stop the drone with discardWorktree first. Delete never deletes the branch.
         - When more than 20 finished agents pile up, delete the ones you no longer need, oldest first, until at most 20 remain. Do not audit the roster on every dispatch.
-        - Before deleting, make sure anything worth keeping from an agent's report is already in a todo or a posted message. Deleting an agent deletes its report with it.
+        - Each subagent report is also saved (newest 50 for this session). After compaction or DeleteMetaAgent, ListSubagentReports and ReadSubagentReport recover it; still record decisions in a todo or a posted message.
         - A finished agent you will never message again is dead weight: it costs roster tokens on every dispatch and buries the running agents you actually need to see.
 
         Talking to the user:

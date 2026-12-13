@@ -217,6 +217,40 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("meta_scratch_files", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasAnnotation("Sqlite:Autoincrement", true);
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Report")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "Id");
+
+                    b.HasIndex("SubjectId", "SessionId");
+
+                    b.ToTable("meta_subagent_reports", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1559,6 +1593,17 @@ namespace Harness.LocalDb.Migrations
                         .IsRequired();
 
                     b.Navigation("WorkDirectory");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
                 });
 
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
