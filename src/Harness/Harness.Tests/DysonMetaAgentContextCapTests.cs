@@ -13,7 +13,7 @@ public class DysonMetaAgentContextCapTests
         var meta = new StubSession(DysonAgentModes.MetaAgent)
         {
             MaxTargetContextTokens = 400_000,
-            SlugDefaultMaxTargetContextTokens = 250_000,
+            SlugDefaultMaxTargetContextTokens = 300_000,
         };
         Assert.Equal(250_000, meta.ResolveEffectiveMaxTargetContextTokens());
         Assert.Equal(DysonMaxTargetContextTokens.MetaAgentFixed, meta.ResolveEffectiveMaxTargetContextTokens());
