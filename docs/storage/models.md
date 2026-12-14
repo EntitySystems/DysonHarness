@@ -356,7 +356,7 @@ Per-slug **default** (`DefaultReasoningEffort`) plus a **session override** (`se
 
 Per-slug **default** (`DefaultMaxTargetContextTokens`) plus a **session override** (`sessions.MaxTargetContextTokens`):
 
-1. Cascade: session value if set → else slug default if set → else harness **200_000**. Session **0** = Off (unlimited; no context compaction). Meta Agent ignores the cascade and is pinned at **180K**.
+1. Cascade: session value if set → else slug default if set → else harness **200_000**. Session **0** = Off (unlimited; no context compaction). Meta Agent ignores the cascade and is pinned at **250K**.
 2. New sessions leave session override null (inherit). Composer ±10K stepper writes the session override (floor 0 / Off, ceiling 1_000_000).
 3. Models page: the same ±10K **context** stepper is on managed slugs and on manual OpenAI-compatible slug rows. Unset shows the harness default (`200K`). A step writes the clamped value (it never clears). On a manual row the summary `· context …` line appears only once a value is stored. Demo and Anthropic slugs stay rejected. A successful save publishes `DysonSlugDefaultMaxTargetContextChangedEvent` on the wildcard bus; live sessions of that slug copy the new default (a session override, including Off, still wins; Meta Agent and the voice sidecar stay pinned).
 4. While a turn runs, when the live context count passes the effective max, the harness pauses the turn at a safe point, summarizes the session inline, and queues a Continuation ([context compaction](../engine/README.md#context-compaction)). Session log: `compaction: context limit reached (live=… max=…)` and the `compaction: …` lines that follow.

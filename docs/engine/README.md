@@ -6,7 +6,7 @@ Source is organized by concern under folders (namespace stays `DysonHarness`): `
 
 The engine is an abstract agent harness: `DysonEngine` exposes a root `DysonAgentSession`; sessions talk to an ephemeral `DysonAgentProvider` and run staged MCP-shaped tool calls. There is no concrete host in the engine itself — UI and demo hosts live elsewhere. Functional code belongs in Engine/Abstractions; UI hosts only attach — see [rules/rules_engine_ui.md](../../rules/rules_engine_ui.md).
 
-For bindable public types, see [api-surface.md](api-surface.md). Persistence is covered under [docs/storage](../storage/models.md). JSON dynamic toolchain: [json-dynamic-toolchain.md](json-dynamic-toolchain.md). Meta Agent mode (allowlist toolset, plan tools, child-report watch, 180K cap): [meta-agent.md](meta-agent.md).
+For bindable public types, see [api-surface.md](api-surface.md). Persistence is covered under [docs/storage](../storage/models.md). JSON dynamic toolchain: [json-dynamic-toolchain.md](json-dynamic-toolchain.md). Meta Agent mode (allowlist toolset, plan tools, child-report watch, 250K cap): [meta-agent.md](meta-agent.md).
 
 ## Session loop
 
@@ -69,7 +69,7 @@ Built-in names in `DysonAgentModes`:
 | `Drone` | Delegated implementation; may spawn **Explore** only |
 | `Security Review` | Security-focused review |
 | `Bug Review` | Bug-focused review |
-| `Meta Agent` | Never-blocking orchestrator (page-launched; not composer-selectable). Context is fixed at 180K and summarized automatically when it passes that limit (no turn deletion); finished-turn reasoning is always replayed. No filesystem or shell — [meta-agent.md](meta-agent.md). |
+| `Meta Agent` | Never-blocking orchestrator (page-launched; not composer-selectable). Context is fixed at 250K and summarized automatically when it passes that limit (no turn deletion); finished-turn reasoning is always replayed. No filesystem or shell — [meta-agent.md](meta-agent.md). |
 | `Meta Agent Drone` | Implementer spawned only by a Meta Agent. Work catalog minus `AskQuestionFromParent` and `PromptUserDialogFromParent` (`TriggerParentEvent` stays), plus `ReadMetaPlan` / `EditMetaPlan` / `SubmitMetaPlan` (the root Meta Agent also has `ReadMetaPlan` and `EditMetaPlan`; `SubmitMetaPlan` stays drone-only). `ReadMetaPlan` is also on the default catalog for every other mode, not only the meta allowlists; `EditMetaPlan` / `SubmitMetaPlan` are not. Questions and section-boundary status pings use `TriggerParentEvent` (kind `message`); the parent answers with `RespondToSubagentEvent`. Normal context cascade. `StartAsyncMetaAgentDrone` requires `useWorktree`: file-mutating tasks should set true (own worktree, merge on completion); non-coding tasks (ops, testing, CI, pushes, read-and-run) should set false (parent checkout, no branch, no merge). Optional `existingWorktreePath` (false only) rebinds an already-listed checkout. A content conflict aborts the registered merge and the failed report is the parent's resolve note. A Meta Agent Drone coordinates classic Drone workers in its own worktree; workers get the coordinated-worker mandate and never merge. At most 3 `useWorktree: true` drones run per root ([dispatch shapes](meta-agent.md#dispatch-shapes-coordinator-vs-parallel-direct)). |
 | `Custom` | Category label; lookup uses `Config.CustomAgents` keys |
 
@@ -481,7 +481,7 @@ The model shrinks history only with **`DropTurnContext`** (`turnIds` from `[turn
 
 The harness keeps a live count of the context each request carries. When the count passes the session limit mid-turn, it stops the turn at a safe point, summarizes the session inline, and queues a turn that resumes the task. Every turn end also checks for overage, and a trip that was not compacted yet is stored on the session row and compacted before the next send. OpenAI-compatible sessions only; demo sessions have no live counter and never compact.
 
-**Limit.** Effective max target = `session.MaxTargetContextTokens` → slug `DefaultMaxTargetContextTokens` → **200_000** (`DysonMaxTargetContextTokens.HarnessDefault`). **0** = Off: no compaction. **Meta Agent** ignores the cascade and is pinned at **180K** (`DysonMaxTargetContextTokens.MetaAgentFixed` via `ResolveEffectiveMaxTargetContextTokens`). `SetSessionMaxTargetContextTokensAsync` rejects changes (`Meta Agent context is fixed at 180K.`), and the composer Context stepper hides ± when `SelectedAgentMode` is Meta Agent. Meta Agent Drones keep the cascade.
+**Limit.** Effective max target = `session.MaxTargetContextTokens` → slug `DefaultMaxTargetContextTokens` → **200_000** (`DysonMaxTargetContextTokens.HarnessDefault`). **0** = Off: no compaction. **Meta Agent** ignores the cascade and is pinned at **250K** (`DysonMaxTargetContextTokens.MetaAgentFixed` via `ResolveEffectiveMaxTargetContextTokens`). `SetSessionMaxTargetContextTokensAsync` rejects changes (`Meta Agent context is fixed at 250K.`), and the composer Context stepper hides ± when `SelectedAgentMode` is Meta Agent. Meta Agent Drones keep the cascade.
 
 **Live counter** (`DysonAgentSession.LiveContextTokens`), updated by `ReportLiveContextTokens`:
 

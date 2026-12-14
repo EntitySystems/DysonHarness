@@ -10,7 +10,7 @@ public static class DysonMaxTargetContextTokens
     /// Meta Agent root pin. Ignores session and slug overrides.
     /// Meta Agent Drones keep <see cref="Resolve"/>.
     /// </summary>
-    public const int MetaAgentFixed = 180_000;
+    public const int MetaAgentFixed = 250_000;
 
     /// <summary>
     /// Voice Mode Meta Sidecar pin. Ignores session and slug overrides.

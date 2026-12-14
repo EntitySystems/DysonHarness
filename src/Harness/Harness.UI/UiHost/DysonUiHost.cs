@@ -1014,7 +1014,7 @@ public sealed class DysonUiHost : IAsyncDisposable
     /// <summary>
     /// Effective max target context for the composer stepper
     /// (session override → slug default → 200K; 0 = Off).
-    /// Meta Agent is pinned at 180K via <see cref="DysonAgentSession.ResolveEffectiveMaxTargetContextTokens"/>.
+    /// Meta Agent is pinned at 250K via <see cref="DysonAgentSession.ResolveEffectiveMaxTargetContextTokens"/>.
     /// </summary>
     public int SessionMaxTargetContextTokens =>
         _session is not null
@@ -4564,7 +4564,7 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         if (string.Equals(_session.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
         {
-            LastError = "Meta Agent context is fixed at 180K.";
+            LastError = "Meta Agent context is fixed at 250K.";
             Notify(DysonHostChangeKind.Catalogs | DysonHostChangeKind.Error);
             return new VoidResult<string>(LastError);
         }
