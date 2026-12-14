@@ -83,10 +83,26 @@ public static class DysonPendingUserQuestionHooks
             message = turn.AssistantText ?? "";
         }
 
-        int? subagentId = null;
-        Guid? eventId = null;
+        // Idempotent per card: a moved question (ActualizeA2UISurface) re-points its existing row to the new turn and keeps
+        // the parked subagent event; it never gets a second row.
+        var listed = await repo.ListAsync(session.PersistenceId, ct).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<ulong, string>.AsError(listed.Error);
+        var existing = listed.Value.FirstOrDefault(r => r.QuestionGuid == question.Id);
+        if (existing is not null)
+        {
+            if (existing.TurnId == turn.Id)
+                return Result<ulong, string>.AsValue(existing.Id);
+            var removed = await repo.DeleteAsync(existing.Id, session.PersistenceId, ct).ConfigureAwait(false);
+            if (removed.IsError)
+                return Result<ulong, string>.AsError(removed.Error);
+        }
+
+        int? subagentId = existing?.SubagentId;
+        Guid? eventId = existing?.EventId;
         DysonParentEvent? newest = null;
-        foreach (var evt in session.PendingOrRecentParentEvents)
+        // A re-pointed row keeps its own parked event; only a new row picks the newest one awaiting an answer.
+        foreach (var evt in existing is not null ? [] : session.PendingOrRecentParentEvents)
         {
             if (evt.Status != DysonParentEventStatus.Pending || !evt.AwaitingUserAnswer)
                 continue;

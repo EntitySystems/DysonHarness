@@ -8,6 +8,13 @@ namespace DysonHarness;
 /// </summary>
 public sealed record DysonA2uiApplied(Guid TurnId, string SurfaceId, int Revision, bool Deleted, bool Rendered = true);
 
+/// <summary>
+/// Outcome of <see cref="DysonAgentSession.TryActualizeA2uiSurface"/>. <see cref="TurnId"/> is the turn that now hosts the
+/// surface; <see cref="FromTurnId"/> the one it left. <see cref="Moved"/> is false when it already was the latest bubble.
+/// <see cref="Turn"/> is the hosting turn (for the pending-question row of a moved bound form).
+/// </summary>
+public sealed record DysonA2uiActualized(Guid TurnId, Guid FromTurnId, string SurfaceId, bool Moved, DysonAgentTurn Turn);
+
 /// <summary>A question answer computed from an A2UI Button action. Feed it to the existing answer path.</summary>
 public sealed record DysonA2uiReturn(
     Guid QuestionId,

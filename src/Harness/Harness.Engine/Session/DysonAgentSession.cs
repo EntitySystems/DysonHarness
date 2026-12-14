@@ -5622,6 +5622,109 @@ public abstract class DysonAgentSession
         return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(applied);
     }
 
+    /// <summary>Line appended to a bubble whose surface <see cref="TryActualizeA2uiSurface"/> moved to the bottom of the chat.</summary>
+    public const string A2uiMovedMarker = "Moved to the latest message.";
+
+    /// <summary>
+    /// ActualizeA2UISurface: moves the live surface <paramref name="surfaceId"/> off its DisplayInfo turn onto one newly
+    /// appended DisplayInfo turn, so it is the newest chat bubble and the newest surface of the render window. The old
+    /// bubble keeps its text plus <see cref="A2uiMovedMarker"/> and no surface (one live copy). A surface bound to an open
+    /// question moves together with that question card; one bound to an answered question is refused. The HUD, unknown
+    /// ids and error stubs are refused. Already the latest visible bubble (and no new text) is a no-op (<c>Moved</c> false).
+    /// </summary>
+    public Result<DysonA2uiActualized, string> TryActualizeA2uiSurface(string surfaceId, string? message)
+    {
+        if (string.IsNullOrWhiteSpace(surfaceId))
+            return Result<DysonA2uiActualized, string>.AsError("surfaceId is required.");
+        if (string.Equals(surfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal))
+            return Result<DysonA2uiActualized, string>.AsError(
+                $"{DysonMetaHud.SurfaceId} is the session HUD (a drawer above the chat), not a chat bubble; it cannot be moved.");
+
+        var newText = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
+        DysonAgentTurn old;
+        DysonAgentTurn added;
+        lock (_userQuestionGate)
+        {
+            var turn = FindA2uiSurfaceTurn(surfaceId);
+            if (turn?.A2uiSurface is not { } surface)
+                return Result<DysonA2uiActualized, string>.AsError($"surface '{surfaceId}' not found.");
+            if (surface.Components.Count == 0)
+                return Result<DysonA2uiActualized, string>.AsError(
+                    $"surface '{surfaceId}' has no render (only an error); fix it with RenderA2ui first.");
+            if (surface.QuestionId is { } bound && turn.UserQuestion is not { Answer: null })
+                return Result<DysonA2uiActualized, string>.AsError(
+                    $"surface '{surfaceId}' is bound to a question that is already answered or withdrawn; it cannot be moved.");
+
+            var lastVisible = -1;
+            for (var i = TurnHistory.Count - 1; i >= 0; i--)
+            {
+                if (DysonMetaChatWindow.IsVisible(TurnHistory[i]))
+                {
+                    lastVisible = i;
+                    break;
+                }
+            }
+
+            if (lastVisible >= 0 && ReferenceEquals(TurnHistory[lastVisible], turn)
+                && (newText is null || newText == turn.AssistantText))
+            {
+                return Result<DysonA2uiActualized, string>.AsValue(
+                    new DysonA2uiActualized(turn.Id, turn.Id, surfaceId, Moved: false, turn));
+            }
+
+            var text = newText ?? StripMovedMarker(turn.AssistantText);
+            if (string.IsNullOrWhiteSpace(text))
+                text = "Interactive view";
+            if (text == DysonMetaHud.TurnText)
+                text = "\\" + text;
+
+            var questionMoves = surface.QuestionId is not null;
+            var now = DateTime.UtcNow;
+            added = new DysonAgentTurn
+            {
+                Kind = DysonAgentTurnKind.DisplayInfo,
+                AssistantText = text,
+                StartedUtc = now,
+                CompletedUtc = now,
+                UserQuestion = questionMoves ? turn.UserQuestion : null,
+                A2uiSurface = surface with { LastError = null },
+            };
+            if (turn.ConversationActions.Count > 0)
+                added.RestoreConversationActions(turn.ConversationActions);
+
+            // The surface's actions were hidden behind it (the surface wins); they travel with it so the old bubble shows no stray pills.
+            turn.A2uiSurface = null;
+            turn.RestoreConversationActions([]);
+            if (questionMoves)
+                turn.UserQuestion = null;
+            turn.AssistantText = AppendMovedMarker(turn.AssistantText);
+            old = turn;
+
+            // ponytail: appended under the gate like TryApplyA2ui; TurnAdded handlers then run inside the (reentrant) gate.
+            AddTurn(added);
+        }
+
+        TurnUpdated?.Invoke(this, old);
+        return Result<DysonA2uiActualized, string>.AsValue(
+            new DysonA2uiActualized(added.Id, old.Id, surfaceId, Moved: true, added));
+    }
+
+    private static string AppendMovedMarker(string? assistantText)
+    {
+        var text = (assistantText ?? "").TrimEnd();
+        if (text.EndsWith(A2uiMovedMarker, StringComparison.Ordinal))
+            return text;
+        return text.Length == 0 ? A2uiMovedMarker : text + "\n\n" + A2uiMovedMarker;
+    }
+
+    private static string StripMovedMarker(string? assistantText)
+    {
+        var text = (assistantText ?? "").TrimEnd();
+        while (text.EndsWith(A2uiMovedMarker, StringComparison.Ordinal))
+            text = text[..^A2uiMovedMarker.Length].TrimEnd();
+        return text;
+    }
+
     /// <summary>
     /// Inline error strip for a failed RenderA2ui call. An existing surface keeps its last good render and
     /// gets <see cref="DysonA2uiSurface.LastError"/>. Otherwise a stub (no components, revision 0) goes on

@@ -249,6 +249,7 @@ public sealed partial class DysonWorkspaceToolExecutor
                 "ReadTempFile" => await ReadTempFileAsync(call, cancellationToken).ConfigureAwait(false),
                 "RenderHtmlVisualization" => await RenderHtmlVisualizationAsync(call, cancellationToken).ConfigureAwait(false),
                 "RenderA2ui" => await RenderA2uiAsync(call, cancellationToken).ConfigureAwait(false),
+                "ActualizeA2UISurface" => ActualizeA2uiSurface(call),
                 "ListPipelineRuns" => await ListPipelineRunsAsync(call, cancellationToken).ConfigureAwait(false),
                 "GenerateImage" => await GenerateImageAsync(call, cancellationToken).ConfigureAwait(false),
                 "WriteFile" => await WriteFileAsync(call, cancellationToken).ConfigureAwait(false),

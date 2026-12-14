@@ -260,7 +260,7 @@ public sealed class DysonContextOptimizer
     }
 
     private static bool IsPostingTool(string? toolName) =>
-        toolName is "PostConversationMessage" or "PostUserQuestion" or "RenderA2ui";
+        toolName is "PostConversationMessage" or "PostUserQuestion" or "RenderA2ui" or "ActualizeA2UISurface";
 
     private static string FormatResultSummary(DysonToolCallResult result, int maxChars = MaxResultSummaryChars)
     {
