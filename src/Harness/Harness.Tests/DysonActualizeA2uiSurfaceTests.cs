@@ -155,6 +155,36 @@ public class DysonActualizeA2uiSurfaceTests
     }
 
     [Fact]
+    public void Bound_form_of_an_embedded_question_and_a_double_embedding_layout_are_refused()
+    {
+        var session = new StubSession(DysonAgentModes.MetaAgent);
+        var question = new DysonUserQuestion(Guid.NewGuid(), "Pick", ["A", "B"], false, true, null);
+        session.AppendDisplayInfoTurn("Which one?", userQuestion: question);
+        Assert.False(session.TryApplyA2ui(Parse(Create("form", Text("root", "pick"))), question.Id, null).IsError);
+        Assert.False(session.TryApplyA2ui(Parse(Slot("layout", question.Id)), null, "Layout").IsError);
+        session.AppendDisplayInfoTurn("later");
+        var before = session.Turns.Count;
+
+        // The question is drawn inside 'layout', which hides its own card and bound form: moving the form would show nothing.
+        var form = session.TryActualizeA2uiSurface("form", null);
+        Assert.True(form.IsError);
+        Assert.Contains("embedded in surface 'layout'", form.Error, StringComparison.Ordinal);
+        Assert.Equal(before, session.Turns.Count);
+
+        // An aged-out layout embedding the same question as a rendered one must not come back (two embeddings).
+        var second = new DysonUserQuestion(Guid.NewGuid(), "Next", ["A", "B"], false, true, null);
+        session.AppendDisplayInfoTurn("Second?", userQuestion: second);
+        Assert.False(session.TryApplyA2ui(Parse(Slot("old_layout", second.Id)), null, "Old").IsError);
+        for (var i = 0; i < DysonA2uiProtocol.MaxRenderedSurfaces; i++)
+            Apply(session, "fill" + i, "fill " + i);
+        Assert.False(session.TryApplyA2ui(Parse(Slot("new_layout", second.Id)), null, "New").IsError);
+
+        var stale = session.TryActualizeA2uiSurface("old_layout", null);
+        Assert.True(stale.IsError);
+        Assert.Contains("'new_layout' already embeds", stale.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Tool_is_root_meta_only_and_returns_ids()
     {
         var meta = DysonSessionToolsetBuilder.Build(new DysonAgentSessionConfig(), DysonAgentModes.MetaAgent);
@@ -221,6 +251,7 @@ public class DysonActualizeA2uiSurfaceTests
             // Same turn again: no second row.
             var same = await DysonPendingUserQuestionHooks.InsertAsync(session, oldTurn);
             Assert.Equal(row.Value, same.Value);
+            var createdUtc = Assert.Single((await repo.ListAsync(sessionId)).Value).CreatedUtc;
 
             Assert.False(session.TryApplyA2ui(Parse(Create("form", Text("root", "pick"))), question.Id, null).IsError);
             session.AppendDisplayInfoTurn("later");
@@ -229,6 +260,8 @@ public class DysonActualizeA2uiSurfaceTests
             Assert.False(reinserted.IsError, reinserted.IsError ? reinserted.Error : null);
 
             var only = Assert.Single((await repo.ListAsync(sessionId)).Value);
+            Assert.Equal(row.Value, only.Id);
+            Assert.Equal(createdUtc, only.CreatedUtc);
             Assert.Equal(moved.Value.TurnId, only.TurnId);
             Assert.Equal(question.Id, only.QuestionGuid);
             Assert.Equal(7, only.SubagentId);
@@ -277,6 +310,12 @@ public class DysonActualizeA2uiSurfaceTests
 
     private static JsonObject Update(string surfaceId, string text) =>
         Env("updateComponents", new JsonObject { ["surfaceId"] = surfaceId, ["components"] = new JsonArray(Text("root", text)) });
+
+    private static JsonObject Slot(string surfaceId, Guid questionId) =>
+        Create(
+            surfaceId,
+            new JsonObject { ["id"] = "root", ["component"] = "Column", ["children"] = new JsonArray("q") },
+            new JsonObject { ["id"] = "q", ["component"] = "QuestionSlot", ["questionId"] = questionId.ToString("D") });
 
     private static JsonObject Text(string id, string text) =>
         new() { ["id"] = id, ["component"] = "Text", ["text"] = text };

@@ -5651,9 +5651,24 @@ public abstract class DysonAgentSession
             if (surface.Components.Count == 0)
                 return Result<DysonA2uiActualized, string>.AsError(
                     $"surface '{surfaceId}' has no render (only an error); fix it with RenderA2ui first.");
-            if (surface.QuestionId is { } bound && turn.UserQuestion is not { Answer: null })
-                return Result<DysonA2uiActualized, string>.AsError(
-                    $"surface '{surfaceId}' is bound to a question that is already answered or withdrawn; it cannot be moved.");
+            if (surface.QuestionId is { } bound)
+            {
+                if (turn.UserQuestion is not { Answer: null })
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' is bound to a question that is already answered or withdrawn; it cannot be moved.");
+                // An embedded question hides its own card and bound form, so the moved bubble would show nothing.
+                if (FindOtherSurfaceEmbedding(bound, surfaceId) is { } layout)
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' answers a question embedded in surface '{layout}'; move that surface instead.");
+            }
+
+            // Moving an aged-out layout back into the window must not embed a question twice (CheckQuestionSlots invariant).
+            foreach (var slotted in DysonA2uiSurfaces.QuestionSlotIds(surface))
+            {
+                if (FindOtherSurfaceEmbedding(slotted, surfaceId) is { } other)
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' embeds a question that surface '{other}' already embeds; it cannot be moved.");
+            }
 
             var lastVisible = -1;
             for (var i = TurnHistory.Count - 1; i >= 0; i--)

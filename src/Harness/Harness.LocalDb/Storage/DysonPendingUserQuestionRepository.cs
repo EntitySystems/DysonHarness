@@ -88,6 +88,48 @@ public sealed class DysonPendingUserQuestionRepository(
             cancellationToken);
     }
 
+    public Task<VoidResult<string>> RepointTurnByQuestionGuidAsync(
+        Guid questionGuid,
+        Guid sessionId,
+        Guid turnId,
+        CancellationToken cancellationToken = default)
+    {
+        if (sessionId == Guid.Empty)
+            return Task.FromResult(VoidResult<string>.AsError("Session id is required."));
+
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync(
+            (db, ct) => RepointTurnCoreAsync(db, subjectId, questionGuid, sessionId, turnId, ct),
+            cancellationToken);
+    }
+
+    private static async Task<VoidResult<string>> RepointTurnCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid questionGuid,
+        Guid sessionId,
+        Guid turnId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var owned = await SessionOwnedAsync(db, subjectId, sessionId, cancellationToken)
+                .ConfigureAwait(false);
+            if (!owned)
+                return VoidResult<string>.AsError($"Session '{sessionId}' not found.");
+
+            await db.PendingUserQuestions
+                .Where(x => x.SubjectId == subjectId && x.SessionId == sessionId && x.QuestionGuid == questionGuid)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.TurnId, turnId), cancellationToken)
+                .ConfigureAwait(false);
+            return VoidResult<string>.Success;
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return VoidResult<string>.AsError($"Failed to repoint pending user question: {ex.Message}");
+        }
+    }
+
     public Task<VoidResult<string>> UpdateByQuestionGuidAsync(
         Guid questionGuid,
         Guid sessionId,

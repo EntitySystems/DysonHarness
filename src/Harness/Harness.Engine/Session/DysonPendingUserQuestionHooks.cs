@@ -83,26 +83,29 @@ public static class DysonPendingUserQuestionHooks
             message = turn.AssistantText ?? "";
         }
 
-        // Idempotent per card: a moved question (ActualizeA2UISurface) re-points its existing row to the new turn and keeps
-        // the parked subagent event; it never gets a second row.
+        // Idempotent per card: a moved question (ActualizeA2UISurface) re-points its existing row in place (same id,
+        // CreatedUtc and parked subagent event); it never gets a second row.
         var listed = await repo.ListAsync(session.PersistenceId, ct).ConfigureAwait(false);
         if (listed.IsError)
             return Result<ulong, string>.AsError(listed.Error);
-        var existing = listed.Value.FirstOrDefault(r => r.QuestionGuid == question.Id);
-        if (existing is not null)
+        if (listed.Value.FirstOrDefault(r => r.QuestionGuid == question.Id) is { } existing)
         {
-            if (existing.TurnId == turn.Id)
-                return Result<ulong, string>.AsValue(existing.Id);
-            var removed = await repo.DeleteAsync(existing.Id, session.PersistenceId, ct).ConfigureAwait(false);
-            if (removed.IsError)
-                return Result<ulong, string>.AsError(removed.Error);
+            if (existing.TurnId != turn.Id)
+            {
+                var repointed = await repo.RepointTurnByQuestionGuidAsync(question.Id, session.PersistenceId, turn.Id, ct)
+                    .ConfigureAwait(false);
+                if (repointed.IsError)
+                    return Result<ulong, string>.AsError(repointed.Error);
+                PublishChanged(session);
+            }
+
+            return Result<ulong, string>.AsValue(existing.Id);
         }
 
-        int? subagentId = existing?.SubagentId;
-        Guid? eventId = existing?.EventId;
+        int? subagentId = null;
+        Guid? eventId = null;
         DysonParentEvent? newest = null;
-        // A re-pointed row keeps its own parked event; only a new row picks the newest one awaiting an answer.
-        foreach (var evt in existing is not null ? [] : session.PendingOrRecentParentEvents)
+        foreach (var evt in session.PendingOrRecentParentEvents)
         {
             if (evt.Status != DysonParentEventStatus.Pending || !evt.AwaitingUserAnswer)
                 continue;
@@ -131,14 +134,55 @@ public static class DysonPendingUserQuestionHooks
                 eventId,
                 DateTime.UtcNow),
             ct).ConfigureAwait(false);
+        if (created.IsError)
+            return created;
 
-        if (!created.IsError)
-            session.Config.Bus?.Publish(
-                DysonBusScopes.Session(session.PersistenceId),
-                new DysonPendingUserQuestionsChangedEvent(session.PersistenceId));
+        // Post-create recheck (the list-then-create window). The card may have been answered or withdrawn meanwhile (its
+        // delete saw no row yet), or moved by ActualizeA2UISurface while a second insert raced this one. Re-read where the
+        // open card lives now: none drops every row for it; otherwise the oldest row wins and points at that turn.
+        Guid? host = null;
+        lock (session.UserQuestionGate)
+        {
+            foreach (var t in session.Turns)
+            {
+                if (IsPendingQuestionTurn(t) && t.UserQuestion?.Id == question.Id)
+                {
+                    host = t.Id;
+                    break;
+                }
+            }
+        }
 
-        return created;
+        if (host is not { } hostTurnId)
+        {
+            await repo.DeleteByQuestionGuidAsync(question.Id, session.PersistenceId, ct).ConfigureAwait(false);
+            PublishChanged(session);
+            return Result<ulong, string>.AsError("Turn is not an unanswered question.");
+        }
+
+        var kept = created.Value;
+        var after = await repo.ListAsync(session.PersistenceId, ct).ConfigureAwait(false);
+        if (!after.IsError)
+        {
+            var rows = after.Value.Where(r => r.QuestionGuid == question.Id).OrderBy(r => r.Id).ToList();
+            if (rows.Count > 0)
+            {
+                kept = rows[0].Id;
+                foreach (var extra in rows.Skip(1))
+                    await repo.DeleteAsync(extra.Id, session.PersistenceId, ct).ConfigureAwait(false);
+                if (rows[0].TurnId != hostTurnId)
+                    await repo.RepointTurnByQuestionGuidAsync(question.Id, session.PersistenceId, hostTurnId, ct).ConfigureAwait(false);
+            }
+        }
+
+        PublishChanged(session);
+        return Result<ulong, string>.AsValue(kept);
     }
+
+    private static void PublishChanged(DysonAgentSession session) =>
+        session.Config.Bus?.Publish(
+            DysonBusScopes.Session(session.PersistenceId),
+            new DysonPendingUserQuestionsChangedEvent(session.PersistenceId));
 
     /// <summary>
     /// Rewrites the pending question row and publishes <see cref="DysonPendingUserQuestionsChangedEvent"/>
