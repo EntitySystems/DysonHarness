@@ -4167,6 +4167,15 @@ public sealed class DysonUiHost : IAsyncDisposable
         if (string.Equals(_session.Mode, agentMode, StringComparison.OrdinalIgnoreCase))
             return VoidResult<string>.Success;
 
+        // Before the tool-policy refresh below, so a refused switch leaves the session untouched.
+        var allowed = DysonSessionPolicy.ValidateAgentModeChange(_session.Mode, agentMode);
+        if (allowed.IsError)
+        {
+            LastError = allowed.Error;
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return allowed;
+        }
+
         var fromMode = _session.Mode;
         var leavingPlan = string.Equals(
             fromMode, DysonAgentModes.Plan, StringComparison.OrdinalIgnoreCase);

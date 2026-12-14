@@ -88,10 +88,11 @@ public class DysonA2uiBuiltInSkillTests
         Assert.True(session.ReplaceSystemPromptSuffix("rebuilt suffix (resume / worktree rebind)").IsSuccess);
         Assert.Equal(1, Count(session.SystemPrompt, SkillTitle));
 
-        Assert.True(session.ApplyAgentMode(DysonAgentModes.Work).IsSuccess);
+        // Meta sessions are mode-locked; the harness-only demotion path still rebuilds the prompt.
+        Assert.True(session.ApplyAgentModeUnguarded(DysonAgentModes.Work).IsSuccess);
         Assert.DoesNotContain(SkillTitle, session.SystemPrompt, StringComparison.Ordinal);
 
-        Assert.True(session.ApplyAgentMode(DysonAgentModes.MetaAgent).IsSuccess);
+        Assert.True(session.ApplyAgentModeUnguarded(DysonAgentModes.MetaAgent).IsSuccess);
         Assert.Equal(1, Count(session.SystemPrompt, SkillTitle));
     }
 

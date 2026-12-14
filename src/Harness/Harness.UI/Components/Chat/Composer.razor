@@ -181,8 +181,11 @@
                                           Value="@_effortDraft"
                                           Disabled="@Disabled"
                                           OnPick="OnEffortPickedAsync" />
-                    <AgentModePicker SelectedMode="@SelectedAgentMode"
-                                     SelectedModeChanged="SelectedAgentModeChanged" />
+                    @if (!AgentModeLocked)
+                    {
+                        <AgentModePicker SelectedMode="@SelectedAgentMode"
+                                         SelectedModeChanged="SelectedAgentModeChanged" />
+                    }
                     <label class="composer-chip composer-worktree @(WorktreeCheckboxDisabled ? "is-muted" : null)"
                            title="@WorktreeCheckboxTitle">
                         <input type="checkbox"
@@ -307,6 +310,9 @@
 
     private bool ContextLimitLocked =>
         string.Equals(SelectedAgentMode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Meta Agent session never changes mode (engine-enforced); no picker, no /ask /plan /work.</summary>
+    private bool AgentModeLocked => DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode);
 
     private string _effortDraft = "";
     private readonly Dictionary<Guid, IReadOnlyList<string>> _slugReasoningModes = new();
@@ -658,7 +664,10 @@
         switch (suggestion.Kind)
         {
             case ComposerSlashCommands.Kind.Mode when suggestion.Mode is not null:
-                await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
+                if (AgentModeLocked)
+                    Host.ReportError(DysonSessionPolicy.MetaModeLockedMessage);
+                else
+                    await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
                 break;
             case ComposerSlashCommands.Kind.NewSession:
                 await OnNewSession.InvokeAsync();

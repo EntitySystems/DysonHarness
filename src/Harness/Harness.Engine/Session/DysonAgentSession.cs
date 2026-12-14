@@ -470,8 +470,26 @@ public abstract class DysonAgentSession
     /// Rebuilds <see cref="Mode"/> / <see cref="SystemPrompt"/> and the MCP catalog for a
     /// mid-session mode switch (full rebuild so re-enabled tools return).
     /// No-op (no generation bump) when <paramref name="agentMode"/> matches current mode.
+    /// Refuses per <see cref="DysonSessionPolicy.ValidateAgentModeChange"/>: a Meta Agent session keeps its mode,
+    /// and no session switches into Meta Agent.
     /// </summary>
     public VoidResult<string> ApplyAgentMode(string agentMode, string? systemPromptSuffix = null)
+    {
+        if (string.IsNullOrWhiteSpace(agentMode))
+            return new VoidResult<string>("Agent mode is required.");
+
+        var allowed = DysonSessionPolicy.ValidateAgentModeChange(Mode, agentMode);
+        if (allowed.IsError)
+            return allowed;
+
+        return ApplyAgentModeUnguarded(agentMode, systemPromptSuffix);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyAgentMode"/> without the Meta Agent lock. Harness-owned teardown only (the demo sandbox
+    /// demotes its Meta root to Work so the normal delete path can remove it). Never a user-facing path.
+    /// </summary>
+    internal VoidResult<string> ApplyAgentModeUnguarded(string agentMode, string? systemPromptSuffix = null)
     {
         if (string.IsNullOrWhiteSpace(agentMode))
             return new VoidResult<string>("Agent mode is required.");
