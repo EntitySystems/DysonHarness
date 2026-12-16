@@ -55,10 +55,15 @@
                 <A2uiSurfaceView @key="TurnId"
                                  Surface="surface"
                                  TurnId="TurnId"
+                                 Busy="@(State?.IsBusy(surface.SurfaceId) ?? false)"
                                  Error="@State?.ErrorFor(surface.SurfaceId)"
+                                 OnAction="OnAction"
                                  OnOpen="OpenAsync"
                                  OpenBusy="_openBusy"
+                                 EmbeddedQuestions="EmbeddedQuestions"
                                  State="State" />
+                @* JS-owned (A2uiModel3D.razor.js): the HUD's Model3D viewer iframes live here, like the feed's layer. Keep it empty. *@
+                <div class="meta-hud__model3d-layer"></div>
             </div>
         </div>
         </div>
@@ -101,7 +106,16 @@
     /// <summary>ActionButton func key; the page routes it like a meta-chat func.</summary>
     [Parameter] public EventCallback<string> OnOpen { get; set; }
 
-    /// <summary>Busy/error map for the HUD surface (the page notes func errors under <see cref="DysonMetaHud.SurfaceId"/>).</summary>
+    /// <summary>
+    /// Button and QuestionSlot card clicks (derived cards use <c>dyson_question_{id:N}</c>); the page submits them like a chat
+    /// action and notes busy/error on <see cref="State"/>.
+    /// </summary>
+    [Parameter] public EventCallback<MetaChatA2uiAction> OnAction { get; set; }
+
+    /// <summary>QuestionSlot targets of the HUD (<see cref="DysonMetaHud.EmbeddedQuestions"/>); answered ones render locked.</summary>
+    [Parameter] public IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedQuestions { get; set; } = MetaChatItems.NoEmbeddedQuestions;
+
+    /// <summary>Busy/error map for the HUD surface and its QuestionSlot cards (keyed by surface id).</summary>
     [Parameter] public MetaChatA2uiState? State { get; set; }
 
     protected override async Task OnParametersSetAsync()

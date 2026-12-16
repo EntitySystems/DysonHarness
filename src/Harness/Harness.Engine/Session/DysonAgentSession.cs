@@ -5599,16 +5599,8 @@ public abstract class DysonAgentSession
             }
             else
             {
-                if (hud)
-                {
-                    var banned = surface.Components.Values
-                        .Select(c => DysonA2uiSurfaces.Name(c))
-                        .FirstOrDefault(n => n is not null && DysonMetaHud.DisallowedComponents.Contains(n));
-                    if (banned is not null)
-                        return A2uiFail(surfaceId, "/messages/0", $"{banned} is not allowed in the HUD ({DysonMetaHud.SurfaceId})");
-                    if (replacing)
-                        surface = surface with { Revision = current!.Revision + 1 };
-                }
+                if (hud && replacing)
+                    surface = surface with { Revision = current!.Revision + 1 };
 
                 var slotError = CheckQuestionSlots(surface, current, messages);
                 if (slotError is not null)
@@ -5846,7 +5838,8 @@ public abstract class DysonAgentSession
 
     /// <summary>
     /// QuestionSlot session checks on the applied, unpublished surface. Ids the previous revision already
-    /// embedded skip the open check, so a slot whose question was answered later still updates.
+    /// embedded skip the open check, so a slot whose question was answered later still updates. The HUD drawer is
+    /// independent of chat embedding: it may embed a question a chat layout also embeds (no cross-surface check).
     /// </summary>
     private DysonA2uiError? CheckQuestionSlots(
         DysonA2uiSurface surface,
@@ -5861,6 +5854,7 @@ public abstract class DysonAgentSession
             ? new HashSet<Guid>()
             : new HashSet<Guid>(DysonA2uiSurfaces.QuestionSlotIds(current));
         var seen = new HashSet<Guid>();
+        var hud = string.Equals(surface.SurfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal);
         foreach (var id in ids)
         {
             string? reason = null;
@@ -5870,7 +5864,7 @@ public abstract class DysonAgentSession
                 reason = "QuestionSlot: question is this surface's own bound question";
             else if (!before.Contains(id) && CheckOpenQuestion(id) is not null)
                 reason = "QuestionSlot: question not found or not open";
-            else if (FindOtherSurfaceEmbedding(id, surface.SurfaceId) is { } other)
+            else if (!hud && FindOtherSurfaceEmbedding(id, surface.SurfaceId) is { } other)
                 reason = $"QuestionSlot: question already embedded in surface {other}";
 
             if (reason is not null)
@@ -5886,7 +5880,8 @@ public abstract class DysonAgentSession
 
     /// <summary>
     /// Another rendered surface already embedding <paramref name="questionId"/>. An aged-out surface (outside the
-    /// newest-50 window) does not render its slot, so it does not block a new embedding.
+    /// newest-50 window) does not render its slot, so it does not block a new embedding. The HUD turn never counts
+    /// (a drawer slot does not hide the chat card, see <see cref="DysonMetaHud"/>).
     /// </summary>
     private string? FindOtherSurfaceEmbedding(Guid questionId, string surfaceId)
     {
@@ -5897,6 +5892,7 @@ public abstract class DysonAgentSession
             var turn = Turns[i];
             if (turn.Kind != DysonAgentTurnKind.DisplayInfo
                 || turn.A2uiSurface is not { } other
+                || DysonMetaHud.IsHudTurn(turn)
                 || string.Equals(other.SurfaceId, surfaceId, StringComparison.Ordinal))
                 continue;
             if (DysonA2uiSurfaces.QuestionSlotIds(other).Contains(questionId))

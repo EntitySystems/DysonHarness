@@ -19,17 +19,6 @@ public static class DysonMetaHud
     /// <summary>Drawer height cap in percent of the viewport (prompt, desktop CSS and both mobile apps).</summary>
     public const int MaxHeightPercent = 30;
 
-    /// <summary>Components the HUD rejects: question-bound, media and feed-bound ones (compact, no hidden forms).</summary>
-    public static readonly IReadOnlySet<string> DisallowedComponents = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "QuestionSlot",
-        DysonA2uiImage.ComponentName,
-        DysonA2uiImageGallery.ComponentName,
-        DysonA2uiLocalVideo.ComponentName,
-        DysonA2uiModel3D.ComponentName,
-        DysonA2uiAudio.ComponentName,
-    };
-
     /// <summary>True for the DisplayInfo turn that hosts the HUD.</summary>
     public static bool IsHudTurn(DysonAgentTurn turn)
     {
@@ -48,6 +37,31 @@ public static class DysonMetaHud
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Each QuestionSlot id of the HUD <paramref name="surface"/> with the question of the DisplayInfo turn carrying it (null =
+    /// withdrawn or unknown). Answered questions are returned (drawn as answered). A HUD slot never hides the question's chat
+    /// card (<see cref="DysonA2uiFeedProjection.EmbeddedIds"/> skips the HUD) and is independent of chat-surface embedding.
+    /// </summary>
+    public static IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedQuestions(IReadOnlyList<DysonAgentTurn> turns, DysonA2uiSurface surface)
+    {
+        ArgumentNullException.ThrowIfNull(turns);
+        ArgumentNullException.ThrowIfNull(surface);
+        var ids = DysonA2uiSurfaces.QuestionSlotIds(surface);
+        if (ids.Count == 0)
+            return DysonA2uiFeedProjection.NoEmbeddedQuestions;
+
+        var map = new Dictionary<Guid, DysonUserQuestion?>(ids.Count);
+        foreach (var id in ids)
+            map[id] = null;
+        foreach (var turn in turns)
+        {
+            if (turn.Kind == DysonAgentTurnKind.DisplayInfo && turn.UserQuestion is { } q && map.ContainsKey(q.Id))
+                map[q.Id] = q;
+        }
+
+        return map;
     }
 
     /// <summary>The HUD to draw, or null when there is none or it holds neither components nor an error.</summary>

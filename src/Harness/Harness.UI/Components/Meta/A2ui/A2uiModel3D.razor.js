@@ -2,7 +2,8 @@
 //
 // An <iframe> reloads whenever it is removed or moved, and Blazor recreates A2UI node DOM on every surface revision
 // and entrance-wrapper toggle. So the inline iframe never lives in Blazor markup: each viewer is a JS-owned "host"
-// appended once to the empty .meta-chat-feed__model3d-layer (MetaChatFeed) and positioned over the Blazor-owned slot.
+// appended once to the empty .meta-chat-feed__model3d-layer (MetaChatFeed) or .meta-hud__model3d-layer (MetaHudDrawer)
+// and positioned over the Blazor-owned slot.
 // attach() on every render re-points the host at the current slot; release() (re-render) hides it; dispose() (node
 // gone) and disposeSurface() (surface view gone) unload it. The iframe never fetches: the parent page fetches the
 // same-origin preview URL and transfers the ArrayBuffer in.
@@ -105,7 +106,8 @@ async function sendModel(iframe, viewer) {
 }
 
 function layerFor(slot) {
-    return slot.closest('.meta-chat-feed__list')?.querySelector(':scope > .meta-chat-feed__model3d-layer') ?? null;
+    return slot.closest('.meta-chat-feed__list, .meta-hud__body')
+        ?.querySelector(':scope > .meta-chat-feed__model3d-layer, :scope > .meta-hud__model3d-layer') ?? null;
 }
 
 function watch(layer) {

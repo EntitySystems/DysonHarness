@@ -204,7 +204,9 @@ Cards linked by lines, drawn by the host. `nodes` is the root array; each node n
 One persistent dashboard per session: the reserved `surfaceId` `meta_hud_surface` (underscores: surface ids follow UAX #31, so no hyphens, and `dyson_` is reserved). It shows in a drawer above the chat, never as a bubble, never ages out of the 50-surface window, and opens by itself on each update. The drawer is at most 30% of the screen height and then scrolls, so keep it to about 6-10 rows.
 
 - Put on it: a Row of `Stat` counts, `SubagentTasks` for running drones, a `Table` of plans with `open_plan:` ActionButtons, pending decisions as a short list, `PipelineRun` for CI.
-- Allowed: everything in the catalog except `QuestionSlot`, `Image`, `ImageGallery`, `LocalVideo`, `Model3D` and `AudioPlayer` (`VALIDATION_FAILED`: not allowed in the HUD). Buttons are `ActionButton` only.
+- Allowed: everything in the catalog, on desktop and phones. Buttons are `ActionButton` only (a question-bound `Button` needs `questionId`, which the HUD rejects).
+- Media fits: the latest drone screenshots as one `ImageGallery`, a `LocalVideo` card, an `AudioPlayer`, a `Model3D` (inline viewer on desktop, info card on phones). Keep it compact: the drawer scrolls past 30%.
+- `QuestionSlot {questionId}` embeds an open question card. The question's chat card stays (the drawer can be collapsed); answering either closes it everywhere. A new slot must name an open question; a slot already in the HUD keeps updating after the answer. A chat layout may embed the same question too.
 - `createSurface` on an existing HUD replaces it (no `INTEGRITY_ERROR`), so after compaction or a restart just send a full snapshot. Otherwise update with `updateDataModel` / `updateComponents`. `deleteSurface` clears it.
 - `message` is ignored and `questionId` is rejected. A HUD update is not a reply: still post the answer or question in chat.
 

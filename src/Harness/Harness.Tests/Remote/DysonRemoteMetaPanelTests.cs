@@ -499,6 +499,41 @@ public class DysonRemoteMetaPanelTests
     }
 
     [Fact]
+    public async Task Feed_re_pushes_the_HUD_when_a_slotted_question_is_answered()
+    {
+        await using var f = await Fixture.StartAsync();
+        var question = new DysonUserQuestion(Guid.NewGuid(), "Which?", ["A", "B"], false, true, null);
+        f.Root.AppendDisplayInfoTurn("Which?", userQuestion: question);
+        var create = new JsonObject
+        {
+            ["version"] = "1.0",
+            ["createSurface"] = new JsonObject
+            {
+                ["surfaceId"] = DysonMetaHud.SurfaceId,
+                ["components"] = new JsonArray(
+                    new JsonObject { ["id"] = "root", ["component"] = "Column", ["children"] = new JsonArray("q") },
+                    new JsonObject
+                    {
+                        ["id"] = "q",
+                        ["component"] = "QuestionSlot",
+                        ["@catalogId"] = "a2ui://dyson/catalogs/v1/catalog.json",
+                        ["questionId"] = question.Id.ToString("D"),
+                    }),
+            },
+        };
+        var parsed = DysonA2uiValidator.Parse(new JsonArray(create).ToJsonString());
+        Assert.False(parsed.IsError, parsed.IsError ? parsed.Error.ToWireJson() : null);
+        Assert.False(f.Root.TryApplyA2ui(parsed.Value, null, null).IsError);
+
+        var rec = new Recorder();
+        using var lease = (await f.Facade.SubscribeMetaPanelAsync(f.RootId, rec.OnAgents, rec.OnPlans, onHud: rec.OnHud)).Value;
+        Assert.False(f.Root.TryRecordUserQuestionAnswer(question.Id, ["A"], null).IsError);
+
+        await Recorder.WaitUntilAsync(() => rec.HudPushes >= 1);
+        Assert.NotNull(rec.LastHud!.Surface["embeddedQuestions"]![0]!["answer"]);
+    }
+
+    [Fact]
     public async Task Feed_coalesces_a_burst_into_at_most_two_pushes()
     {
         await using var f = await Fixture.StartAsync();

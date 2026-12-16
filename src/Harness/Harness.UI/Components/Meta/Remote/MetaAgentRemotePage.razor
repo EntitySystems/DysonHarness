@@ -117,6 +117,8 @@
                                        TurnId="_hud?.TurnId ?? Guid.Empty"
                                        SessionKey="@_hudSessionKey"
                                        OnOpen="OnHudFuncAsync"
+                                       OnAction="OnHudA2uiActionAsync"
+                                       EmbeddedQuestions="@(_hud?.EmbeddedQuestions ?? MetaChatItems.NoEmbeddedQuestions)"
                                        State="_hudA2ui" />
                         <div class="meta-chat">
                             <MetaChatFeed @ref="_chatFeed"
@@ -447,6 +449,8 @@
     private MetaChatComments? _chatComments;
     private bool _commentDockVisible;
     private A2uiRemoteContext? _a2uiRemote;
+    /// <summary>Media of the feed's turns (last <see cref="RebuildItems"/>); <see cref="RebuildRemoteContext"/> adds the HUD's.</summary>
+    private IReadOnlyDictionary<Guid, DysonRemoteSurfaceMedia> _turnMedia = new Dictionary<Guid, DysonRemoteSurfaceMedia>();
     /// <summary>Session HUD (plan 522, C45): loaded with the panel, then kept current by <see cref="DysonRemoteMetaHudEvent"/>.</summary>
     private DysonRemoteMetaHud? _hud;
     /// <summary>Drawer SessionKey: the bound meta root id, set only once its HUD has loaded so the drawer's first
@@ -560,6 +564,7 @@
             if (e.PeerId != PeerId || e.SessionId != _channel?.SessionId)
                 return;
             _hud = e.Hud;
+            RebuildRemoteContext();
             StateHasChanged();
         })));
         Add(Bus.Subscribe<DysonRemoteScratchEvent>(scope, e => _ = InvokeAsync(() =>
@@ -722,6 +727,7 @@
         _scratchError = scratch.IsError ? DysonRemotePeerText.Describe(scratch.Error) : null;
         // Any failure (old server: feature_unavailable) is silent: no HUD.
         _hud = hud.IsSuccess ? hud.Value : null;
+        RebuildRemoteContext();
         _hudSessionKey = channel.SessionId.ToString();
         StateHasChanged();
     }
@@ -736,10 +742,8 @@
                 ? i with { UserQuestion = null, Text = i.Text + $"\n\nAnswer on {host}: secrets are entered on that PC only." }
                 : i)
             .ToList();
-        var channel = _channel;
-        _a2uiRemote = channel is null
-            ? null
-            : new A2uiRemoteContext(PeerId, media, (turnId, componentId) => channel.GetPipelineCardAsync(turnId, componentId, CancellationToken.None));
+        _turnMedia = media;
+        RebuildRemoteContext();
         var last = _turns.Turns.Count > 0 ? _turns.Turns[^1].StartedUtc : DateTime.UtcNow;
         _sessions = _channel is null
             ? []
@@ -755,6 +759,25 @@
                     LastActivityUtc = last,
                 },
             ];
+    }
+
+    /// <summary>
+    /// The media cascade: the feed's turn media plus the HUD's under its turn id (the HUD wins), so HUD Image/Audio/Video load
+    /// from the remote PC. Rebuilt before the render that shows a new HUD: a media node resolves its URL only on a path change.
+    /// </summary>
+    private void RebuildRemoteContext()
+    {
+        var channel = _channel;
+        if (channel is null)
+        {
+            _a2uiRemote = null;
+            return;
+        }
+
+        var media = _turnMedia;
+        if (_hud is { } hud)
+            media = new Dictionary<Guid, DysonRemoteSurfaceMedia>(_turnMedia) { [hud.TurnId] = hud.Media };
+        _a2uiRemote = new A2uiRemoteContext(PeerId, media, (turnId, componentId) => channel.GetPipelineCardAsync(turnId, componentId, CancellationToken.None));
     }
 
     private void OnTurn(DysonRemoteTurnUpsertedEvent e)
@@ -1048,6 +1071,31 @@
 
     private async Task OnConversationFuncAsync(MetaChatFuncClick click) =>
         _chatFeed?.NoteConversationActionResult(click.TurnId, await RunBuiltInAsync(click.Func));
+
+    /// <summary>HUD Button / QuestionSlot card: the chat's submit path; busy and error show on the HUD's own state.</summary>
+    private async Task OnHudA2uiActionAsync(MetaChatA2uiAction action)
+    {
+        if (!IsConnected || _channel is not { } channel)
+        {
+            _hudA2ui.NoteError(action.SurfaceId, "Not connected.");
+            return;
+        }
+
+        if (!_hudA2ui.TryBegin(action.SurfaceId))
+            return;
+
+        StateHasChanged();
+        try
+        {
+            var result = await Task.Run(() => channel.SubmitA2uiActionAsync(
+                action.TurnId, action.SurfaceId, action.SourceComponentId, action.LocalModel, CancellationToken.None));
+            _hudA2ui.NoteError(action.SurfaceId, result.IsError ? DysonRemotePeerText.Describe(result.Error) : null);
+        }
+        finally
+        {
+            _hudA2ui.End(action.SurfaceId);
+        }
+    }
 
     /// <summary>HUD ActionButton: the same func routing as the chat; an error shows on the HUD surface.</summary>
     private async Task OnHudFuncAsync(string func)

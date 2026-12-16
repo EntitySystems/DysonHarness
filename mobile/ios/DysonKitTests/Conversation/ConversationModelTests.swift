@@ -232,6 +232,44 @@ struct ConversationModelTests {
         task.cancel()
     }
 
+    /// C45: the HUD takes every catalog component. A same-revision re-push whose embedded question changed (answered) replaces the
+    /// HUD without auto-opening, and its QuestionSlot card and `@media` parse like a chat surface's.
+    @Test func metaHudSameRevisionRePushCarriesEmbeddedQuestionsAndMedia() async throws {
+        let (m, calls, repo, _) = model({ t, _ in t == "GetConversation" ? page([]) : t == "GetMetaHud" ? .null : nil }, meta: true)
+        let task = Task { await m.run() }
+        // GetMetaHud goes out after the HUD topic subscription, so a push routed from here on is seen.
+        #expect(await eventually { calls.all.contains { $0.target == "GetMetaHud" } })
+        func hud(answered: Bool) -> JSONValue {
+            var q: [String: JSONValue] = [
+                "id": .string("q1"), "question": .string("Pick?"), "choices": .array([.string("A")]),
+                "card": .object(["surfaceId": .string("dyson_question_q1"), "questionId": .string("q1"), "revision": .int(1),
+                                 "components": .array([.object(["id": .string("root"), "component": .string("Text"), "text": .string("Pick?")])])]),
+            ]
+            if answered { q["answer"] = .object(["selected": .array([.string("A")]), "answeredUtc": .string("2026-12-16T10:00:00Z")]) }
+            return .object(["turnId": .string("h1"), "surface": .object([
+                "surfaceId": .string("meta_hud_surface"), "revision": .int(4),
+                "components": .array([
+                    .object(["id": .string("root"), "component": .string("Column"), "children": .array([.string("slot"), .string("img")])]),
+                    .object(["id": .string("slot"), "component": .string("QuestionSlot"), "questionId": .string("q1")]),
+                    .object(["id": .string("img"), "component": .string("Image"), "path": .string("a.png"), "@media": .object([
+                        "token": .string("mt-1"), "contentType": .string("image/png"), "size": .int(10), "kind": .string("image")])]),
+                ]),
+                "embeddedQuestions": .array([.object(q)]),
+            ])])
+        }
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), hud(answered: false)])
+        #expect(await eventually { m.hud != nil })
+        let open = m.hudOpen
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), hud(answered: true)])
+        #expect(await eventually { m.hud?.surface["embeddedQuestions"]?.array?.first?["answer"] != nil })
+        #expect(m.hud?.revision == 4 && m.hudOpen == open)
+        let data = A2uiSurfaceData.parse(try #require(m.hud?.surface))
+        guard case .present(let q, let card?)? = data.embedded["q1"] else { Issue.record("no embedded card"); return task.cancel() }
+        #expect(q.answer != nil && card["surfaceId"]?.string == "dyson_question_q1")
+        #expect(A2uiMediaMath.media(try #require(data.components["img"]))?.token == "mt-1")
+        task.cancel()
+    }
+
     @Test func metaHudOnAnOldServerIsSilentAndOnlyAMetaRootAsks() async throws {
         let (m, _, _, _) = model({ t, _ in
             if t == "GetMetaHud" { throw HubError.server("Method does not exist.") }

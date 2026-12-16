@@ -71,7 +71,7 @@ Shared JSON samples that both apps' unit tests decode (Android: JUnit, iOS: XCTe
 | `hub-event-scratch-changed.json` | `ScratchChanged` event arguments array `[workDirectoryId, [ScratchFileSummaryDto]]` | Remote workdir mode (C40) |
 | `hub-session-todos.json` | hub `GetSessionTodos(sessionId)` result: `[{ taskCode, displayName, status, comments[], updatedUtc }]`, `status` the todo status name, creation order | Remote workdir mode (C41) |
 | `hub-stop-agent-args.json` | hub `StopAgent` positional arguments `[sessionId]` | Remote workdir mode (C42) |
-| `hub-meta-hud.json` | `GetMetaHud` result: `MetaHudDto` `{turnId, surface}` (the C34 wire surface; the result is null when there is no HUD) | Meta HUD (C45, F62) |
+| `hub-meta-hud.json` | `GetMetaHud` result: `MetaHudDto` `{turnId, surface}` (the C34 wire surface, which may also carry `embeddedQuestions` and C37 `@media` like a chat surface; this fixture has neither; the result is null when there is no HUD) | Meta HUD (C45, F62) |
 | `hub-event-meta-hud-changed.json` | `MetaHudChanged` arguments `[sessionId, MetaHudDto]` (the payload is null when the HUD was cleared) | Meta HUD (C45, F62) |
 | `hub-event-desktop-active.json` | `DesktopActive` arguments `[active]` (a JSON bool; sent to every connection on connect and on each change) | Desktop presence (C46, F63) |
 

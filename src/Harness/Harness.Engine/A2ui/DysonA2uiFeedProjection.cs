@@ -29,7 +29,7 @@ public sealed class DysonA2uiFeedProjection
     /// <summary>Index of the oldest turn whose live surface renders (the newest-50 window); earlier surfaces are hidden.</summary>
     public int FirstSurface { get; }
 
-    /// <summary>QuestionSlot question ids of every rendered surface from the window start on.</summary>
+    /// <summary>QuestionSlot question ids of every rendered chat surface from the window start on (the HUD is excluded).</summary>
     public HashSet<Guid> EmbeddedIds { get; }
 
     /// <param name="displayStart">First turn of the chat display window (desktop: <c>DysonMetaChatWindow.DisplayStart</c>); the phone pages all history, so 0.</param>
@@ -42,7 +42,9 @@ public sealed class DysonA2uiFeedProjection
         var embedded = new HashSet<Guid>();
         for (var t = Math.Max(displayStart, first); t < turns.Count; t++)
         {
-            if (turns[t].Kind == DysonAgentTurnKind.DisplayInfo && turns[t].A2uiSurface is { Components.Count: > 0 } surface)
+            // The HUD drawer is collapsible: its QuestionSlots never hide a question's chat card (see DysonMetaHud.EmbeddedQuestions).
+            if (turns[t].Kind == DysonAgentTurnKind.DisplayInfo && turns[t].A2uiSurface is { Components.Count: > 0 } surface
+                && !DysonMetaHud.IsHudTurn(turns[t]))
                 embedded.UnionWith(DysonA2uiSurfaces.QuestionSlotIds(surface));
         }
 

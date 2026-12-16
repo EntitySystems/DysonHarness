@@ -322,7 +322,8 @@ private struct FilesPresenter: ViewModifier {
 
 /// S6.l HUD drawer (C45, Meta root only): a pull tab over the HUD surface, collapsed by default. In Auto mode the model opens it on
 /// a newer revision after the first snapshot; in Manual mode (F62) only the tab does. The content is capped at 30% of the screen
-/// and scrolls. No question context: ActionButton funcs go through the conversation's func router.
+/// and scrolls. Never question-bound, but every catalog component draws: ActionButton funcs go through the conversation's func
+/// router, QuestionSlot cards answer through `onCardAction` (C35), media through the files hooks.
 private struct MetaHudDrawer: View {
     let hud: MetaHudDto
     let model: ConversationModel

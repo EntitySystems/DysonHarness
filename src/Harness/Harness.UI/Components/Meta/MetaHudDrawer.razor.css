@@ -168,7 +168,16 @@
 }
 
 .meta-hud__body {
+  position: relative; /* anchors the Model3D layer, so viewers scroll with the panel content */
   padding: var(--sp-3) var(--sp-4);
+}
+
+/* Model3D viewer layer (A2uiModel3D.razor.js): JS-owned hosts over their slots. Inherits the collapsed panel's
+   visibility: hidden, and the panel's overflow clips it. */
+.meta-hud__model3d-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
