@@ -270,6 +270,38 @@ struct ConversationModelTests {
         task.cancel()
     }
 
+    /// A HUD QuestionSlot card answers on the HUD turn, which is never in the feed: the refresh is GetMetaHud (not a since-cursor
+    /// page) and the card's question is marked answered from the HUD surface.
+    @Test func hudQuestionSlotCardActionReloadsTheHud() async throws {
+        let card: JSONValue = .object(["surfaceId": .string("dyson_question_q1"), "questionId": .string("q1"), "revision": .int(1),
+                                       "components": .array([.object(["id": .string("root"), "component": .string("Text"), "text": .string("Pick?")])])])
+        let hudJSON: JSONValue = .object(["turnId": .string("h1"), "surface": .object([
+            "surfaceId": .string("meta_hud_surface"), "revision": .int(2),
+            "components": .array([.object(["id": .string("root"), "component": .string("QuestionSlot"), "questionId": .string("q1")])]),
+            "embeddedQuestions": .array([.object(["id": .string("q1"), "question": .string("Pick?"), "choices": .array([.string("A")]), "card": card])]),
+        ])])
+        let (m, calls, _, _) = model({ t, _ in
+            switch t {
+            case "GetConversation": return page([])
+            case "GetMetaHud": return hudJSON
+            case "SubmitA2uiAction": return .object(["ok": .bool(true)])
+            default: return nil
+            }
+        }, meta: true)
+        let task = Task { await m.run() }
+        #expect(await eventually { m.hud != nil })
+        let hud = try #require(m.hud)
+        let ctx = m.a2uiContext(turnId: hud.turnId, surface: hud.surface) { _ in }
+        let before = calls.all.count
+        ctx.onCardAction?("dyson_question_q1", "submit", .object(["selected": .array([.string("A")])]))
+        #expect(await eventually { calls.all.count >= before + 2 && m.a2uiBusy.isEmpty })
+        let after = Array(calls.all[before...])
+        #expect(after.map(\.target) == ["SubmitA2uiAction", "GetMetaHud"])
+        #expect(after[0].args[1] == .string("h1") && after[0].args[2] == .string("dyson_question_q1"))
+        #expect(m.a2uiAnswered == ["q1"] && m.a2uiErrors.isEmpty)
+        task.cancel()
+    }
+
     @Test func metaHudOnAnOldServerIsSilentAndOnlyAMetaRootAsks() async throws {
         let (m, _, _, _) = model({ t, _ in
             if t == "GetMetaHud" { throw HubError.server("Method does not exist.") }

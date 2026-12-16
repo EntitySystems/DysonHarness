@@ -1817,11 +1817,16 @@ public sealed partial class DysonRemoteSessionFacade
             _hudThrottle = new Throttle(() => _ = Task.Run(PushHudAsync), MetaPanelPushIntervalMs);
         }
 
-        // Fires on the publisher thread: only the cheap test and a Notify. A question turn may be embedded in the HUD (QuestionSlot).
+        // Fires on the publisher thread: only cheap tests and a Notify. A question turn re-pushes only when the HUD slots it (QuestionSlot).
         private void OnHudTurn(object? sender, DysonAgentTurn turn)
         {
-            if (DysonMetaHud.IsHudTurn(turn) || turn.UserQuestion is not null)
+            if (DysonMetaHud.IsHudTurn(turn)
+                || (turn.UserQuestion is { } question
+                    && DysonMetaHud.FindTurn(_root.Turns.ToArray())?.A2uiSurface is { } hud
+                    && DysonA2uiSurfaces.QuestionSlotIds(hud).Contains(question.Id)))
+            {
                 _hudThrottle.Notify();
+            }
         }
 
         /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>

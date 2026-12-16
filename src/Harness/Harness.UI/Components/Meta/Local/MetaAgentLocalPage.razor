@@ -157,7 +157,7 @@
 
                     <div class="meta-main">
                         @{
-                            var hudTurns = IsMetaFocused && Host.Session is { } hudSession ? hudSession.Turns : null;
+                            var hudTurns = IsMetaFocused && Host.Session is { } hudSession ? hudSession.Turns.ToArray() : null;
                             var hud = hudTurns is null ? null : DysonMetaHud.Find(hudTurns);
                         }
                         <MetaHudDrawer Surface="hud?.Surface"

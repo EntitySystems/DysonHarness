@@ -52,6 +52,10 @@
              aria-labelledby="meta-hud-tab"
              @onkeydown="OnPanelKeyDownAsync">
             <div class="meta-hud__body">
+                @* Unmounted once collapsed (after the close transition), as on the phones: media players and Model3D viewers
+                   dispose, so a hidden HUD never holds the page's 8-viewer cap or keeps audio playing. *@
+                @if (_open || _closing)
+                {
                 <A2uiSurfaceView @key="TurnId"
                                  Surface="surface"
                                  TurnId="TurnId"
@@ -62,6 +66,7 @@
                                  OpenBusy="_openBusy"
                                  EmbeddedQuestions="EmbeddedQuestions"
                                  State="State" />
+                }
                 @* JS-owned (A2uiModel3D.razor.js): the HUD's Model3D viewer iframes live here, like the feed's layer. Keep it empty. *@
                 <div class="meta-hud__model3d-layer"></div>
             </div>
@@ -81,6 +86,9 @@
     private bool _open;
     private bool _unseen;
     private bool _openBusy;
+    /// <summary>True during the close transition: the surface stays mounted so the panel can slide shut.</summary>
+    private bool _closing;
+    private int _closeGeneration;
     private bool _manual;
     /// <summary>False until the session's mode is read: until then a new revision only marks the tab (dot), never opens.</summary>
     private bool _modeLoaded;
@@ -126,6 +134,7 @@
             _sessionKey = SessionKey;
             _seen = null;
             _open = false;
+            _closing = false;
             _unseen = false;
             _modeGeneration++;
             _manual = false;
@@ -196,8 +205,29 @@
 
     private void Toggle()
     {
-        _open = !_open;
+        if (_open)
+            Collapse();
+        else
+            _open = true;
         _unseen = false;
+    }
+
+    /// <summary>Closes the drawer and unmounts the surface after the close transition (a reopen meanwhile keeps it).</summary>
+    private void Collapse()
+    {
+        _open = false;
+        _closing = true;
+        var gen = ++_closeGeneration;
+        _ = UnmountLaterAsync(gen);
+    }
+
+    private async Task UnmountLaterAsync(int gen)
+    {
+        await Task.Delay(400);
+        if (gen != _closeGeneration || _open)
+            return;
+        _closing = false;
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task OnPanelKeyDownAsync(KeyboardEventArgs e)
@@ -205,7 +235,7 @@
         if (e.Key != "Escape" || !_open)
             return;
 
-        _open = false;
+        Collapse();
         _unseen = false;
         try { await _tab.FocusAsync(); }
         catch (Exception ex) when (DysonCircuitJs.IsBenign(ex)) { }

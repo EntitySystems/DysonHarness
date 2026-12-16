@@ -5,6 +5,7 @@ import co.entitysystems.dysonremote.a2ui.parseA2uiSurface
 import co.entitysystems.dysonremote.hub.ConnState
 import co.entitysystems.dysonremote.hub.HubEvent
 import co.entitysystems.dysonremote.hub.HubResult
+import co.entitysystems.dysonremote.protocol.A2uiActionResult
 import co.entitysystems.dysonremote.protocol.ConversationDto
 import co.entitysystems.dysonremote.protocol.DysonJson
 import co.entitysystems.dysonremote.protocol.a2uiMedia
@@ -25,6 +26,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -53,8 +55,14 @@ private class HudHub : ConversationHub {
     var gate: CompletableDeferred<Unit>? = null
     override suspend fun subscribe(sessionId: String): HubResult<Unit> = HubResult.Ok(Unit)
     override suspend fun unsubscribe(sessionId: String): HubResult<Unit> = HubResult.Ok(Unit)
-    override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
-        HubResult.Ok(ConversationDto(emptyList()))
+    override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?): HubResult<ConversationDto> {
+        if (sinceTurnId != null) calls += "getConversation(since=$sinceTurnId)"
+        return HubResult.Ok(ConversationDto(emptyList()))
+    }
+    override suspend fun submitA2uiAction(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject): HubResult<A2uiActionResult> {
+        calls += "submit($turnId,$surfaceId)"
+        return HubResult.Ok(A2uiActionResult(true))
+    }
     override suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?): HubResult<SendPromptResult> = HubResult.NotConnected
     override suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>): HubResult<SendPromptResult> =
         HubResult.NotConnected
@@ -157,6 +165,18 @@ class ConversationHudTest {
         assertEquals(answered, v.hud.value)
         assertEquals(open.revision, v.hud.value!!.revision)
         assertFalse(isNewHudRevision("h1" to open.revision, "h1" to answered.revision)) // same revision: no auto-open
+    }
+
+    @Test
+    fun aHudQuestionSlotCardActionReloadsTheHudNotAConversationPage() = runTest {
+        val v = vm()
+        hub.hudResult = HubResult.Ok(hud(1).copy(surface = buildJsonObject { put("surfaceId", "meta_hud_surface"); put("revision", 1); put("answered", true) }))
+        v.onA2uiAction("h1", "dyson_question_q1", "submit", buildJsonObject {})
+        runCurrent()
+        assertEquals(listOf("getMetaHud(s1)", "submit(h1,dyson_question_q1)", "getMetaHud(s1)"), hub.calls)
+        assertEquals(hub.hudResult, HubResult.Ok(v.hud.value))
+        assertTrue(v.state.value.a2uiBusy.isEmpty())
+        assertNull(v.state.value.a2uiErrors["h1"])
     }
 
     @Test
