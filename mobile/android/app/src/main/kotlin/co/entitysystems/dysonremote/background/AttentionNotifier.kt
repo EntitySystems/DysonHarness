@@ -51,9 +51,13 @@ class AttentionNotifier(
     @Volatile private var current = AppSettings()
     private var memory = AttentionMemory() // touched only by the single hub collector below
 
+    /** F63 (C46): the active host's DesktopActive; same collector as [memory]. False for a new host and whenever its connection is not Connected. */
+    private var desktopActive = false
+
     private sealed interface In {
         data object Rebaseline : In
         data class Push(val e: HubEvent) : In
+        data class Desktop(val active: Boolean) : In
     }
 
     fun start() {
@@ -65,9 +69,11 @@ class AttentionNotifier(
                 .distinctUntilChanged()
                 .flatMapLatest { id ->
                     if (id == null) emptyFlow() else merge(
-                        flowOf(In.Rebaseline),
-                        bus.on<ConnectionEvent.HubConnection>(Topics.Connection)
-                            .filter { it.hostId == id && it.state is ConnState.Connected }.map { In.Rebaseline },
+                        flowOf(In.Rebaseline, In.Desktop(false)),
+                        bus.on<ConnectionEvent.HubConnection>(Topics.Connection).filter { it.hostId == id }
+                            // Connected rebaselines; any other state drops the flag (the server re-sends it right after the next connect).
+                            .map { if (it.state is ConnState.Connected) In.Rebaseline else In.Desktop(false) },
+                        bus.subscribe(Topics.desktopActive(id)).map { In.Desktop(it) },
                         bus.subscribe(Topics.hub(id)).map { In.Push(it) },
                     ).map { id to it }
                 }
@@ -78,6 +84,7 @@ class AttentionNotifier(
     private fun handle(hostId: String, input: In) {
         when (input) {
             In.Rebaseline -> memory = memory.rebaseline()
+            is In.Desktop -> desktopActive = input.active
             is In.Push -> {
                 val r = AttentionRules.decide(input.e, memory, visible, current)
                 memory = r.memory
@@ -98,6 +105,6 @@ class AttentionNotifier(
             AttentionKind.PlanBuilt -> context.getString(R.string.notif_plan_built, spec.arg)
         }
         // The tap target: the work directory the session was opened from (null: the app lands on S4).
-        Notifications.attention(context, hostId, spec.copy(workDirId = spec.workDirId ?: ref?.workDirId), text)
+        Notifications.attention(context, hostId, spec.copy(workDirId = spec.workDirId ?: ref?.workDirId), text, silent = desktopActive)
     }
 }

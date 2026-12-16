@@ -3,9 +3,6 @@
 @using DysonHarness
 @using Harness.UI.Markdown
 @implements IDisposable
-@inject IDysonPendingUserQuestionRepository PendingQuestions
-@inject DysonUiHost Host
-@inject DysonMessageBus Bus
 
 <DysonTransition Item="IsOpen" ExitMs="140" RestoreFocus="true"
                  OnEntered="FocusBackdropAsync" Context="ctx">
@@ -47,11 +44,34 @@
                         {
                             var question = row;
                             var busy = _busy.Contains(question.QuestionGuid);
-                            if (question.Kind == DysonPendingUserQuestionKind.SecureData)
+                            if (question.Kind == DysonPendingUserQuestionKind.SecureData && Source is { CanAnswerSecureData: false } hostOnly)
+                            {
+                                @* Remote: secrets are entered on the host PC only, so no form and no Dismiss here. *@
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
+                                    <div class="pending-questions__secure-head">
+                                        <span class="pending-questions__badge">
+                                            <img src="icons/eye.svg" alt="" />
+                                            Credentials
+                                        </span>
+                                        <span class="pending-questions__title">@question.Question</span>
+                                    </div>
+                                    <ul class="pending-questions__secure-fields">
+                                        @foreach (var field in DecodeSecureFields(question))
+                                        {
+                                            <li>
+                                                <span class="pending-questions__secure-key">@field.Key</span>
+                                                <span>@field.Description</span>
+                                            </li>
+                                        }
+                                    </ul>
+                                    <p class="pending-questions__hint">Secret requests are answered on @hostOnly.HostName only; they never leave that PC.</p>
+                                </li>
+                            }
+                            else if (question.Kind == DysonPendingUserQuestionKind.SecureData)
                             {
                                 var fields = DecodeSecureFields(question);
                                 var open = _selectedSecureId == question.QuestionGuid;
-                                <li class="pending-questions__item pending-questions__item--secure" @key="question.Id">
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
                                     <button type="button"
                                             class="pending-questions__secure-open"
                                             aria-expanded="@(open ? "true" : "false")"
@@ -94,7 +114,7 @@
                             else
                             {
                                 var draft = Draft(question.QuestionGuid, question);
-                                <li class="pending-questions__item" @key="question.Id">
+                                <li class="pending-questions__item" @key="question.QuestionGuid">
                                     <div class="pending-questions__title">@question.Question</div>
                                     @if (!string.IsNullOrWhiteSpace(question.Message))
                                     {
@@ -161,68 +181,80 @@
 @code {
     [Parameter] public bool IsOpen { get; set; }
 
-    [Parameter] public Guid? SessionId { get; set; }
+    /// <summary>Local (<see cref="DysonLocalPendingQuestionSource"/>) or remote (<see cref="DysonRemotePendingQuestionSource"/>) rows. The owner page creates and disposes it.</summary>
+    [Parameter] public IDysonPendingQuestionSource? Source { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
 
     private ElementReference _backdropEl;
     private bool _wasOpen;
-    private Guid? _subscribedSessionId;
-    private IDisposable? _sub;
+    private IDysonPendingQuestionSource? _boundSource;
     private IReadOnlyList<DysonPendingUserQuestion> _rows = [];
     private string? _loadError;
     private readonly Dictionary<Guid, QuestionDraft> _drafts = [];
     private readonly HashSet<Guid> _busy = [];
     private readonly Dictionary<Guid, string> _errors = [];
     private Guid? _selectedSecureId;
+    private int _loadGen;
 
     protected override async Task OnParametersSetAsync()
     {
-        BindSubscription();
-        if (IsOpen && !_wasOpen)
+        var rebound = BindSource();
+        if (IsOpen && (!_wasOpen || rebound))
             await LoadAsync();
         _wasOpen = IsOpen;
     }
 
-    private void BindSubscription()
+    /// <summary>Moves the <see cref="IDysonPendingQuestionSource.Changed"/> handler to the current source; true when it changed.</summary>
+    private bool BindSource()
     {
-        if (_subscribedSessionId == SessionId)
-            return;
+        if (ReferenceEquals(_boundSource, Source))
+            return false;
 
         DisposeSubscription();
-        _subscribedSessionId = SessionId;
-        if (SessionId is not Guid id || id == Guid.Empty)
-            return;
-
-        var sub = Bus.Subscribe<DysonPendingUserQuestionsChangedEvent>(
-            DysonBusScopes.Session(id),
-            OnQuestionsChanged);
-        if (sub.IsSuccess)
-            _sub = sub.Value;
+        _boundSource = Source;
+        _rows = [];
+        _loadError = null;
+        _drafts.Clear();
+        _busy.Clear();
+        _errors.Clear();
+        _selectedSecureId = null;
+        if (_boundSource is not null)
+            _boundSource.Changed += OnSourceChanged;
+        return true;
     }
 
-    private void OnQuestionsChanged(DysonPendingUserQuestionsChangedEvent evt) => _ = InvokeAsync(async () =>
+    // Raised on any thread.
+    private void OnSourceChanged() => _ = InvokeAsync(async () =>
     {
-        if (!IsOpen || SessionId is not Guid id || evt.SessionId != id)
+        if (!IsOpen)
             return;
 
         await LoadAsync();
         StateHasChanged();
     });
 
+    /// <summary>A remote source talks over the hub: hop off the circuit once, here (rules_blazor_circuit). Local calls stay as they were.</summary>
+    private static Task<T> Call<T>(IDysonPendingQuestionSource source, Func<IDysonPendingQuestionSource, Task<T>> call) =>
+        source.HostName is null ? call(source) : Task.Run(() => call(source));
+
     private async Task LoadAsync()
     {
-        if (SessionId is not Guid id || id == Guid.Empty)
+        if (Source is not { } source)
         {
             _rows = [];
             _loadError = null;
             return;
         }
 
-        var list = await PendingQuestions.ListAsync(id);
+        // Loads can overlap (Changed pushes, answers): only the latest may write the rows.
+        var gen = ++_loadGen;
+        var list = await Call(source, s => s.ListAsync());
+        if (!ReferenceEquals(source, Source) || gen != _loadGen)
+            return;
         if (list.IsError)
         {
-            _loadError = list.Error;
+            _loadError = DysonRemotePeerText.Describe(list.Error);
             return;
         }
 
@@ -317,21 +349,20 @@
 
     private async Task AnswerAsync(DysonPendingUserQuestion row)
     {
-        if (_busy.Contains(row.QuestionGuid) || !CanAnswer(row))
+        if (Source is not { } source || _busy.Contains(row.QuestionGuid) || !CanAnswer(row))
             return;
 
         var draft = Draft(row.QuestionGuid, row);
+        var selected = draft.Selected.ToArray();
+        var custom = draft.Custom;
         _busy.Add(row.QuestionGuid);
         _errors.Remove(row.QuestionGuid);
         try
         {
-            var result = await Host.SubmitMetaUserQuestionAnswerAsync(
-                row.QuestionGuid,
-                draft.Selected.ToArray(),
-                draft.Custom);
+            var result = await Call(source, s => s.AnswerAsync(row.QuestionGuid, selected, custom));
             if (result.IsError)
             {
-                _errors[row.QuestionGuid] = result.Error ?? "Could not answer.";
+                _errors[row.QuestionGuid] = result.Error is null ? "Could not answer." : DysonRemotePeerText.Describe(result.Error);
                 return;
             }
 
@@ -344,31 +375,28 @@
         }
     }
 
+    /// <summary>Question: drop the row. Secure data: cancel the request (local only; the remote card has no Dismiss).</summary>
     private async Task DismissAsync(DysonPendingUserQuestion row)
     {
-        if (row.Kind == DysonPendingUserQuestionKind.SecureData)
-        {
-            await CancelSecureAsync(row);
-            return;
-        }
-
-        if (SessionId is not Guid sessionId || _busy.Contains(row.QuestionGuid))
+        if (Source is not { } source || _busy.Contains(row.QuestionGuid))
             return;
 
+        var secure = row.Kind == DysonPendingUserQuestionKind.SecureData;
         _busy.Add(row.QuestionGuid);
         _errors.Remove(row.QuestionGuid);
         try
         {
-            var deleted = await PendingQuestions.DeleteAsync(row.Id, sessionId);
-            if (deleted.IsError)
+            var result = await Call(source, s => s.DismissAsync(row));
+            if (result.IsError)
             {
-                _errors[row.QuestionGuid] = deleted.Error ?? "Could not dismiss.";
+                _errors[row.QuestionGuid] = result.Error is null
+                    ? secure ? "Could not cancel." : "Could not dismiss."
+                    : DysonRemotePeerText.Describe(result.Error);
                 return;
             }
 
-            Bus.Publish(
-                DysonBusScopes.Session(sessionId),
-                new DysonPendingUserQuestionsChangedEvent(sessionId));
+            if (_selectedSecureId == row.QuestionGuid)
+                _selectedSecureId = null;
             _drafts.Remove(row.QuestionGuid);
             await LoadAsync();
         }
@@ -393,35 +421,6 @@
         return fields;
     }
 
-    private async Task CancelSecureAsync(DysonPendingUserQuestion row)
-    {
-        if (_busy.Contains(row.QuestionGuid))
-            return;
-
-        _busy.Add(row.QuestionGuid);
-        _errors.Remove(row.QuestionGuid);
-        try
-        {
-            var result = await Host.SubmitSecureDataAsync(
-                row.QuestionGuid,
-                new Dictionary<string, string>(),
-                cancelled: true);
-            if (result.IsError)
-            {
-                _errors[row.QuestionGuid] = result.Error ?? "Could not cancel.";
-                return;
-            }
-
-            if (_selectedSecureId == row.QuestionGuid)
-                _selectedSecureId = null;
-            await LoadAsync();
-        }
-        finally
-        {
-            _busy.Remove(row.QuestionGuid);
-        }
-    }
-
     private Task CloseAsync() => OnClose.InvokeAsync();
 
     private async Task FocusBackdropAsync()
@@ -438,8 +437,9 @@
 
     private void DisposeSubscription()
     {
-        _sub?.Dispose();
-        _sub = null;
+        if (_boundSource is not null)
+            _boundSource.Changed -= OnSourceChanged;
+        _boundSource = null;
     }
 
     public void Dispose() => DisposeSubscription();

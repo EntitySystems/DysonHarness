@@ -28,6 +28,8 @@ public sealed partial class DysonRemoteSessionFacade
     public const string UnknownPlanError = "unknown_plan";
     public const string ModelSwitchUnsupportedError = "model_switch_unsupported";
     public const string UnknownModelError = "unknown_model";
+    /// <summary>C44: a secure-data request can only be answered or cancelled on the host PC.</summary>
+    public const string SecureDataHostOnlyError = "secure_data_host_only";
     public const string UnknownEffortError = "unknown_effort";
     public const int MaxPromptImages = 4;
     public const int MaxPromptImageBytes = 5 * 1024 * 1024;
@@ -232,9 +234,6 @@ public sealed partial class DysonRemoteSessionFacade
             await ProjectAgentsAsync(loaded.Value.Session, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>Longest <see cref="PendingQuestionDto.Message"/> sent; the phone shows a two-line preview.</summary>
-    public const int MaxPendingMessageChars = 400;
-
     /// <summary>
     /// C38: the Meta root's open question cards (unanswered, not withdrawn, embedded ones included), oldest first.
     /// Error <see cref="NotMetaSessionError"/> for any other session. Live changes arrive as the usual <c>TurnUpserted</c>.
@@ -252,17 +251,118 @@ public sealed partial class DysonRemoteSessionFacade
         IReadOnlyList<PendingQuestionDto> pending = loaded.Value.Session.Turns.ToArray()
             .Where(t => t.Kind == DysonAgentTurnKind.DisplayInfo && t.SecureDataRequest is null && t.UserQuestion is { Answer: null })
             .OrderBy(t => t.StartedUtc)
-            .Select(t =>
-            {
-                var message = (t.AssistantText ?? "").Trim();
-                return new PendingQuestionDto(
-                    t.Id,
-                    message.Length <= MaxPendingMessageChars ? message : message[..MaxPendingMessageChars],
-                    AsUtc(t.StartedUtc),
-                    ToQuestionDto(t.UserQuestion!));
-            })
+            .Select(t => new PendingQuestionDto(
+                t.Id,
+                (t.AssistantText ?? "").Trim(),
+                AsUtc(t.StartedUtc),
+                ToQuestionDto(t.UserQuestion!)))
             .ToList();
         return Result<IReadOnlyList<PendingQuestionDto>, string>.AsValue(pending);
+    }
+
+    /// <summary>
+    /// C43: the Meta root's pending-question index rows (the desktop Questions list), oldest first, secure-data requests
+    /// included. A host without the repository lists nothing. Errors as <see cref="ListPendingQuestionsAsync"/>.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<IReadOnlyList<PendingUserQuestionDto>, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+        if (!IsMetaRoot(loaded.Value.Session))
+            return Result<IReadOnlyList<PendingUserQuestionDto>, string>.AsError(NotMetaSessionError);
+
+        var repo = loaded.Value.Session.Config.PendingUserQuestions;
+        if (repo is null)
+            return Result<IReadOnlyList<PendingUserQuestionDto>, string>.AsValue([]);
+
+        var listed = await repo.ListAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return Result<IReadOnlyList<PendingUserQuestionDto>, string>.AsError(listed.Error);
+
+        IReadOnlyList<PendingUserQuestionDto> rows = listed.Value.Select(ToPendingUserQuestionDto).ToList();
+        return Result<IReadOnlyList<PendingUserQuestionDto>, string>.AsValue(rows);
+    }
+
+    /// <summary>
+    /// C45: the Meta root's persistent HUD surface, or null when it has none (never written, deleted, or empty). A session that
+    /// is not a Meta root has no HUD, so it answers null too. Unknown sessions answer <see cref="UnknownSessionError"/>.
+    /// The HUD allows no media or question components, so there is no C37 <c>@media</c> decoration (ponytail: revisit if that changes).
+    /// </summary>
+    public async Task<Result<MetaHudDto?, string>> GetMetaHudAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<MetaHudDto?, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+
+        return Result<MetaHudDto?, string>.AsValue(IsMetaRoot(loaded.Value.Session) ? ProjectHud(loaded.Value.Session) : null);
+    }
+
+    private static MetaHudDto? ProjectHud(DysonAgentSession session)
+    {
+        var turns = session.Turns.ToArray();
+        if (DysonMetaHud.Find(turns) is not { } hud)
+            return null;
+
+        // Not A2uiToJson: the HUD has no QuestionSlot, so there are no embeddedQuestions to project.
+        return new MetaHudDto(hud.TurnId, (JsonObject)JsonNode.Parse(DysonA2uiSurfaceSerializer.Serialize(hud.Surface)!)!);
+    }
+
+    /// <summary>
+    /// C44: drops one pending-question row of a Meta root (the chat card stays) and refreshes the desktop list. A row that is
+    /// already gone is success. A secure-data row is refused with <see cref="SecureDataHostOnlyError"/>.
+    /// </summary>
+    public async Task<VoidResult<string>> DismissPendingQuestionAsync(
+        Guid sessionId,
+        Guid questionId,
+        CancellationToken cancellationToken = default)
+    {
+        var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return VoidResult<string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
+        var session = loaded.Value.Session;
+        if (!IsMetaRoot(session))
+            return VoidResult<string>.AsError(NotMetaSessionError);
+
+        var repo = session.Config.PendingUserQuestions;
+        if (repo is null)
+            return VoidResult<string>.Success;
+
+        var listed = await repo.ListAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (listed.IsError)
+            return VoidResult<string>.AsError(listed.Error);
+
+        var row = listed.Value.FirstOrDefault(r => r.QuestionGuid == questionId);
+        if (row is null)
+            return VoidResult<string>.Success;
+        if (row.Kind == DysonPendingUserQuestionKind.SecureData)
+            return VoidResult<string>.AsError(SecureDataHostOnlyError);
+
+        return await DysonPendingUserQuestionHooks.DeleteAnsweredAsync(session, questionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static PendingUserQuestionDto ToPendingUserQuestionDto(DysonPendingUserQuestion row)
+    {
+        var message = row.Message;
+        if (row.Kind != DysonPendingUserQuestionKind.SecureData)
+            return new PendingUserQuestionDto(
+                row.TurnId, row.QuestionGuid, "question", message, row.Question,
+                row.Choices, row.MultiSelect, row.AllowCustomAnswer, AsUtc(row.CreatedUtc));
+
+        List<SecureFieldDto> fields = [];
+        foreach (var choice in row.Choices)
+        {
+            if (DysonSecureDataRequest.DecodePendingChoice(choice) is { } field)
+                fields.Add(new SecureFieldDto(field.Key, field.Description));
+        }
+
+        return new PendingUserQuestionDto(
+            row.TurnId, row.QuestionGuid, "secureData", message, row.Question,
+            [], MultiSelect: false, AllowCustomAnswer: false, AsUtc(row.CreatedUtc), fields);
     }
 
     /// <summary>Plans of the work directory incl. archived, repository order (newest first). Unknown directory: empty.</summary>
@@ -1026,7 +1126,8 @@ public sealed partial class DysonRemoteSessionFacade
     /// <summary>
     /// Meta root only (any other session gets a no-op lease): full <see cref="MetaAgentsDto"/> snapshots when the
     /// tree changes, full plan lists when the root's work directory plans change and (C40, when <c>onScratch</c> is set)
-    /// full scratch lists when its scratch files change, each coalesced to one push per
+    /// full scratch lists when its scratch files change and (C45, when <c>onHud</c> is set) the HUD surface or null when it
+    /// is cleared, each coalesced to one push per
     /// <see cref="MetaPanelPushIntervalMs"/>. Callbacks run on thread-pool threads and must not block. Ref-counted per
     /// Meta root; disposing the last lease unsubscribes from the bus.
     /// </summary>
@@ -1035,7 +1136,8 @@ public sealed partial class DysonRemoteSessionFacade
         Action<Guid, MetaAgentsDto> onAgents,
         Action<Guid, IReadOnlyList<PlanDto>> onPlans,
         CancellationToken cancellationToken = default,
-        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? onScratch = null)
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? onScratch = null,
+        Action<Guid, MetaHudDto?>? onHud = null)
     {
         ArgumentNullException.ThrowIfNull(onAgents);
         ArgumentNullException.ThrowIfNull(onPlans);
@@ -1056,7 +1158,7 @@ public sealed partial class DysonRemoteSessionFacade
             workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
         }
 
-        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch);
+        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch, onHud);
         MetaPanelFeed? created = null;
         lock (_feedGate)
         {
@@ -1560,7 +1662,8 @@ public sealed partial class DysonRemoteSessionFacade
     private sealed record MetaSubscriber(
         Action<Guid, MetaAgentsDto> OnAgents,
         Action<Guid, IReadOnlyList<PlanDto>> OnPlans,
-        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? OnScratch = null);
+        Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? OnScratch = null,
+        Action<Guid, MetaHudDto?>? OnHud = null);
 
     private sealed class NoopLease : IDisposable
     {
@@ -1675,6 +1778,9 @@ public sealed partial class DysonRemoteSessionFacade
         private readonly SemaphoreSlim _plansProjecting = new(1, 1);
         // And for scratch lists (C40).
         private readonly SemaphoreSlim _scratchProjecting = new(1, 1);
+        // And for the HUD (C45).
+        private readonly SemaphoreSlim _hudProjecting = new(1, 1);
+        private readonly Throttle _hudThrottle;
         private readonly Throttle _agentsThrottle;
         private readonly Throttle _plansThrottle;
         private readonly Throttle _scratchThrottle;
@@ -1700,11 +1806,21 @@ public sealed partial class DysonRemoteSessionFacade
             _agentsThrottle = new Throttle(() => _ = Task.Run(PushAgentsAsync), MetaPanelPushIntervalMs);
             _plansThrottle = new Throttle(() => _ = Task.Run(PushPlansAsync), MetaPanelPushIntervalMs);
             _scratchThrottle = new Throttle(() => _ = Task.Run(PushScratchAsync), MetaPanelPushIntervalMs);
+            _hudThrottle = new Throttle(() => _ = Task.Run(PushHudAsync), MetaPanelPushIntervalMs);
+        }
+
+        // Fires on the publisher thread: only the cheap HUD-turn test and a Notify.
+        private void OnHudTurn(object? sender, DysonAgentTurn turn)
+        {
+            if (DysonMetaHud.IsHudTurn(turn))
+                _hudThrottle.Notify();
         }
 
         /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>
         public VoidResult<string> Start(DysonMessageBus bus)
         {
+            _root.TurnAdded += OnHudTurn;
+            _root.TurnUpdated += OnHudTurn;
             var wildcard = DysonBusScopes.Wildcard;
             var results = new List<Result<IDisposable, string>>
             {
@@ -1756,12 +1872,15 @@ public sealed partial class DysonRemoteSessionFacade
         public void Close()
         {
             _closed = true;
+            _root.TurnAdded -= OnHudTurn;
+            _root.TurnUpdated -= OnHudTurn;
             foreach (var subscription in _subscriptions)
                 subscription.Dispose();
             _subscriptions.Clear();
             _agentsThrottle.Dispose();
             _plansThrottle.Dispose();
             _scratchThrottle.Dispose();
+            _hudThrottle.Dispose();
         }
 
         // The root's own events (its streaming activity, todos) are not panel content; its children's are.
@@ -1914,6 +2033,42 @@ public sealed partial class DysonRemoteSessionFacade
             catch (Exception)
             {
                 // The next scratch event retries.
+            }
+        }
+
+        private async Task PushHudAsync()
+        {
+            try
+            {
+                // Serialized like scratch: an older snapshot must not overtake a newer one.
+                await _hudProjecting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_closed)
+                        return;
+
+                    // Null is a real value here: the HUD was cleared.
+                    var hud = ProjectHud(_root);
+                    foreach (var subscriber in Snapshot())
+                    {
+                        try
+                        {
+                            subscriber.OnHud?.Invoke(_rootId, hud);
+                        }
+                        catch (Exception)
+                        {
+                            // See RefreshAsync.
+                        }
+                    }
+                }
+                finally
+                {
+                    _hudProjecting.Release();
+                }
+            }
+            catch (Exception)
+            {
+                // The next HUD turn change retries.
             }
         }
 

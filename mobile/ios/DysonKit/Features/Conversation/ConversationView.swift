@@ -25,6 +25,8 @@ struct ConversationView: View {
     /// that leaves the top in view (or a short feed) does not cascade.
     @State private var olderArmed = false
     @State private var visibleIds: [String] = []
+    /// The screen height the S6.l HUD cap is a share of.
+    @State private var screenHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var connected: Bool { supervisor.state == .connected }
@@ -41,6 +43,9 @@ struct ConversationView: View {
                 VStack(spacing: 0) {
                     ConnectionBanner(state: supervisor.state, hostName: hostName) { supervisor.retryNow() }
                     if model.isBusy { BusyStrip() }
+                    if let hud = model.hud {
+                        MetaHudDrawer(hud: hud, model: model, panel: panel, maxHeight: screenHeight * Self.hudMaxHeightShare, onOpenAgent: onOpenAgent)
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -48,6 +53,7 @@ struct ConversationView: View {
                     ComposerBar(composer: model.composer, picker: model.modelPicker, fieldEnabled: !model.loading, sendEnabled: connected && !model.loading)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
             .overlay {
                 if let panel { MetaPanelOverlay(panel: panel, onOpenAgent: onOpenAgent) }
             }
@@ -64,6 +70,9 @@ struct ConversationView: View {
             .onDisappear { model.stop() }
             .region("S6")
     }
+
+    /// `DysonMetaHud.MaxHeightPercent` (30) as a share of the screen height.
+    static let hudMaxHeightShare: CGFloat = 0.30
 
     // MARK: Top bar (S6.a)
 
@@ -308,6 +317,96 @@ private struct FilesPresenter: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// S6.l HUD drawer (C45, Meta root only): a pull tab over the HUD surface, collapsed by default. In Auto mode the model opens it on
+/// a newer revision after the first snapshot; in Manual mode (F62) only the tab does. The content is capped at 30% of the screen
+/// and scrolls. No question context: ActionButton funcs go through the conversation's func router.
+private struct MetaHudDrawer: View {
+    let hud: MetaHudDto
+    let model: ConversationModel
+    let panel: MetaPanelModel?
+    let maxHeight: CGFloat
+    let onOpenAgent: (AgentNodeDto) -> Void
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var contentHeight: CGFloat = 88
+    /// F62 open mode, per device; switching never opens or closes the drawer.
+    @AppStorage(ConversationModel.hudManualKey) private var hudManual = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.hudOpen {
+                ScrollView {
+                    surface
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // Hugs a short HUD; a tall one stops at the 30% cap and scrolls.
+                .frame(height: min(contentHeight, max(maxHeight, 88)))
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityIdentifier("S6.l.panel")
+            }
+            // The tab stays centred; the mode toggle hangs off its trailing edge (8pt gap), outside the centring layout.
+            tab.overlay(alignment: .trailing) {
+                modeToggle.alignmentGuide(.trailing) { $0[.leading] - 8 }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .clipped()
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: model.hudOpen)
+        .region("S6.l")
+    }
+
+    private var surface: some View {
+        let open = openURL
+        var ctx = model.a2uiContext(turnId: hud.turnId, surface: hud.surface) { open($0) }
+        let agents = panel?.agents.value ?? []
+        ctx.agents = agents
+        ctx.onOpenAgent = { id in if let a = AgentNodeDto.find(agents, id: id) { onOpenAgent(a) } }
+        return A2uiSurface(dto: hud.surface, turnId: hud.turnId, ctx: ctx)
+    }
+
+    private var tab: some View {
+        Button { model.toggleHud() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(model.hudOpen ? 180 : 0))
+                Text(L("meta_hud_tab")).font(.footnote.weight(.semibold))
+            }
+            .foregroundStyle(model.hudOpen ? DysonTheme.accent : .secondary)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 88, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L("meta_hud_tab"))
+        .accessibilityValue(L(model.hudOpen ? "meta_hud_expanded" : "meta_hud_collapsed"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("S6.l.tab")
+    }
+
+    /// F62 Auto / Manual segmented control: visible (and reachable) only while the drawer is expanded; fades with the drawer.
+    private var modeToggle: some View {
+        Picker(L("meta_hud_mode"), selection: $hudManual) {
+            Text(L("meta_hud_mode_auto")).tag(false)
+            Text(L("meta_hud_mode_manual")).tag(true)
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .font(.footnote.weight(.semibold))
+        .fixedSize()
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("S6.l.mode")
+        .opacity(model.hudOpen ? 1 : 0)
+        .allowsHitTesting(model.hudOpen)
+        .accessibilityHidden(!model.hudOpen)
     }
 }
 

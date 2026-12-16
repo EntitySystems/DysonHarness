@@ -106,6 +106,8 @@ struct AppEnvironment {
         let tokens = TokenStore(service: fakeSuite)
         tokens.deleteAll()
         UserDefaults.standard.removePersistentDomain(forName: fakeSuite)
+        // The S6.l open mode lives in .standard (@AppStorage): fake mode and UI tests start in Auto.
+        UserDefaults.standard.removeObject(forKey: ConversationModel.hudManualKey)
         let hosts = KnownHostsStore(defaults: UserDefaults(suiteName: fakeSuite) ?? .standard)
         let bus = AppEventBus()
         // Deterministic for UI tests: fresh settings, a notifier that never posts (and is not started), no system permission calls.

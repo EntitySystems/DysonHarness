@@ -107,6 +107,7 @@ public class DysonTaskLifecycleTests
     private const int MetaMaintenanceValue = 18;
     private const int ChildReportReminderValue = 19;
     private const int ParentEventValue = 20;
+    private const int PostMessageReminderValue = 21;
 
     [Fact]
     public async Task Run()
@@ -147,25 +148,26 @@ public class DysonTaskLifecycleTests
             || (int)DysonAgentTurnKind.DropContext != LastPreLifecycleKindValue)
         {
             throw new InvalidOperationException(
-                "DysonAgentTurnKind values 0–13 must stay stable; append TaskEndReflect=14, BugReview=15, FullSummarize=16, WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20.");
+                "DysonAgentTurnKind values 0–13 must stay stable; append TaskEndReflect=14, BugReview=15, FullSummarize=16, WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20, PostMessageReminder=21.");
         }
 
         if ((int)DysonAgentTurnKind.WorktreeCreating != WorktreeCreatingValue
             || (int)DysonAgentTurnKind.MetaMaintenance != MetaMaintenanceValue
             || (int)DysonAgentTurnKind.ChildReportReminder != ChildReportReminderValue
-            || (int)DysonAgentTurnKind.ParentEvent != ParentEventValue)
+            || (int)DysonAgentTurnKind.ParentEvent != ParentEventValue
+            || (int)DysonAgentTurnKind.PostMessageReminder != PostMessageReminderValue)
         {
             throw new InvalidOperationException(
-                "DysonAgentTurnKind must stay WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20.");
+                "DysonAgentTurnKind must stay WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20, PostMessageReminder=21.");
         }
 
         var max = Enum.GetValues<DysonAgentTurnKind>().Select(k => (int)k).Max();
         if (max < LastPreLifecycleKindValue)
             throw new InvalidOperationException("DysonAgentTurnKind lost DropContext=13.");
-        if (max > ParentEventValue)
+        if (max > PostMessageReminderValue)
         {
             throw new InvalidOperationException(
-                $"Unexpected DysonAgentTurnKind value {max}; expected append-only through ParentEvent=20.");
+                $"Unexpected DysonAgentTurnKind value {max}; expected append-only through PostMessageReminder=21.");
         }
     }
 

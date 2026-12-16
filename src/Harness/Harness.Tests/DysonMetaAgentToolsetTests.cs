@@ -108,6 +108,9 @@ public class DysonMetaAgentToolsetTests
         Assert.True(pipeline.Tools.ContainsKey("ReadMetaScratchFile"));
         Assert.True(pipeline.Tools.ContainsKey("EditMetaScratchFile"));
         Assert.True(pipeline.Tools.ContainsKey("DeleteMetaScratchFile"));
+        Assert.False(pipeline.Tools.ContainsKey("ListSubagentReports"));
+        Assert.False(pipeline.Tools.ContainsKey("ReadSubagentReport"));
+        Assert.False(pipeline.Tools.ContainsKey("DeleteSubagentReport"));
         Assert.True(pipeline.Tools.ContainsKey("ReadFile"));
         Assert.True(pipeline.Tools.ContainsKey("SubmitSubagentReport"));
         Assert.False(pipeline.Tools.ContainsKey("WriteTempFile"));

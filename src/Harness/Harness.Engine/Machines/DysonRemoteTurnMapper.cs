@@ -31,6 +31,9 @@ public sealed record DysonRemoteSurfaceMedia(
     public static string Key(string componentId, string? path = null) => path is null ? componentId : componentId + "|" + path;
 }
 
+/// <summary>A Meta root's HUD (C45) back in the desktop model: the hosting turn and its surface.</summary>
+public sealed record DysonRemoteMetaHud(Guid TurnId, DysonA2uiSurface Surface);
+
 /// <summary>The bubbles of one remote turn and its surface media.</summary>
 public sealed record DysonRemoteMappedTurn(IReadOnlyList<MetaChatItem> Items, DysonRemoteSurfaceMedia Media);
 
@@ -121,6 +124,10 @@ public static class DysonRemoteTurnMapper
 
         return new DysonRemoteMappedTurn(items, media);
     }
+
+    /// <summary>C45 wire HUD back into the desktop model. Null for no HUD or a surface the desktop validator rejects.</summary>
+    public static DysonRemoteMetaHud? MapHud(MetaHudDto? dto) =>
+        dto is not null && ReadSurface(dto.Surface).Surface is { } surface ? new DysonRemoteMetaHud(dto.TurnId, surface) : null;
 
     /// <summary>Tool calls and interim texts of a classic turn as one list: by round, text before that round's calls, calls by stage.</summary>
     public static IReadOnlyList<DysonRemoteLogRow> LogRows(TurnDto turn)

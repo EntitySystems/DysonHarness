@@ -14,6 +14,7 @@ import co.entitysystems.dysonremote.protocol.InfoDto
 import co.entitysystems.dysonremote.protocol.SessionModelDto
 import co.entitysystems.dysonremote.protocol.MeDto
 import co.entitysystems.dysonremote.protocol.MetaAgentsDto
+import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.hub.RemoteHub
 import co.entitysystems.dysonremote.protocol.PipelineCardDto
 import co.entitysystems.dysonremote.protocol.jobDtos
@@ -141,6 +142,16 @@ class ProtocolFixturesTest {
             assertEquals(5, a.size)
             a
         },
+        // C45 (plan 522).
+        "hub-meta-hud.json" to { s -> DysonJson.decodeFromString<MetaHudDto>(s) },
+        "hub-event-meta-hud-changed.json" to { s ->
+            val a: JsonArray = DysonJson.parseToJsonElement(s).jsonArray
+            a[0] to DysonJson.decodeFromString<MetaHudDto>(a[1].toString())
+        },
+        // C46 (F63): `[active]`, one JSON boolean.
+        "hub-event-desktop-active.json" to { s ->
+            DysonJson.parseToJsonElement(s).jsonArray.also { assertEquals(true, it.single().toString().toBooleanStrict()) }
+        },
         // C39-C42 (plan 468): desktop-only consumers, PARITY.md rows C39-C42 (Android n/a); here only that the fixtures parse.
         "auth-request-body-desktop.json" to { s -> DysonJson.parseToJsonElement(s).jsonObject },
         "hub-scratch-files.json" to { s -> DysonJson.parseToJsonElement(s).jsonArray },
@@ -185,6 +196,19 @@ class ProtocolFixturesTest {
         assertEquals("report", (checkNotNull(turns[0].a2ui)["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertTrue(turns[1].questionEmbedded)
         assertNull(turns[1].question)
+    }
+
+    @Test
+    fun metaHudFixturesCarryTheHudSurface() {
+        val hud = DysonJson.decodeFromString<MetaHudDto>(Fixtures.text("hub-meta-hud.json"))
+        assertEquals("c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f", hud.turnId)
+        assertEquals(3, hud.revision)
+        assertEquals("meta_hud_surface", (hud.surface["surfaceId"] as kotlinx.serialization.json.JsonPrimitive).content)
+        assertTrue("open_plan:464" in hud.surface.toString())
+        val a = DysonJson.parseToJsonElement(Fixtures.text("hub-event-meta-hud-changed.json")).jsonArray
+        assertEquals(hud, DysonJson.decodeFromString<MetaHudDto>(a[1].toString()))
+        // A cleared HUD is a JSON null payload; GetMetaHud likewise answers null.
+        assertNull(DysonJson.decodeFromString<MetaHudDto?>("null"))
     }
 
     @Test

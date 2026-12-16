@@ -22,6 +22,7 @@ public static class DysonAgentTurnKindIcons
         DysonAgentTurnKind.ModeSwitch => "icons/turns/mode-switch.svg",
         DysonAgentTurnKind.DropContext => "icons/turns/drop-context.svg",
         DysonAgentTurnKind.TaskEndReflect => "icons/turns/expand.svg",
+        DysonAgentTurnKind.PostMessageReminder => "icons/turns/expand.svg",
         DysonAgentTurnKind.BugReview => "icons/agent-modes/bug-review.svg",
         DysonAgentTurnKind.FullSummarize => "icons/turns/report.svg",
         DysonAgentTurnKind.WorktreeCreating => "icons/turns/initialize.svg",

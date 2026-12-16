@@ -1,0 +1,99 @@
+@namespace Harness.UI.Components.Layout
+@implements IAsyncDisposable
+@inject IJSRuntime Js
+@inject DysonDesktopPresence Presence
+
+@* No markup: reports whether this window is visible and focused to the engine (C46), so paired phones notify
+   silently while someone is at the PC. The page-side check and heartbeat live in DesktopPresence.razor.js. *@
+
+@code {
+    private readonly string _key = Guid.NewGuid().ToString("N");
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<DesktopPresence>? _ref;
+    private bool _disposed;
+
+    protected override bool ShouldRender() => false;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        // No re-render ever retries (ShouldRender is false), so a cold start that trips the 2 s interop cap retries here.
+        // The awaits yield; nothing blocks the circuit. start() is idempotent (it stops first).
+        for (var attempt = 0; attempt < StartAttempts && !_disposed; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(RetryDelay);
+            if (await TryStartAsync())
+                return;
+            // A failed JS side must not leave a stale "active" (the engine TTL also covers it).
+            Presence.Remove(_key);
+        }
+    }
+
+    private const int StartAttempts = 5;
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
+
+    private async Task<bool> TryStartAsync()
+    {
+        var module = _module ??= await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
+            Js,
+            "import",
+            "./" + Assets["Components/Layout/DesktopPresence.razor.js"]);
+        if (_disposed)
+        {
+            _module = null;
+            await DisposeModuleAsync(module);
+            return true;
+        }
+
+        if (module is null)
+            return false;
+
+        _ref ??= DotNetObjectReference.Create(this);
+        var failed = await DysonCircuitJs.InvokeVoidAsync(
+            module,
+            "start",
+            _ref,
+            DysonDesktopPresence.HeartbeatInterval.TotalMilliseconds);
+        return failed is null;
+    }
+
+    // Cheap, non-blocking engine call only.
+    [JSInvokable]
+    public void Report(bool active)
+    {
+        if (!_disposed)
+            Presence.Report(_key, active);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        Presence.Remove(_key);
+
+        var module = _module;
+        _module = null;
+        if (module is not null)
+            await DysonCircuitJs.InvokeVoidAsync(module, "stop");
+        await DisposeModuleAsync(module);
+
+        _ref?.Dispose();
+        _ref = null;
+    }
+
+    private static async Task DisposeModuleAsync(IJSObjectReference? module)
+    {
+        if (module is null)
+            return;
+
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+        {
+        }
+    }
+}

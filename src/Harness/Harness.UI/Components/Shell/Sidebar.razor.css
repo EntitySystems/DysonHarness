@@ -1,17 +1,13 @@
-/* Decorative brand tile before "DysonHarness". */
+/* Decorative app logo before "DysonHarness". dysonlogo.png is white-on-transparent (the
+   window icon artwork), so it is used as a mask tinted with the theme text colour: white on
+   dark, dark on light, like the dyson.ico / dyson-light.ico window icons. */
 .sidebar__logo {
   flex: 0 0 auto;
-  display: inline-grid;
-  place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-gradient);
-  color: var(--text-on-accent);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  box-shadow: var(--shadow-1);
+  background-color: var(--text);
+  -webkit-mask: url("dysonlogo.png") center / contain no-repeat;
+  mask: url("dysonlogo.png") center / contain no-repeat;
 }
 
 .sidebar__settings-icon {

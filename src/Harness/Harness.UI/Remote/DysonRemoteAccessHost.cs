@@ -336,6 +336,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             services.AddSingleton(forwardFrom.GetRequiredService<DysonRemoteAccessService>());
             if (forwardFrom.GetService<DysonMessageBus>() is { } bus)
                 services.AddSingleton(bus);
+            // Desktop focus (C46): the UI circuits report into the main provider's instance; the hub pushes its changes.
+            if (forwardFrom.GetService<DysonDesktopPresence>() is { } presence)
+                services.AddSingleton(presence);
             // Optional so host tests without a session facade still start; the hub needs it on first use.
             var facade = forwardFrom.GetService<DysonRemoteSessionFacade>();
             if (facade is not null)
@@ -354,13 +357,26 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             // 50 MB leaves headroom for image batches; files go through POST /api/remote/uploads instead.
             services.AddSignalR(o => o.MaximumReceiveMessageSize = HubMaxReceiveMessageBytes)
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull);
-            services.AddSingleton<DysonRemoteHubConnections>();
+            services.AddSingleton(sp => new DysonRemoteConnections(sp.GetService<DysonMessageBus>(), sp.GetService<DysonDesktopPresence>()));
             services.AddSingleton(new DysonRemoteServerInfo(
                 cfg.InstallId,
                 cfg.DisplayName,
                 DysonAppVersionInfo.Local.Version,
                 DysonRemoteTxtRecord.ApiVersion,
                 DysonRemoteCertificate.Fingerprint(cert)));
+            // Only with a facade (host tests start without one); the hub then answers "unavailable" on first use.
+            if (facade is not null)
+            {
+                services.AddSingleton(sp => new DysonRemoteDispatcher(
+                    facade,
+                    sp.GetRequiredService<DysonRemoteConnections>(),
+                    new ServerInfo(
+                        cfg.InstallId,
+                        cfg.DisplayName,
+                        DysonAppVersionInfo.Local.Version,
+                        DysonRemoteTxtRecord.ApiVersion)));
+            }
+
             services.AddSingleton<DysonFailedBearerLimiter>();
 
             services.AddControllers()
@@ -380,7 +396,7 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             // [Authorize] on the hub => negotiate and the upgrade both get the DysonDeviceAuthHandler 401 challenge.
             app.MapHub<DysonRemoteHub>("/hubs/remote", o => o.Transports = HttpTransportType.WebSockets);
             // Resolve now so the revocation subscription exists before the first connection (and fails the start, not a request).
-            app.Services.GetRequiredService<DysonRemoteHubConnections>();
+            app.Services.GetRequiredService<DysonRemoteConnections>();
             await app.StartAsync().ConfigureAwait(false);
             return Result<WebApplication, string>.AsValue(app);
         }
@@ -418,7 +434,9 @@ public sealed class DysonRemoteAccessHost : IHostedService, IDisposable
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 1, Window = TimeSpan.FromSeconds(1), QueueLimit = 0 }));
         // ponytail: simple fixed window, 30 uploads/min per device (remote IP when unauthenticated); upgrade to a token bucket if bursts of shares matter.
         o.AddPolicy(UploadPolicy, ctx => RateLimitPartition.GetFixedWindowLimiter(
-            ctx.User.FindFirst("deviceId")?.Value ?? RemoteIp(ctx),
+            DysonDeviceAuthHandler.ReadCaller(ctx.User) is { IsSuccess: true } caller
+                ? caller.Value.DeviceId.ToString("D")
+                : RemoteIp(ctx),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         // Failed bearer auth (10/min per IP) lives in DysonFailedBearerLimiter, because it counts auth outcomes.
     }

@@ -55,7 +55,7 @@ public class OpenAiCodexModelRefreshTests
         Assert.True(verify.IsSuccess, verify.IsError ? verify.Error : null);
         var request = rig.Http.Requests.Single();
         Assert.Equal(OpenAiCodexClientProfile.InferenceBaseUrl + "/models", request.Uri.GetLeftPart(UriPartial.Path));
-        Assert.Contains("client_version=", request.Uri.Query);
+        Assert.Equal("?client_version=0.175.0", request.Uri.Query);
         Assert.StartsWith("Bearer dyson-openai-codex:", request.Headers["Authorization"]);
 
         var after = (await rig.Models.ListProvidersAsync()).Value.Single(p => p.Id == id);
@@ -83,6 +83,68 @@ public class OpenAiCodexModelRefreshTests
         Assert.Equal("gpt-5.4", after.Slugs.Single().Slug);
     }
 
+    [Fact]
+    public async Task Verify_sends_the_configured_codex_version_as_client_version()
+    {
+        using var rig = NewRig(_ => FakeXaiHttpHandler.Json(LiveJson), new OpenAiCodexClientOptions { CodexVersion = " 0.180.1-alpha.2 " });
+        await SeedAsync(rig, new ManagedSlugSpec("gpt-5.4", "GPT-5.4", "medium", ["medium"]));
+
+        var verify = await rig.Provider.VerifyConnectionAsync();
+
+        Assert.True(verify.IsSuccess, verify.IsError ? verify.Error : null);
+        Assert.Equal("?client_version=0.180.1", rig.Http.Requests.Single().Uri.Query);
+    }
+
+    [Fact]
+    public void Default_version_is_0_175_0_in_models_url_and_user_agent()
+    {
+        Assert.Equal("0.175.0", OpenAiCodexClientProfile.CodexVersion);
+        Assert.EndsWith("/models?client_version=0.175.0", OpenAiCodexClientProfile.ModelsUrl(null));
+        Assert.Contains("codex-tui/0.175.0 ", OpenAiCodexClientProfile.DefaultUserAgent);
+        Assert.Equal(OpenAiCodexClientProfile.DefaultUserAgent, OpenAiCodexClientProfile.EffectiveUserAgent(null));
+    }
+
+    [Theory]
+    [InlineData("0.180.1", "0.180.1")]
+    [InlineData("  0.180.1  ", "0.180.1")]
+    [InlineData("0.180.1-alpha.2", "0.180.1")]
+    public void Configured_version_drives_models_url_and_default_user_agent(string configured, string expected)
+    {
+        var options = new OpenAiCodexClientOptions { CodexVersion = configured };
+
+        Assert.EndsWith("/models?client_version=" + expected, OpenAiCodexClientProfile.ModelsUrl(options));
+        var ua = OpenAiCodexClientProfile.EffectiveUserAgent(options);
+        Assert.StartsWith("codex-tui/" + expected + " ", ua);
+        Assert.EndsWith("(codex-tui; " + expected + ")", ua);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("latest")]
+    [InlineData("0.180")]
+    [InlineData("1.2.3.4")]
+    [InlineData("v0.180.1")]
+    [InlineData("0.180.1&x=1")]
+    [InlineData("-alpha")]
+    public void Blank_or_invalid_version_falls_back_to_the_default(string? configured)
+    {
+        var options = new OpenAiCodexClientOptions { CodexVersion = configured };
+
+        Assert.EndsWith("/models?client_version=0.175.0", OpenAiCodexClientProfile.ModelsUrl(options));
+        Assert.Equal(OpenAiCodexClientProfile.DefaultUserAgent, OpenAiCodexClientProfile.EffectiveUserAgent(options));
+    }
+
+    [Fact]
+    public void Explicit_user_agent_wins_but_the_version_still_reaches_the_models_url()
+    {
+        var options = new OpenAiCodexClientOptions { CodexVersion = "0.180.1", UserAgent = "custom-ua/1" };
+
+        Assert.Equal("custom-ua/1", OpenAiCodexClientProfile.EffectiveUserAgent(options));
+        Assert.EndsWith("client_version=0.180.1", OpenAiCodexClientProfile.ModelsUrl(options));
+    }
+
     private static async Task<Guid> SeedAsync(Rig rig, params ManagedSlugSpec[] slugs)
     {
         var imported = await rig.Provider.ImportAsync();
@@ -102,7 +164,7 @@ public class OpenAiCodexModelRefreshTests
         return seeded.Value;
     }
 
-    private static Rig NewRig(Func<CapturedRequest, HttpResponseMessage> responder)
+    private static Rig NewRig(Func<CapturedRequest, HttpResponseMessage> responder, OpenAiCodexClientOptions? options = null)
     {
         var accessor = DysonTempDb.OpenMemoryAccessor(out var conn);
         var models = DysonTempDb.Models(accessor);
@@ -118,7 +180,8 @@ public class OpenAiCodexModelRefreshTests
             new HttpClient(http, disposeHandler: false),
             models,
             DysonFixedLocalSubjectContext.Instance,
-            DysonTempDb.Settings(accessor));
+            DysonTempDb.Settings(accessor),
+            options: options);
         return new Rig(provider, models, store, http, conn);
     }
 

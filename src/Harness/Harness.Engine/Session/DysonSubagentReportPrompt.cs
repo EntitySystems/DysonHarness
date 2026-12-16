@@ -26,14 +26,7 @@ public static class DysonSubagentReportPrompt
     {
         ArgumentNullException.ThrowIfNull(interrupt);
 
-        var outcome = interrupt.Kind switch
-        {
-            DysonAgentInterruptKind.SubagentCompleted => "completed",
-            DysonAgentInterruptKind.SubagentFailed => "failed",
-            DysonAgentInterruptKind.SubagentStopped => "stopped",
-            DysonAgentInterruptKind.SubagentBlocked => "blocked",
-            _ => interrupt.Kind.ToString(),
-        };
+        var outcome = OutcomeLabel(interrupt.Kind);
 
         var titleLine = string.IsNullOrWhiteSpace(title) ? "(untitled)" : title.Trim();
         var summary = string.IsNullOrWhiteSpace(interrupt.Summary)
@@ -55,6 +48,33 @@ public static class DysonSubagentReportPrompt
 
             {summary}
             """;
+    }
+
+    internal static string OutcomeLabel(DysonAgentInterruptKind kind) => kind switch
+    {
+        DysonAgentInterruptKind.SubagentCompleted => "completed",
+        DysonAgentInterruptKind.SubagentFailed => "failed",
+        DysonAgentInterruptKind.SubagentStopped => "stopped",
+        DysonAgentInterruptKind.SubagentBlocked => "blocked",
+        _ => kind.ToString(),
+    };
+
+    /// <summary>Stored-report title: <c>{childTitle or (untitled)} · #{subagentId} · {outcome}</c>, at most 200 chars.</summary>
+    internal static string BuildStoredTitle(DysonAgentInterrupt interrupt, string? title)
+    {
+        ArgumentNullException.ThrowIfNull(interrupt);
+
+        var name = string.IsNullOrWhiteSpace(title) ? "(untitled)" : title.Trim();
+        var suffix = $" · #{interrupt.SubagentId} · {OutcomeLabel(interrupt.Kind)}";
+        var room = Math.Max(0, 200 - suffix.Length);
+        if (name.Length > room)
+        {
+            // Clip the name, not the suffix; never split a surrogate pair.
+            var cut = room > 0 && char.IsHighSurrogate(name[room - 1]) ? room - 1 : room;
+            name = name[..cut];
+        }
+
+        return name + suffix;
     }
 
     /// <summary>

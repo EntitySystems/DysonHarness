@@ -9,6 +9,10 @@ nonisolated enum HubEvent: Equatable, Sendable {
     case metaAgentsChanged(sessionId: String, agents: MetaAgentsDto)
     /// C22: full plan list of a work directory.
     case plansChanged(workDirectoryId: String, plans: [PlanDto])
+    /// C45: the Meta root's HUD; nil = cleared.
+    case metaHudChanged(sessionId: String, hud: MetaHudDto?)
+    /// C46: someone uses Dyson on the host PC right now (sent on connect and on each change); notifications go silent (F63).
+    case desktopActive(Bool)
 }
 
 /// State of the one hub connection (F13, F14).
@@ -43,6 +47,11 @@ nonisolated enum PlansEvent: Equatable, Sendable {
     case snapshot(workDirectoryId: String, plans: [PlanDto])
 }
 
+nonisolated enum MetaHudEvent: Equatable, Sendable {
+    /// C45 `MetaHudChanged`: the full HUD, nil when cleared.
+    case changed(sessionId: String, hud: MetaHudDto?)
+}
+
 /// Process foreground or background (scenePhase).
 nonisolated struct AppVisibility: Equatable, Sendable { var visible: Bool }
 
@@ -60,6 +69,7 @@ nonisolated enum Topics {
     static func session(_ sessionId: String) -> Topic<HubEvent> { Topic("session/\(sessionId)", buffer: 256) }
     static func metaAgents(_ sessionId: String) -> Topic<MetaAgentsEvent> { Topic("meta/\(sessionId)/agents", buffer: 16) }
     static func plans(_ workDirectoryId: String) -> Topic<PlansEvent> { Topic("plans/\(workDirectoryId)", buffer: 16) }
+    static func metaHud(_ sessionId: String) -> Topic<MetaHudEvent> { Topic("meta/\(sessionId)/hud", buffer: 16) }
 
     static let connection = Topic<ConnectionEvent>("connection", buffer: 64)
     static let app = Topic<AppVisibility>("app", buffer: 8)

@@ -73,7 +73,7 @@ public static class DysonQueuedTurnAfterSummary
     }
 
     /// <summary>A Normal turn the harness authored against the pre-summary transcript.</summary>
-    private static bool IsHarnessFollowUp(string? instruction) =>
+    internal static bool IsHarnessFollowUp(string? instruction) =>
         instruction is not null
         && (instruction.StartsWith(DysonRethinkToolUsageFlow.ResumeInstruction, StringComparison.Ordinal)
             || string.Equals(instruction, DysonExpandThoughtProcess.ContinuationPrompt, StringComparison.Ordinal)

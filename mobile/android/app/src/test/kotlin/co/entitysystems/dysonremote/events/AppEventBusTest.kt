@@ -150,6 +150,9 @@ class AppEventBusTest {
         assertEquals("meta/s/agents", Topics.metaAgents("s").name)
         assertEquals("plans/wd", Topics.plans("wd").name)
         assertEquals(listOf(16, 16), listOf(Topics.metaAgents("s"), Topics.plans("wd")).map { it.buffer })
+        assertEquals("meta/s/hud", Topics.metaHud("s").name)
+        assertEquals(16, Topics.metaHud("s").buffer)
+        assertEquals("hub/h/desktop-active", Topics.desktopActive("h").name)
     }
 
     @Test

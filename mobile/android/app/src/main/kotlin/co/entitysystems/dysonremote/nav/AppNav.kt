@@ -41,6 +41,7 @@ import co.entitysystems.dysonremote.conversation.a2uiBinding
 import co.entitysystems.dysonremote.conversation.a2uiFuncHandler
 import co.entitysystems.dysonremote.conversation.ConversationScreen
 import co.entitysystems.dysonremote.conversation.ConversationViewModel
+import co.entitysystems.dysonremote.conversation.MetaHudDrawer
 import co.entitysystems.dysonremote.conversation.MetaPanelUi
 import co.entitysystems.dysonremote.conversation.MetaPanelViewModel
 import co.entitysystems.dysonremote.conversation.actions
@@ -88,11 +89,14 @@ import co.entitysystems.dysonremote.ui.common.CenteredLoading
 import co.entitysystems.dysonremote.workdirs.WorkDirsScreen
 import co.entitysystems.dysonremote.workdirs.WorkDirsViewModel
 import co.entitysystems.dysonremote.workdirs.sortWorkDirs
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -315,6 +319,9 @@ private fun ConversationRoute(
                     appScope = container.appScope,
                     // Only a Meta root's panel publishes Started on this topic; every other session simply never receives one.
                     agentStarts = if (!readOnly) container.bus.on<MetaAgentsEvent.Started>(Topics.metaAgents(sessionId)) else emptyFlow(),
+                    // ponytail: every writable session asks GetMetaHud (the server answers null off a Meta root), because isMeta may only
+                    // turn true after the ListSessions lookup and the VM is built once; one extra call per (re)connect.
+                    metaHud = if (!readOnly) container.bus.subscribe(Topics.metaHud(sessionId)) else null,
                 )
             }
         },
@@ -383,25 +390,42 @@ private fun ConversationRoute(
     val unavailableText = stringResource(R.string.a2ui_feature_unavailable)
     val offlineText = stringResource(R.string.share_error_offline)
     val agentTree = ((meta?.state?.agents) as? Loadable.Ready)?.value.orEmpty()
-    val a2uiContext: ((TurnDto) -> A2uiContext)? = if (a2uiMedia == null) null else { turn ->
-        val surface = turn.a2ui
+    // (turnId, surface) -> context; the HUD has no questionId, so it is never question-bound.
+    val a2uiCtx: ((String, JsonObject?) -> A2uiContext)? = if (a2uiMedia == null) null else { turnId, surface ->
         val binding = surface?.let { a2uiBinding(it, state.turns) }
         val surfaceId = (surface?.get("surfaceId") as? JsonPrimitive)?.contentOrNull.orEmpty()
         A2uiContext(
             questionBound = binding?.questionBound == true,
             answered = binding?.answered == true,
-            busy = turn.id in state.a2uiBusy,
-            error = state.a2uiErrors[turn.id]?.let { when (it) { A2UI_UNAVAILABLE -> unavailableText; A2UI_NOT_CONNECTED -> offlineText; else -> it } },
-            onAction = { sourceId, localModel -> vm.onA2uiAction(turn.id, surfaceId, sourceId, localModel) },
+            busy = turnId in state.a2uiBusy,
+            error = state.a2uiErrors[turnId]?.let { when (it) { A2UI_UNAVAILABLE -> unavailableText; A2UI_NOT_CONNECTED -> offlineText; else -> it } },
+            onAction = { sourceId, localModel -> vm.onA2uiAction(turnId, surfaceId, sourceId, localModel) },
             onFunc = a2uiFuncHandler(onAction),
-            onCardAction = { cardId, sourceId, localModel -> vm.onA2uiAction(turn.id, cardId, sourceId, localModel) },
+            onCardAction = { cardId, sourceId, localModel -> vm.onA2uiAction(turnId, cardId, sourceId, localModel) },
             media = a2uiMedia,
             listDirectory = { path -> container.hub.listWorkDirectoryEntries(workDirId, path) },
-            pipelineCard = { componentId -> vm.pipelineCard(turn.id, componentId) },
+            pipelineCard = { componentId -> vm.pipelineCard(turnId, componentId) },
             agents = agentTree,
             onOpenAgent = { id -> findAgent(agentTree, id)?.let { backStack.add(Route.AgentLog(hostId, workDirId, it.id, agentLogTitle(it))) } },
             workDirectoryId = workDirId,
         )
+    }
+    val a2uiContext: ((TurnDto) -> A2uiContext)? = a2uiCtx?.let { c -> { turn -> c(turn.id, turn.a2ui) } }
+    // S6.l: composed on every Meta root, even while there is no HUD, so a clear then re-create still auto-opens.
+    val hud by vm.hud.collectAsStateWithLifecycle()
+    val hudLoaded by vm.hudLoaded.collectAsStateWithLifecycle()
+    // Per-device Auto/Manual open mode (UI-only preference, persisted in settings.json).
+    // Null until settings.json is read: the drawer defers auto-open until then. Mapped so other settings don't recompose the route.
+    val hudManual by remember { container.settingsStore.data.map { it.hudManual }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val hudDrawer: (@Composable () -> Unit)? = a2uiCtx?.let { c ->
+        {
+            MetaHudDrawer(
+                hud, hudLoaded, hud?.let { c(it.turnId, it.surface) } ?: A2uiContext.Inert, sessionId,
+                manual = hudManual,
+                onManualChange = { m -> scope.launch { container.settingsStore.update { it.copy(hudManual = m) } } },
+            )
+        }
     }
     val screen: @Composable () -> Unit = {
         ConversationScreen(
@@ -424,6 +448,7 @@ private fun ConversationRoute(
             onAgentChip = if (isMeta) ({ id -> panelVm?.openAgent(id) }) else null,
             onAction = onAction,
             a2uiContext = a2uiContext,
+            hud = hudDrawer,
         )
         files?.let { f -> FilesHost(f, media = { file -> MediaPlayerView(file, f) }) }
     }

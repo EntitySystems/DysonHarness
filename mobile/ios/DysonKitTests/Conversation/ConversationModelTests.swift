@@ -199,6 +199,72 @@ struct ConversationModelTests {
         task.cancel()
     }
 
+    /// C45 / S6.l: GetMetaHud on subscribe stays collapsed (first observation); a newer pushed revision opens the drawer; the same
+    /// revision does not; a null push clears the HUD; a re-created HUD on another turn opens it again.
+    @Test func metaHudLoadsThenFollowsPushes() async throws {
+        let fixture = try TestFixtures.decode(JSONValue.self, "hub-meta-hud")
+        let (m, calls, repo, _) = model({ t, _ in t == "GetConversation" ? page([]) : t == "GetMetaHud" ? fixture : nil }, meta: true)
+        let task = Task { await m.run() }
+        #expect(await eventually { m.hud != nil })
+        #expect(calls.all.first { $0.target == "GetMetaHud" }?.args == [.string("s")])
+        #expect(m.hud?.revision == 3 && !m.hudOpen)
+        func hud(_ turnId: String, _ revision: Int) -> JSONValue {
+            .object(["turnId": .string(turnId), "surface": .object(["surfaceId": .string("meta_hud_surface"), "revision": .int(Int64(revision)),
+                     "components": .array([.object(["id": .string("root"), "component": .string("Text"), "text": .string("r\(revision)")])])])])
+        }
+        let turnId = try #require(m.hud?.turnId)
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), hud(turnId, 3)])
+        repo.route(target: "MetaHudChanged", arguments: [.string("other"), hud(turnId, 9)])
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), hud(turnId, 4)])
+        #expect(await eventually { m.hud?.revision == 4 })
+        #expect(m.hudOpen)
+        m.toggleHud()
+        #expect(!m.hudOpen)
+        m.toggleHud()
+        #expect(m.hudOpen)
+        m.toggleHud()
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), .null])
+        #expect(await eventually { m.hud == nil })
+        #expect(!m.hudOpen)
+        repo.route(target: "MetaHudChanged", arguments: [.string("s"), hud("new-turn", 1)])
+        #expect(await eventually { m.hud?.turnId == "new-turn" })
+        #expect(m.hudOpen)
+        task.cancel()
+    }
+
+    @Test func metaHudOnAnOldServerIsSilentAndOnlyAMetaRootAsks() async throws {
+        let (m, _, _, _) = model({ t, _ in
+            if t == "GetMetaHud" { throw HubError.server("Method does not exist.") }
+            return t == "GetConversation" ? page([turnJSON("a", minute: 1)]) : nil
+        }, meta: true)
+        await m.resync()
+        #expect(await eventually { !m.loading })
+        #expect(m.hud == nil && !m.error && !m.needsResync)
+        let (plain, calls, _, _) = model { t, _ in t == "GetConversation" ? page([]) : nil }
+        await plain.resync()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(!calls.all.contains { $0.target == "GetMetaHud" } && plain.hud == nil)
+    }
+
+    @Test func hudRevisionRuleMatchesTheEngine() {
+        #expect(!ConversationModel.isNewHudRevision(seen: nil, now: ("a", 1)))
+        #expect(!ConversationModel.isNewHudRevision(seen: ("a", 1), now: ("a", 1)))
+        #expect(!ConversationModel.isNewHudRevision(seen: ("a", 2), now: ("a", 1)))
+        #expect(ConversationModel.isNewHudRevision(seen: ("a", 1), now: ("a", 2)))
+        #expect(ConversationModel.isNewHudRevision(seen: ("a", 5), now: ("b", 1)))
+    }
+
+    /// F62: Auto follows the revision rule; Manual never opens by itself.
+    @Test func hudAutoOpenRespectsTheMode() {
+        #expect(ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 1), now: ("a", 2)))
+        #expect(ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 5), now: ("b", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: false, seen: nil, now: ("a", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: false, seen: ("a", 1), now: ("a", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: ("a", 1), now: ("a", 2)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: ("a", 5), now: ("b", 1)))
+        #expect(!ConversationModel.shouldAutoOpenHud(manual: true, seen: nil, now: ("a", 1)))
+    }
+
     @Test func titleAndFeedFollowTheRoute() throws {
         let (m, _, _, _) = model({ _, _ in nil }, meta: true)
         #expect(m.title == "Meta - Site")

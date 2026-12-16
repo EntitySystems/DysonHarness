@@ -145,6 +145,12 @@ final class RemoteRepository {
         try await call("GetToolCall", [.string(sessionId), .string(turnId), .string(callId)])
     }
 
+    /// C45: the Meta root's HUD; nil = none (a null result, or not a Meta root). An old server's missing method throws `HubError.server`.
+    func getMetaHud(_ sessionId: String) async throws -> MetaHudDto? {
+        guard let v = try await invoke("GetMetaHud", [.string(sessionId)]), v != .null else { return nil }
+        do { return try v.decoded(MetaHudDto.self) } catch { throw HubError.decoding }
+    }
+
     // MARK: A2UI (C35)
 
     /// C35: `[sessionId, turnId, surfaceId, sourceComponentId, localModel]`. Errors (`unknown_surface`, `not_question_bound`,
@@ -181,6 +187,15 @@ final class RemoteRepository {
         case "PlansChanged":
             guard let id = text(0), let p = dto(1, [PlanDto].self) else { return nil }
             return .plansChanged(workDirectoryId: id, plans: p)
+        case "MetaHudChanged":
+            // A null (or missing) payload clears the HUD; a malformed one is dropped.
+            guard let id = text(0) else { return nil }
+            guard a.indices.contains(1), a[1] != .null else { return .metaHudChanged(sessionId: id, hud: nil) }
+            guard let h = dto(1, MetaHudDto.self) else { return nil }
+            return .metaHudChanged(sessionId: id, hud: h)
+        case "DesktopActive":
+            guard let active = a.first?.bool else { return nil }
+            return .desktopActive(active)
         default:
             return nil
         }
@@ -199,7 +214,9 @@ final class RemoteRepository {
             bus.publish(Topics.metaAgents(id), .snapshot(sessionId: id, agents: agents))
         case .plansChanged(let id, let plans):
             bus.publish(Topics.plans(id), .snapshot(workDirectoryId: id, plans: plans))
-        case .revoked:
+        case .metaHudChanged(let id, let hud):
+            bus.publish(Topics.metaHud(id), .changed(sessionId: id, hud: hud))
+        case .revoked, .desktopActive:
             break
         }
     }

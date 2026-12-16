@@ -21,6 +21,7 @@ Contracts: `IDysonSessionRepository` in `Harness.Abstractions`. Implementation: 
 | `CompactionPendingTurnId` | Guid? — durable live-compaction marker (migration `AddSessionCompactionPendingTurnId`). Set to the tripping turn's id when the live count passes the limit, or when a turn ends over the limit and cannot compact right away; cleared when the compaction summary succeeds (or a `FullSummarize` turn completes). Loaded on activate and read at prompt start (`GetCompactionPendingTurnIdAsync`); non-null means the session summarizes before it sends anything. Null on existing rows |
 | `WorkDirectoryId` | Guid? FK to `work_directories` (`SetNull` on delete; required for new sessions) |
 | `WorktreeEnabled` | bool, default `false` — composer **Worktree** checkbox (copied from workdir `forkWorktree` on create). Not a second `work_directories` row. |
+| `HudManual` | bool, default `false` (Auto) — desktop Meta HUD drawer open mode of this session (migration `AddSessionHudManual`; existing rows are Auto). Read/written only by `GetHudManualAsync` / `SetHudManualAsync` (no `UpdatedUtc` / `LastActivityUtc` bump); goes with the row on delete. Phones keep their own per-device setting and never read or write it. |
 | `WorktreeAbsolutePath` | string? — absolute git worktree checkout; null until created. Clearing after merge/remove is allowed. |
 | `WorktreeBranch` | string? — e.g. `dyson/{8-hex of session id}`; null until created |
 | `McpAccessMode` | enum |
@@ -38,7 +39,7 @@ Live session: `DysonAgentSession.PersistenceId` ↔ `sessions.Id`. Work director
 | `Id` | Guid PK — also `DysonAgentTurn.Id` |
 | `SessionId` | Guid FK |
 | `Sequence` | Order within session |
-| `Kind` | `DysonAgentTurnKind` (`PlanResult` = 6, `BeginBuildPlan` = 7, `SubagentReportProcessing` = 8, `ShellExited` = 9, `RethinkToolUsage` = 10, `DisplayInfo` = 11 — UI-only chrome, omitted from provider transcripts; `ModeSwitch` = 12 — mode boundary, completed immediately, included in provider transcripts as a short harness user message; modes in `Instruction` as `From→To`; `DropContext` = 13 — obsolete (the automatic Drop Context inject was removed), kept so old rows load; `TaskEndReflect` = 14; `BugReview` = 15; `FullSummarize` = 16 — agent-authored session summary; after completion earlier turns are excluded from later transcripts; `WorktreeCreating` = 17 — UI-only chrome while forking a session git worktree; starts incomplete (`CompletedUtc` null) so the UI can spin; omitted from provider transcripts like `DisplayInfo`, not like `ModeSwitch`; `MetaMaintenance` = 18 — obsolete (the Meta Agent maintenance tick was removed), kept so old rows load; `ChildReportReminder` = 19 — child idle-without-report nudge; `ParentEvent` = 20 — harness parent-event continuation, included in provider transcripts, not a meta-chat bubble) |
+| `Kind` | `DysonAgentTurnKind` (`PlanResult` = 6, `BeginBuildPlan` = 7, `SubagentReportProcessing` = 8, `ShellExited` = 9, `RethinkToolUsage` = 10, `DisplayInfo` = 11 — UI-only chrome, omitted from provider transcripts; `ModeSwitch` = 12 — mode boundary, completed immediately, included in provider transcripts as a short harness user message; modes in `Instruction` as `From→To`; `DropContext` = 13 — obsolete (the automatic Drop Context inject was removed), kept so old rows load; `TaskEndReflect` = 14; `BugReview` = 15; `FullSummarize` = 16 — agent-authored session summary; after completion earlier turns are excluded from later transcripts; `WorktreeCreating` = 17 — UI-only chrome while forking a session git worktree; starts incomplete (`CompletedUtc` null) so the UI can spin; omitted from provider transcripts like `DisplayInfo`, not like `ModeSwitch`; `MetaMaintenance` = 18 — obsolete (the Meta Agent maintenance tick was removed), kept so old rows load; `ChildReportReminder` = 19 — child idle-without-report nudge; `ParentEvent` = 20 — harness parent-event continuation, included in provider transcripts, not a meta-chat bubble; `PostMessageReminder` = 21 — root Meta Agent reminder after a user turn ended without a user-visible post, included in provider transcripts, not a meta-chat bubble; no column, once-per-user-turn is read from history) |
 | `AgentTitle` | Parsed H1 / plan title |
 | `PlanRelativePath` | Workspace-relative plan path for `PlanResult` / `BeginBuildPlan` (e.g. `.dyson/plans/…`); null otherwise |
 | `Instruction` | Harness-injected instruction |
@@ -52,7 +53,7 @@ Live session: `DysonAgentSession.PersistenceId` ↔ `sessions.Id`. Work director
 | `VisualizationId` | `Guid?`. Set only on a meta `DisplayInfo` post. Null otherwise. The viz body stays in `ToolStateJson` |
 | `UserQuestionJson` | string?. Meta `DisplayInfo` question card (question and answer in one JSON blob). Null on every other turn. `answeredUtc` inside the blob is UTC `DateTime`, not its own column |
 | `SecureDataRequestJson` | string?. Meta `DisplayInfo` `RequestSecureData` card (`DysonSecureDataRequestSerializer`): request id, `{key, description}` fields, and the outcome (`cancelled`, `stored` / `skipped` key lists, `completedUtc` UTC). Never a value. Migration `20261103201328_AddSessionSecrets` |
-| `A2uiSurfaceJson` | string?. Meta `DisplayInfo` A2UI surface from `RenderA2ui` (`DysonA2uiSurfaceSerializer`): surface id, bound question id, components, data model, revision, last error. Re-validated on load; a bad row reads as null. Migration `20261122033738_AddA2uiSurface` |
+| `A2uiSurfaceJson` | string?. Meta `DisplayInfo` A2UI surface from `RenderA2ui` (`DysonA2uiSurfaceSerializer`): surface id, bound question id, components, data model, revision, last error. Re-validated on load; a bad row reads as null. Migration `20261122033738_AddA2uiSurface`. The session HUD (`surfaceId` `meta_hud_surface`) lives on one `DisplayInfo` turn whose `AssistantText` is the marker `[hud]` (`DysonMetaHud.TurnText`); the marker outlives `deleteSurface` (column null), the turn is not a chat bubble, and `DysonMetaChatWindow.SelectTrimmable` never returns it, so the load-time trim never deletes it |
 | `ToolHistoryOptimized` | bool |
 | `CompactToolHistory` | string? |
 | `CreatedUtc`, `CompletedUtc`? | `DateTime` UTC |
@@ -129,6 +130,19 @@ Values the user typed into a Meta `RequestSecureData` card. Scoped to the **root
 
 Values reach a command only through `WriteSecureDataToFile`, which writes the exact UTF-8 bytes (no BOM, no trailing newline) to `{key}-{8hex}.{guid}.dysonsecret` in the OS temp dir (best-effort current-user ACL on Windows). `DysonSecureDataFiles` tracks paths in a process-wide map; `DeleteSecureData` deletes the row and its files, app shutdown deletes every tracked file, and startup sweeps `*.dysonsecret` older than 7 days. Command stdout is not redacted (deferred).
 
+### Composer drafts (`composer_drafts`)
+
+The prompt typed into a session's composer but not sent yet, so switching sessions shows that session's draft (blank when none) and switching back restores it. One row per session, **text only** (attachments are not persisted). Migration `20261211112454_AddComposerDrafts`. Entity `DysonComposerDraftEntity`; limit `DysonComposerDraftLimits.MaxChars` (65,536). Repository `IDysonComposerDraftRepository` (`GetAsync`, `SaveAsync`, `ClearAsync`); the debounce/flush/race guard lives in Engine `DysonComposerDraftSaver` ([api-surface.md](../engine/api-surface.md)). The first consumer is the desktop local Meta composer (`MetaAgentLocalPage`); the normal session composer and the remote Meta page are not wired yet, and mobile keeps its in-memory draft.
+
+| Column | Notes |
+| ------ | ----- |
+| `SessionId` | Guid PK and FK → `sessions`, cascade on delete (no `WorkDirectoryId`; the work directory is implied by the session) |
+| `SubjectId` | string — owning subject; index (`SubjectId`). Every call checks the session belongs to the current subject (error otherwise) |
+| `Text` | TEXT, max 65,536, stored exactly as typed (untrimmed). Longer text is rejected with an error and nothing is written |
+| `UpdatedUtc` | `DateTime` UTC |
+
+`SaveAsync` with null, empty or whitespace-only text deletes the row; `GetAsync` returns `""` when there is no row; `ClearAsync` on a missing row is success.
+
 ### `session_logs` (discriminated JSON)
 
 Append-only. Filter by `Kind`; payload fields live in `PayloadJson`. `session_logs` remains the structured DB/UI timeline; `dyson.log` is the host/framework exception file next to `dyson.db` (see [models.md](models.md#platform-paths-dysonapppaths)).
@@ -177,6 +191,8 @@ Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListSessionsAsync(Guid?
 Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListChildSessionsAsync(Guid parentSessionId, CancellationToken ct = default);
 Task<Result<DysonPersistedSession, string>> GetFullSessionAsync(Guid sessionId, CancellationToken ct = default);
 Task<Result<Guid?, string>> GetCompactionPendingTurnIdAsync(Guid sessionId, CancellationToken ct = default);
+Task<Result<bool, string>> GetHudManualAsync(Guid sessionId, CancellationToken ct = default);
+Task<VoidResult<string>> SetHudManualAsync(Guid sessionId, bool manual, CancellationToken ct = default);
 Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>> ListActiveSessionsWithUnfinishedTurnsAsync(CancellationToken ct = default);
 Task<Result<IReadOnlyList<DysonSessionSummary>, string>> ListActiveDescendantSessionsAsync(CancellationToken ct = default);
 Task<VoidResult<string>> DeleteSessionAsync(Guid sessionId, CancellationToken ct = default);

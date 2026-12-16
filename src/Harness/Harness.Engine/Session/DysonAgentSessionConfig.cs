@@ -230,6 +230,13 @@ public class DysonAgentSessionConfig
     public IDysonMetaScratchFileRepository? MetaScratchFiles { get; set; }
 
     /// <summary>
+    /// Optional store for the subagent reports a root Meta Agent receives (newest 50 per session) and the
+    /// <c>*SubagentReport</c> tools. Null ⇒ nothing is stored and those tools return "not available".
+    /// Children share this config instance.
+    /// </summary>
+    public IDysonMetaSubagentReportRepository? MetaSubagentReports { get; set; }
+
+    /// <summary>
     /// Optional voice sidecar memory repository for ReadMemory / EditMemory.
     /// Null ⇒ those tools return "not available". Children share this config instance.
     /// </summary>

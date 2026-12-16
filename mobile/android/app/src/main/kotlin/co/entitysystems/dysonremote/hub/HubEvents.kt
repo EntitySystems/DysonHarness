@@ -1,6 +1,7 @@
 package co.entitysystems.dysonremote.hub
 
 import co.entitysystems.dysonremote.protocol.MetaAgentsDto
+import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.protocol.PlanDto
 import co.entitysystems.dysonremote.protocol.SessionStatusDto
 import co.entitysystems.dysonremote.protocol.TurnDto
@@ -16,6 +17,9 @@ sealed interface HubEvent {
 
     /** C22: full plan list of a work directory. */
     data class PlansChanged(val workDirectoryId: String, val plans: List<PlanDto>) : HubEvent
+
+    /** C45: the Meta root's full HUD; [hud] null = cleared. */
+    data class MetaHudChanged(val sessionId: String, val hud: MetaHudDto?) : HubEvent
 }
 
 /** Result of a hub call: expected failures are values, never exceptions. */

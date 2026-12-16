@@ -49,6 +49,15 @@ final class ConversationModel {
     /// S6.d9h: older completed turns whose tool log the user expanded.
     private(set) var expandedTurnLogs: Set<String> = []
 
+    /// S6.l (C45): the Meta root's HUD; nil = none, not loaded yet, an old server, or not a Meta root.
+    private(set) var hud: MetaHudDto?
+    /// S6.l drawer state, kept here so it lives as long as this session's screen (rotation included).
+    private(set) var hudOpen = false
+    /// The last HUD observed (`turnId`, `revision`); revision -1 = "observed: no HUD". nil = nothing observed yet.
+    @ObservationIgnored private var hudSeen: (turnId: String, revision: Int)?
+    /// Bumped per push, so a slower `GetMetaHud` answer never overwrites a newer push.
+    @ObservationIgnored private var hudPushes = 0
+
     let composer: ComposerModel
     let modelPicker: ModelPickerModel
     /// S6.d10 file, folder and scratch sheets (Meta root with a known work directory only).
@@ -106,6 +115,7 @@ final class ConversationModel {
         let events = bus.subscribe(Topics.session(sessionId))
         // Registered before the first await so a drone started during the load still gets its chip.
         var startsTask: Task<Void, Never>?
+        var hudTask: Task<Void, Never>?
         if isMetaRoot {
             let starts = bus.subscribe(Topics.metaAgents(sessionId))
             startsTask = Task { [weak self] in
@@ -114,8 +124,19 @@ final class ConversationModel {
                     self?.handle(e)
                 }
             }
+            // Before GetMetaHud (in resync): the bus has no replay.
+            let huds = bus.subscribe(Topics.metaHud(sessionId))
+            hudTask = Task { [weak self] in
+                for await e in huds {
+                    if Task.isCancelled { return }
+                    self?.handle(e)
+                }
+            }
         }
-        defer { startsTask?.cancel() }
+        defer {
+            startsTask?.cancel()
+            hudTask?.cancel()
+        }
         await resync()
         for await e in events {
             if Task.isCancelled { return }
@@ -128,6 +149,48 @@ final class ConversationModel {
         chips.append(AgentChip(id: node.id, subagentId: node.subagentId, title: node.title, afterTurnId: store.turns.last?.id))
         if chips.count > Self.maxAgentChips { chips.removeFirst(chips.count - Self.maxAgentChips) }
     }
+
+    private func handle(_ e: MetaHudEvent) {
+        guard case .changed(let sid, let h) = e, sid == sessionId else { return }
+        hudPushes += 1
+        setHud(h)
+    }
+
+    /// C45 on subscribe and every reconnect. Any failure (an old server's missing method included) keeps what is shown, silently.
+    private func loadHud(_ repo: RemoteRepository) async {
+        let pushes = hudPushes
+        guard let h = try? await repo.getMetaHud(sessionId), hudPushes == pushes else { return }
+        setHud(h)
+    }
+
+    /// Every HUD snapshot goes through here: in Auto mode a newer revision (or a re-created HUD) after the first observation opens
+    /// the drawer (no unseen dot: every bump opens it, LAYOUT S6.l); in Manual mode only the pull tab opens it. The content is
+    /// replaced either way.
+    private func setHud(_ h: MetaHudDto?) {
+        let now = (turnId: h?.turnId ?? "", revision: h?.revision ?? -1)
+        let manual = UserDefaults.standard.bool(forKey: Self.hudManualKey)
+        if h != nil, Self.shouldAutoOpenHud(manual: manual, seen: hudSeen, now: now) { hudOpen = true }
+        hudSeen = now
+        hud = h
+    }
+
+    /// Port of the engine's `DysonMetaHud.IsNewRevision`: false on the first observation and on the same (or an older) revision;
+    /// true when the revision went up or the HUD moved to another turn.
+    nonisolated static func isNewHudRevision(seen: (turnId: String, revision: Int)?, now: (turnId: String, revision: Int)) -> Bool {
+        guard let seen else { return false }
+        return now.turnId != seen.turnId || now.revision > seen.revision
+    }
+
+    /// S6.l open mode (F62): a per-device client preference in UserDefaults; false (the default) = Auto, true = Manual.
+    nonisolated static let hudManualKey = "meta_hud_manual"
+
+    /// Port of the engine's `DysonMetaHud.ShouldAutoOpen`: Manual never opens by itself; Auto opens on a new revision.
+    nonisolated static func shouldAutoOpenHud(manual: Bool, seen: (turnId: String, revision: Int)?, now: (turnId: String, revision: Int)) -> Bool {
+        !manual && isNewHudRevision(seen: seen, now: now)
+    }
+
+    /// S6.l pull tab.
+    func toggleHud() { hudOpen.toggle() }
 
     /// S6.d9h header tap: show or hide the calls of an older completed turn.
     func toggleTurnLog(_ turnId: String) {
@@ -199,6 +262,7 @@ final class ConversationModel {
         }
         error = false
         if !readOnly { Task { await modelPicker.load() } } // an agent log has no composer, so no picker
+        if isMetaRoot { Task { await loadHud(repo) } }
         guard var since = store.catchUpCursor else { return await loadNewest(repo, replace: false) }
         while !Task.isCancelled {
             do {

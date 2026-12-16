@@ -30,6 +30,9 @@ final class AttentionNotifier {
     private var refs: [String: SessionRef] = [:]
     private var memory = AttentionMemory()
     private var started = false
+    /// C46 / F63: the active host says Dyson is in use on the PC; notifications post without sound. False after a disconnect or
+    /// host change (the server sends the current value on every connect).
+    private(set) var desktopActive = false
 
     /// `post` is replaced by a no-op in fake mode and tests.
     init(
@@ -81,6 +84,8 @@ final class AttentionNotifier {
                 guard let self else { return }
                 switch e {
                 case .hubConnection(let id, let state, _):
+                    // Not on `.connected`: the server's DesktopActive push may already have arrived on the hub topic.
+                    if id != hostId || state != .connected { self.desktopActive = false }
                     if id != hostId {
                         hub?.cancel()
                         hub = id.map { self.follow($0) }
@@ -93,6 +98,7 @@ final class AttentionNotifier {
                     hub?.cancel()
                     hub = nil
                     hostId = nil
+                    self.desktopActive = false
                 }
             }
         }
@@ -109,6 +115,7 @@ final class AttentionNotifier {
     }
 
     private func handle(_ event: HubEvent, hostId: String) {
+        if case .desktopActive(let active) = event { desktopActive = active; return }
         let r = AttentionRules.decide(event, memory: memory, visible: isVisible(event), settings: settings.value)
         memory = r.memory
         for spec in r.specs { post(request(spec, hostId: hostId)) }
@@ -117,13 +124,13 @@ final class AttentionNotifier {
     private func isVisible(_ event: HubEvent) -> Bool {
         guard appActive, let current = visibleSession else { return false }
         switch event {
-        case .turnUpserted(let id, _), .sessionStatus(let id, _), .metaAgentsChanged(let id, _): return id == current
+        case .turnUpserted(let id, _), .sessionStatus(let id, _), .metaAgentsChanged(let id, _), .metaHudChanged(let id, _): return id == current
         case .plansChanged(let workDirId, _): return refs[current]?.workDir.id == workDirId
-        case .revoked: return true
+        case .revoked, .desktopActive: return true
         }
     }
 
-    private func request(_ spec: NotificationSpec, hostId: String) -> UNNotificationRequest {
+    func request(_ spec: NotificationSpec, hostId: String) -> UNNotificationRequest {
         let ref = spec.sessionId.flatMap { refs[$0] }
         let title = ref.map(\.title).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? L("app_name")
         let arg = spec.arg ?? ""
@@ -137,7 +144,8 @@ final class AttentionNotifier {
         case .agentDone: L("notif_agent_done", arg)
         case .planBuilt: L("notif_plan_built", arg)
         }
-        content.sound = UNNotificationSound(named: UNNotificationSoundName("meta_notify.caf"))
+        // nil = silent (no sound, no vibration) while the PC is in use (F63).
+        content.sound = desktopActive ? nil : UNNotificationSound(named: UNNotificationSoundName("meta_notify.caf"))
         content.threadIdentifier = "host:\(hostId)"
         // The tap target: the work directory the session was opened from (nil: the app lands on S4).
         var info = [NotificationRouter.hostIdKey: hostId]

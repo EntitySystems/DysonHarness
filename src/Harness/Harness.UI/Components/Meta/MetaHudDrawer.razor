@@ -1,0 +1,215 @@
+@namespace Harness.UI.Components.Meta
+@using DysonHarness
+@using Harness.UI.Components.Meta.A2ui
+@inject IDysonSessionRepository Sessions
+@inject DysonUiHost Host
+
+@* Session HUD (plan 522): the one persistent meta_hud_surface in a drawer above the chat. Rules live in the engine
+   DysonMetaHud (Find, IsNewRevision); this only holds the open/seen state. Nothing renders without a HUD. *@
+@if (Surface is { } surface)
+{
+    <section class="meta-hud @(_open ? "is-open" : null)" aria-label="Session HUD">
+        @* __tabs is as wide as the tab, so the tab stays centred; the mode switch hangs off its right edge. *@
+        <div class="meta-hud__tabs">
+        <button @ref="_tab"
+                id="meta-hud-tab"
+                type="button"
+                class="meta-hud__tab"
+                aria-expanded="@(_open ? "true" : "false")"
+                aria-controls="meta-hud-panel"
+                @onclick="Toggle">
+            <svg class="meta-hud__chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+            </svg>
+            <span>HUD</span>
+            @if (_unseen && !_open)
+            {
+                <span class="meta-hud__dot" aria-hidden="true"></span>
+                <span class="sr-only">, updated</span>
+            }
+        </button>
+        @* Open mode: per session in the DB (local page) or in memory (remote page). Native radios: arrow keys move the choice; hidden while collapsed. *@
+        <fieldset class="meta-hud__mode" disabled="@(!_modeLoaded)" @onkeydown="OnPanelKeyDownAsync">
+            <legend class="sr-only">HUD open mode</legend>
+            <label class="meta-hud__mode-option">
+                <input type="radio" class="sr-only" name="meta-hud-mode" checked="@(!_manual)" @onchange="() => SetManualAsync(false)" />
+                Auto
+            </label>
+            <label class="meta-hud__mode-option">
+                <input type="radio" class="sr-only" name="meta-hud-mode" checked="@_manual" @onchange="() => SetManualAsync(true)" />
+                Manual
+            </label>
+        </fieldset>
+        </div>
+        @* Collapsed = CSS visibility: hidden (not the hidden attribute, so the grid-template-rows transition can run);
+           that still drops it from the tab order and the a11y tree. __clip animates 0fr -> 1fr; __slide is its row and
+           pins the full-size panel to its bottom edge, so the panel slides down instead of stretching. *@
+        <div class="meta-hud__clip">
+        <div class="meta-hud__slide">
+        <div id="meta-hud-panel"
+             class="meta-hud__panel"
+             role="region"
+             aria-labelledby="meta-hud-tab"
+             @onkeydown="OnPanelKeyDownAsync">
+            <div class="meta-hud__body">
+                <A2uiSurfaceView @key="TurnId"
+                                 Surface="surface"
+                                 TurnId="TurnId"
+                                 Error="@State?.ErrorFor(surface.SurfaceId)"
+                                 OnOpen="OpenAsync"
+                                 OpenBusy="_openBusy"
+                                 State="State" />
+            </div>
+        </div>
+        </div>
+        </div>
+    </section>
+}
+
+@code {
+    /// <summary>Observed "focused session, no HUD": a HUD created after this counts as new and opens the drawer.</summary>
+    private static readonly (Guid TurnId, int Revision) NoHud = (Guid.Empty, -1);
+
+    private ElementReference _tab;
+    private string? _sessionKey;
+    private (Guid TurnId, int Revision)? _seen;
+    private bool _open;
+    private bool _unseen;
+    private bool _openBusy;
+    private bool _manual;
+    /// <summary>False until the session's mode is read: until then a new revision only marks the tab (dot), never opens.</summary>
+    private bool _modeLoaded;
+    /// <summary>Bumped per session switch and per user pick: a late mode read for an older session (or older pick) is dropped.</summary>
+    private int _modeGeneration;
+
+    /// <summary>The HUD (<see cref="DysonMetaHud.Find"/>), or null: no tab, nothing rendered.</summary>
+    [Parameter] public DysonA2uiSurface? Surface { get; set; }
+
+    /// <summary>Turn that hosts the HUD.</summary>
+    [Parameter] public Guid TurnId { get; set; }
+
+    /// <summary>Focused session id. A change resets the drawer (collapsed, first observation). Null: no session focused yet.</summary>
+    [Parameter] public string? SessionKey { get; set; }
+
+    /// <summary>
+    /// True (local page): <see cref="SessionKey"/> is a session in this host's DB and its Auto/Manual mode is loaded from
+    /// and saved there (<see cref="DysonMetaHud.LoadManualAsync"/>). False (remote page, a session on another host):
+    /// Auto on open, the pick lasts while the page is open.
+    /// </summary>
+    [Parameter] public bool PersistMode { get; set; }
+
+    /// <summary>ActionButton func key; the page routes it like a meta-chat func.</summary>
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+
+    /// <summary>Busy/error map for the HUD surface (the page notes func errors under <see cref="DysonMetaHud.SurfaceId"/>).</summary>
+    [Parameter] public MetaChatA2uiState? State { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        Guid? load = null;
+        if (!string.Equals(SessionKey, _sessionKey, StringComparison.Ordinal))
+        {
+            _sessionKey = SessionKey;
+            _seen = null;
+            _open = false;
+            _unseen = false;
+            _modeGeneration++;
+            _manual = false;
+            if (PersistMode && Guid.TryParse(SessionKey, out var id) && id != Guid.Empty)
+            {
+                _modeLoaded = false;
+                load = id;
+            }
+            else
+            {
+                _modeLoaded = true;
+            }
+        }
+
+        Observe();
+        if (load is { } sessionId)
+            await LoadModeAsync(sessionId);
+    }
+
+    private void Observe()
+    {
+        if (SessionKey is null)
+            return;
+
+        (Guid TurnId, int Revision) now = Surface is null ? NoHud : (TurnId, Surface.Revision);
+        // Engine rule: false on the first observation (load, session switch) and on the same revision.
+        if (Surface is not null)
+        {
+            // Auto-open never moves focus. The dot marks a revision that arrived while collapsed: in Auto the drawer
+            // opens at once (no dot); in Manual only the pull tab opens it, so the dot stays until then.
+            _unseen |= !_open && DysonMetaHud.IsNewRevision(_seen, now);
+            _open |= _modeLoaded && DysonMetaHud.ShouldAutoOpen(_manual, _seen, now);
+        }
+
+        _seen = now;
+    }
+
+    /// <summary>A read failure stays Auto (reported). A revision that arrived during the read opens now in Auto.</summary>
+    private async Task LoadModeAsync(Guid sessionId)
+    {
+        var gen = _modeGeneration;
+        var loaded = await DysonMetaHud.LoadManualAsync(Sessions, sessionId);
+        if (gen != _modeGeneration)
+            return;
+
+        if (loaded.IsError)
+            Host.ReportError(loaded.Error);
+        _manual = loaded.IsSuccess && loaded.Value;
+        _modeLoaded = true;
+        _open |= !_manual && _unseen;
+    }
+
+    /// <summary>Only the mode changes: Manual leaves an open drawer open, Auto does not force it open.</summary>
+    private async Task SetManualAsync(bool manual)
+    {
+        // The user's pick wins over a read still in flight.
+        _modeGeneration++;
+        _manual = manual;
+        _modeLoaded = true;
+        _open |= !_manual && _unseen;
+        if (!PersistMode || !Guid.TryParse(_sessionKey, out var id) || id == Guid.Empty)
+            return;
+
+        var saved = await DysonMetaHud.SaveManualAsync(Sessions, id, manual);
+        if (saved.IsError)
+            Host.ReportError(saved.Error);
+    }
+
+    private void Toggle()
+    {
+        _open = !_open;
+        _unseen = false;
+    }
+
+    private async Task OnPanelKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key != "Escape" || !_open)
+            return;
+
+        _open = false;
+        _unseen = false;
+        try { await _tab.FocusAsync(); }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex)) { }
+    }
+
+    private async Task OpenAsync(string func)
+    {
+        if (_openBusy)
+            return;
+
+        _openBusy = true;
+        try
+        {
+            await OnOpen.InvokeAsync(func);
+        }
+        finally
+        {
+            _openBusy = false;
+        }
+    }
+}

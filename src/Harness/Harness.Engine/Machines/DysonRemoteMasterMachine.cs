@@ -110,6 +110,12 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
             Publish(new DysonRemoteScratchEvent(_peerId, (Guid)args[0]!, (ScratchFileSummaryDto[])args[1]!));
             return Task.CompletedTask;
         }));
+        // C45: a null payload (HUD cleared) deserializes to a null second argument.
+        _handlers.Add(_channel.On("MetaHudChanged", [typeof(Guid), typeof(MetaHudDto)], args =>
+        {
+            Publish(new DysonRemoteMetaHudEvent(_peerId, (Guid)args[0]!, DysonRemoteTurnMapper.MapHud((MetaHudDto?)args[1])));
+            return Task.CompletedTask;
+        }));
         _handlers.Add(_channel.On("Revoked", [], _ =>
         {
             SetState(DysonMachineConnectionState.RePairNeeded);
@@ -580,6 +586,26 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
         public async Task<Result<IReadOnlyList<PendingQuestionDto>, string>> ListPendingQuestionsAsync(CancellationToken ct) =>
             Map(await Hub.InvokeAsync<PendingQuestionDto[]>("ListPendingQuestions", [SessionId], ct).ConfigureAwait(false));
 
+        public async Task<Result<IReadOnlyList<PendingUserQuestionDto>, string>> ListPendingUserQuestionsAsync(CancellationToken ct) =>
+            Map(await Hub.InvokeAsync<PendingUserQuestionDto[]>("ListPendingUserQuestions", [SessionId], ct).ConfigureAwait(false));
+
+        public async Task<VoidResult<string>> DismissPendingQuestionAsync(Guid questionId, CancellationToken ct) =>
+            Void(await Hub.InvokeAsync<object>("DismissPendingQuestion", [SessionId, questionId], ct).ConfigureAwait(false));
+
+        public async Task<Result<DysonRemoteMetaHud?, string>> GetMetaHudAsync(CancellationToken ct)
+        {
+            var hud = await Hub.InvokeAsync<MetaHudDto?>("GetMetaHud", [SessionId], ct).ConfigureAwait(false);
+            // An old desktop has no C45: no HUD, not an error.
+            if (hud.IsError)
+            {
+                return hud.Error.Contains(DysonRemoteDispatcher.UnknownMethodError, StringComparison.Ordinal)
+                    ? Result<DysonRemoteMetaHud?, string>.AsValue(null)
+                    : Result<DysonRemoteMetaHud?, string>.AsError(hud.Error);
+            }
+
+            return Result<DysonRemoteMetaHud?, string>.AsValue(DysonRemoteTurnMapper.MapHud(hud.Value));
+        }
+
         public async Task<Result<IReadOnlyList<PlanDto>, string>> ListPlansAsync(CancellationToken ct) =>
             Map(await Hub.InvokeAsync<PlanDto[]>("ListPlans", [WorkDirectoryId], ct).ConfigureAwait(false));
 
@@ -616,6 +642,9 @@ public sealed class DysonRemoteMasterMachine : IDysonMasterMachine, IAsyncDispos
             var scratch = await ListScratchAsync(ct).ConfigureAwait(false);
             if (scratch.IsSuccess)
                 owner.Publish(new DysonRemoteScratchEvent(owner._peerId, WorkDirectoryId, scratch.Value));
+            var hud = await GetMetaHudAsync(ct).ConfigureAwait(false);
+            if (hud.IsSuccess)
+                owner.Publish(new DysonRemoteMetaHudEvent(owner._peerId, SessionId, hud.Value));
         }
 
         public ValueTask DisposeAsync()

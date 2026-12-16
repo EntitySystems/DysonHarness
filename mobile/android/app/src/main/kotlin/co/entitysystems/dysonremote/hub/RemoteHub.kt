@@ -5,6 +5,7 @@ import co.entitysystems.dysonremote.protocol.ConversationDto
 import co.entitysystems.dysonremote.protocol.DysonJson
 import co.entitysystems.dysonremote.protocol.ImageUploadDto
 import co.entitysystems.dysonremote.protocol.MetaAgentsDto
+import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.protocol.PendingQuestionDto
 import co.entitysystems.dysonremote.protocol.PlanDetailDto
 import co.entitysystems.dysonremote.protocol.PipelineCardDto
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonObject
 
@@ -46,6 +48,9 @@ class RemoteHub(private val manager: HubConnectionManager) {
 
     /** C38: the Meta root's open question cards, oldest first. An old server answers "method does not exist" as [HubResult.Failed]. */
     suspend fun listPendingQuestions(sessionId: String) = call(ListSerializer(PendingQuestionDto.serializer()), "ListPendingQuestions", sessionId)
+
+    /** C45: the Meta root's HUD, null when there is none (or not a Meta root). An old server answers "method does not exist" as [HubResult.Failed]. */
+    suspend fun getMetaHud(sessionId: String) = call(MetaHudDto.serializer().nullable, "GetMetaHud", sessionId)
 
     // File viewer (C29-C31): read-only. An old server answers "method does not exist" as [HubResult.Failed] (feature unavailable).
     suspend fun getScratchFile(workDirectoryId: String, scratchId: Long) =

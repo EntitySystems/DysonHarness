@@ -9,7 +9,11 @@
         <div class="error-banner" style="margin:0 0 8px;">@_error</div>
     }
 
-    @if (_loader.Options.Count == 0)
+    @if (Models is { Count: 0 })
+    {
+        <div class="empty-state" style="padding:8px 0;">@NoEligibleOptionsLabel</div>
+    }
+    else if (Models is null && _loader.Options.Count == 0)
     {
         <div class="empty-state" style="padding:8px 0;">
             @NoEligibleOptionsLabel
@@ -49,57 +53,80 @@
             <div class="model-slug-modal__search">
                 <input @ref="_searchInput"
                        type="search"
-                       placeholder="Search alias, provider, or slug…"
+                       placeholder="@(Models is null ? "Search alias, provider, or slug…" : "Search model or slug…")"
                        value="@_search"
                        @oninput="OnSearchInput"
                        autofocus />
             </div>
 
             <div class="model-slug-modal__list" role="listbox">
-                @if (AllowEmpty)
+                @if (Models is not null)
                 {
-                    var emptySelected = SelectedSlugId is null;
-                    <div class="model-slug-modal__row @(emptySelected ? "is-selected" : null)" role="option" aria-selected="@emptySelected">
-                        <button type="button"
-                                class="model-slug-modal__option"
-                                @onclick="() => ctx.IsExiting ? Task.CompletedTask : ClearAsync()">
-                            <span class="model-slug-modal__option-label">@EmptyLabel</span>
-                        </button>
-                    </div>
-                }
-                @if (FilteredOptions.Count == 0)
-                {
-                    <div class="model-slug-modal__empty">No matching models.</div>
+                    var external = FilteredModels;
+                    if (external.Count == 0)
+                    {
+                        <div class="model-slug-modal__empty">No matching models.</div>
+                    }
+                    foreach (var model in external)
+                    {
+                        var slug = model.Slug;
+                        var selected = string.Equals(SelectedSlug, slug, StringComparison.Ordinal);
+                        <div @key="slug" class="model-slug-modal__row @(selected ? "is-selected" : null)" role="option" aria-selected="@selected">
+                            <button type="button"
+                                    class="model-slug-modal__option"
+                                    @onclick="() => ctx.IsExiting ? Task.CompletedTask : SelectSlugAsync(slug)">
+                                <span class="model-slug-modal__option-label">@model.Label</span>
+                            </button>
+                        </div>
+                    }
                 }
                 else
                 {
-                    @foreach (var option in FilteredOptions)
+                    if (AllowEmpty)
                     {
-                        var selected = SelectedSlugId == option.Id;
-                        <div @key="option.Id" class="model-slug-modal__row @(selected ? "is-selected" : null)" role="option" aria-selected="@selected">
+                        var emptySelected = SelectedSlugId is null;
+                        <div class="model-slug-modal__row @(emptySelected ? "is-selected" : null)" role="option" aria-selected="@emptySelected">
                             <button type="button"
                                     class="model-slug-modal__option"
-                                    disabled="@(!option.IsEligible)"
-                                    @onclick="() => ctx.IsExiting ? Task.CompletedTask : SelectAsync(option.Id)">
-                                <span class="model-slug-modal__option-label">@option.Label</span>
-                                @if (!option.IsEligible)
-                                {
-                                    <span class="model-slug-modal__badge">@IneligibleLabel</span>
-                                }
-                                else if (option.IsFavorite)
-                                {
-                                    <span class="model-slug-modal__badge">Favorite</span>
-                                }
-                            </button>
-                            <button type="button"
-                                    class="model-slug-modal__star @(option.IsFavorite ? "is-favorite" : null)"
-                                    title="@(option.IsFavorite ? "Remove favorite" : "Add favorite")"
-                                    aria-label="@(option.IsFavorite ? "Remove favorite" : "Add favorite")"
-                                    @onclick="() => ctx.IsExiting ? Task.CompletedTask : ToggleFavoriteAsync(option)"
-                                    @onclick:stopPropagation="true">
-                                @(option.IsFavorite ? "★" : "☆")
+                                    @onclick="() => ctx.IsExiting ? Task.CompletedTask : ClearAsync()">
+                                <span class="model-slug-modal__option-label">@EmptyLabel</span>
                             </button>
                         </div>
+                    }
+                    if (FilteredOptions.Count == 0)
+                    {
+                        <div class="model-slug-modal__empty">No matching models.</div>
+                    }
+                    else
+                    {
+                        foreach (var option in FilteredOptions)
+                        {
+                            var selected = SelectedSlugId == option.Id;
+                            <div @key="option.Id" class="model-slug-modal__row @(selected ? "is-selected" : null)" role="option" aria-selected="@selected">
+                                <button type="button"
+                                        class="model-slug-modal__option"
+                                        disabled="@(!option.IsEligible)"
+                                        @onclick="() => ctx.IsExiting ? Task.CompletedTask : SelectAsync(option.Id)">
+                                    <span class="model-slug-modal__option-label">@option.Label</span>
+                                    @if (!option.IsEligible)
+                                    {
+                                        <span class="model-slug-modal__badge">@IneligibleLabel</span>
+                                    }
+                                    else if (option.IsFavorite)
+                                    {
+                                        <span class="model-slug-modal__badge">Favorite</span>
+                                    }
+                                </button>
+                                <button type="button"
+                                        class="model-slug-modal__star @(option.IsFavorite ? "is-favorite" : null)"
+                                        title="@(option.IsFavorite ? "Remove favorite" : "Add favorite")"
+                                        aria-label="@(option.IsFavorite ? "Remove favorite" : "Add favorite")"
+                                        @onclick="() => ctx.IsExiting ? Task.CompletedTask : ToggleFavoriteAsync(option)"
+                                        @onclick:stopPropagation="true">
+                                    @(option.IsFavorite ? "★" : "☆")
+                                </button>
+                            </div>
+                        }
                     }
                 }
             </div>
@@ -127,6 +154,14 @@
     [Parameter] public string NoEligibleOptionsLabel { get; set; } = "No registered slugs.";
     /// <summary>Suffix and badge for a retained selection that is no longer eligible.</summary>
     [Parameter] public string IneligibleLabel { get; set; } = "Unavailable for this setting";
+    /// <summary>
+    /// Externally supplied options (remote PC models over the hub). When set, the picker skips the local model DB
+    /// (no loader, no auto-write, no favorites) and binds <see cref="SelectedSlug"/> instead of <see cref="SelectedSlugId"/>.
+    /// </summary>
+    [Parameter] public IReadOnlyList<ModelOptionDto>? Models { get; set; }
+    /// <summary>Selected <see cref="ModelOptionDto.Slug"/> when <see cref="Models"/> is set.</summary>
+    [Parameter] public string? SelectedSlug { get; set; }
+    [Parameter] public EventCallback<string> SelectedSlugChanged { get; set; }
 
     public ModelSlugPicker()
     {
@@ -139,6 +174,11 @@
     {
         get
         {
+            if (Models is not null)
+                return Models.FirstOrDefault(m => string.Equals(m.Slug, SelectedSlug, StringComparison.Ordinal))?.Label
+                    ?? SelectedSlug
+                    ?? "Select model\u2026";
+
             if (SelectedSlugId is not Guid id)
                 return AllowEmpty ? EmptyLabel : "Select model\u2026";
 
@@ -172,6 +212,23 @@
         }
     }
 
+    private IReadOnlyList<ModelOptionDto> FilteredModels
+    {
+        get
+        {
+            if (Models is null)
+                return [];
+            if (string.IsNullOrWhiteSpace(_search))
+                return Models;
+
+            var term = _search.Trim();
+            return Models
+                .Where(m => m.Label.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || m.Slug.Contains(term, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+    }
+
     protected override async Task OnInitializedAsync() => await RefreshAsync();
 
     private async Task FocusSearchAsync()
@@ -182,6 +239,9 @@
 
     public async Task RefreshAsync()
     {
+        if (Models is not null)
+            return;
+
         _error = null;
         var result = await _loader.RefreshAsync(SelectedSlugId, IsEligible);
         if (result.IsError)
@@ -223,6 +283,13 @@
     {
         await SelectedSlugIdChanged.InvokeAsync(id);
         CloseModal();
+    }
+
+    private async Task SelectSlugAsync(string slug)
+    {
+        CloseModal();
+        if (!string.Equals(slug, SelectedSlug, StringComparison.Ordinal))
+            await SelectedSlugChanged.InvokeAsync(slug);
     }
 
     private async Task ClearAsync()

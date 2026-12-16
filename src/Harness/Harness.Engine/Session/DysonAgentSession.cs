@@ -5139,11 +5139,16 @@ public abstract class DysonAgentSession
         DysonA2uiSurface? a2uiSurface = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        var text = message.Trim();
+        // Only the HUD surface may carry the HUD marker; any other post with that exact text is escaped
+        // (same rendered text) so it can never be hidden, kept forever, or shadow the real HUD turn.
+        if (text == DysonMetaHud.TurnText && a2uiSurface?.SurfaceId != DysonMetaHud.SurfaceId)
+            text = "\\" + text;
         var now = DateTime.UtcNow;
         var turn = new DysonAgentTurn
         {
             Kind = DysonAgentTurnKind.DisplayInfo,
-            AssistantText = message.Trim(),
+            AssistantText = text,
             StartedUtc = now,
             CompletedUtc = now,
             VisualizationId = visualizationId,
@@ -5520,11 +5525,16 @@ public abstract class DysonAgentSession
             return A2uiFail(null, "/messages", "messages must contain at least one message.");
 
         var surfaceId = messages[0].SurfaceId;
+        var hud = string.Equals(surfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal);
+        if (hud && questionId is not null)
+            return A2uiFail(surfaceId, "/questionId", "the HUD cannot be bound to a question");
+
         DysonAgentTurn updated;
         DysonA2uiApplied applied;
         lock (_userQuestionGate)
         {
-            var turn = FindA2uiSurfaceTurn(surfaceId);
+            // The HUD lives on its [hud] marker turn (it survives deleteSurface), found by marker, not by surface id.
+            var turn = hud ? DysonMetaHud.FindTurn(Turns) : FindA2uiSurfaceTurn(surfaceId);
             var current = turn?.A2uiSurface;
             var boundId = current?.QuestionId;
             var creating = current is not { Components.Count: > 0 };
@@ -5553,7 +5563,9 @@ public abstract class DysonAgentSession
                 boundId = q;
             }
 
-            var result = DysonA2uiSurfaces.Apply(current, boundId, messages);
+            // A HUD createSurface replaces the live HUD (no INTEGRITY_ERROR), so an agent that lost it can always resend a snapshot.
+            var replacing = hud && current is not null && messages.Any(m => m.Kind == DysonA2uiMessageKind.CreateSurface);
+            var result = DysonA2uiSurfaces.Apply(replacing ? null : current, boundId, messages);
             if (result.IsError)
                 return Result<DysonA2uiApplied, DysonA2uiError>.AsError(result.Error);
 
@@ -5561,14 +5573,25 @@ public abstract class DysonAgentSession
             {
                 if (turn is null)
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(
-                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true, Rendered: false));
+                        new DysonA2uiApplied(Guid.Empty, surfaceId, 0, Deleted: true, Rendered: hud));
 
                 turn.A2uiSurface = null;
                 updated = turn;
-                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true, Rendered: false);
+                applied = new DysonA2uiApplied(turn.Id, surfaceId, current?.Revision ?? 0, Deleted: true, Rendered: hud);
             }
             else
             {
+                if (hud)
+                {
+                    var banned = surface.Components.Values
+                        .Select(c => DysonA2uiSurfaces.Name(c))
+                        .FirstOrDefault(n => n is not null && DysonMetaHud.DisallowedComponents.Contains(n));
+                    if (banned is not null)
+                        return A2uiFail(surfaceId, "/messages/0", $"{banned} is not allowed in the HUD ({DysonMetaHud.SurfaceId})");
+                    if (replacing)
+                        surface = surface with { Revision = current!.Revision + 1 };
+                }
+
                 var slotError = CheckQuestionSlots(surface, current, messages);
                 if (slotError is not null)
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsError(slotError);
@@ -5578,7 +5601,7 @@ public abstract class DysonAgentSession
                     // No creation cap: the chat renders only the newest DysonA2uiProtocol.MaxRenderedSurfaces
                     // (DysonA2uiSurfaceWindow); an aged-out surface stays stored and still takes updates/deletes.
                     // ponytail: appended under the gate; TurnAdded handlers then run inside the (reentrant) gate.
-                    var text = string.IsNullOrWhiteSpace(message) ? "Interactive view" : message;
+                    var text = hud ? DysonMetaHud.TurnText : string.IsNullOrWhiteSpace(message) ? "Interactive view" : message;
                     var added = AppendDisplayInfoTurn(text, a2uiSurface: surface);
                     return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(
                         new DysonA2uiApplied(added.Id, surfaceId, surface.Revision, Deleted: false));
@@ -5591,7 +5614,7 @@ public abstract class DysonAgentSession
                     surfaceId,
                     surface.Revision,
                     Deleted: false,
-                    Rendered: TurnHistory.IndexOf(turn) >= DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns));
+                    Rendered: hud || TurnHistory.IndexOf(turn) >= DysonA2uiSurfaceWindow.FirstRenderedIndex(Turns));
             }
         }
 
@@ -5612,16 +5635,23 @@ public abstract class DysonAgentSession
             || surfaceId.StartsWith(DysonA2uiProtocol.ReservedSurfacePrefix, StringComparison.Ordinal))
             return;
 
+        var hud = string.Equals(surfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal);
         DysonAgentTurn updated;
         lock (_userQuestionGate)
         {
-            var turn = FindA2uiSurfaceTurn(surfaceId);
+            var turn = hud ? DysonMetaHud.FindTurn(Turns) : FindA2uiSurfaceTurn(surfaceId);
             if (turn?.A2uiSurface is { } existing)
             {
                 turn.A2uiSurface = existing with { LastError = error.Message };
                 updated = turn;
             }
-            else if (questionId is { } q)
+            else if (hud && turn is not null)
+            {
+                // The HUD turn outlived a deleteSurface: the stub goes back on it, never on a bubble.
+                turn.A2uiSurface = A2uiStub(surfaceId, null, error);
+                updated = turn;
+            }
+            else if (!hud && questionId is { } q)
             {
                 // A bad or busy questionId gets no stub; the tool result alone carries the error.
                 if (CheckOpenQuestion(q) is not null)
@@ -5634,7 +5664,7 @@ public abstract class DysonAgentSession
             }
             else
             {
-                var text = string.IsNullOrWhiteSpace(message) ? "Interactive view" : message;
+                var text = hud ? DysonMetaHud.TurnText : string.IsNullOrWhiteSpace(message) ? "Interactive view" : message;
                 AppendDisplayInfoTurn(text, a2uiSurface: A2uiStub(surfaceId, null, error));
                 return;
             }
@@ -5974,6 +6004,48 @@ public abstract class DysonAgentSession
         string planRelativePath,
         IReadOnlyList<string>? reportBlocks = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Saves the report block of a delivered subagent report (newest 50 per root Meta Agent session).
+    /// No-op unless this is a persisted root Meta Agent with a store configured. A store failure is logged
+    /// and never blocks the report turn.
+    /// </summary>
+    protected async Task RecordSubagentReportAsync(
+        DysonAgentInterrupt interrupt,
+        string? title,
+        CancellationToken cancellationToken)
+    {
+        var repo = Config.MetaSubagentReports;
+        if (repo is null
+            || Parent is not null
+            || PersistenceId == Guid.Empty
+            || !string.Equals(Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            var stored = await repo.AddAsync(
+                    PersistenceId,
+                    DysonSubagentReportPrompt.BuildStoredTitle(interrupt, title),
+                    DysonSubagentReportPrompt.FormatReportBlock(interrupt, title),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (stored.IsError)
+                AppendLog($"Subagent report not stored: {stored.Error}");
+        }
+        catch (OperationCanceledException)
+        {
+            // Stop while waiting on the DB gate: let the turn itself observe the cancellation, so the
+            // host drain gets "Prompt was cancelled" instead of an escaped exception.
+            AppendLog("Subagent report not stored: cancelled.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Subagent report not stored: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// Parent auto-turn after subagent completion: creates a

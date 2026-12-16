@@ -162,6 +162,12 @@
     <string name="meta_agents_show_all">Show all (%1$d)</string>
     <string name="meta_agents_show_less">Show less</string>
     <string name="meta_agents_todos">%1$d/%2$d todos</string>
+    <string name="meta_hud_collapsed">Collapsed</string>
+    <string name="meta_hud_expanded">Expanded</string>
+    <string name="meta_hud_mode">HUD open mode</string>
+    <string name="meta_hud_mode_auto">Auto</string>
+    <string name="meta_hud_mode_manual">Manual</string>
+    <string name="meta_hud_tab">HUD</string>
     <string name="meta_panel_close">Close panel</string>
     <string name="meta_panel_open">Open Meta panel</string>
     <string name="meta_panel_state_closed">Closed</string>
@@ -195,6 +201,7 @@
     <string name="notif_allow">Allow</string>
     <string name="notif_available">%1$s is available. Tap to reconnect.</string>
     <string name="notif_channel_attention">Questions and updates</string>
+    <string name="notif_channel_attention_silent">Questions and updates while you use the PC</string>
     <string name="notif_channel_connection">Connection</string>
     <string name="notif_connected">Connected to %1$s</string>
     <string name="notif_looking">Looking for %1$s…</string>

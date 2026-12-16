@@ -16,4 +16,7 @@ public sealed record DysonRemotePlansEvent(Guid PeerId, Guid SessionId, IReadOnl
 /// <summary>Full scratch list (C40) of <paramref name="WorkDirectoryId"/> on the peer, newest first.</summary>
 public sealed record DysonRemoteScratchEvent(Guid PeerId, Guid WorkDirectoryId, IReadOnlyList<ScratchFileSummaryDto> Files) : IDysonMessageBusEvent;
 
+/// <summary>HUD (C45) of the Meta root <paramref name="SessionId"/>; null means no HUD (never written or deleted).</summary>
+public sealed record DysonRemoteMetaHudEvent(Guid PeerId, Guid SessionId, DysonRemoteMetaHud? Hud) : IDysonMessageBusEvent;
+
 public sealed record DysonRemoteMachineStateEvent(Guid PeerId, DysonMachineConnectionState State) : IDysonMessageBusEvent;

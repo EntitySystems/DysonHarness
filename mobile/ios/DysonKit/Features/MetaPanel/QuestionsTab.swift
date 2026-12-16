@@ -2,6 +2,9 @@ import SwiftUI
 
 /// S10.g: the open questions, oldest first. A row tap opens its answer card (one at a time) with Show in chat.
 struct QuestionsTab: View {
+    /// The collapsed preview parses at most this much of the (full, uncapped) message.
+    static let previewChars = 400
+
     let panel: MetaPanelModel
     let rows: [PendingQuestionDto]
 
@@ -23,8 +26,10 @@ struct QuestionsTab: View {
                     Image(systemName: "questionmark.bubble").foregroundStyle(DysonTheme.accent).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(MarkdownText.inline(r.question.question)).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        if !r.message.isBlank {
-                            Text(r.message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        // Collapsed: a 2-line preview (inline markdown, so no raw `**`); expanded: the full message below.
+                        if !open && !r.message.isBlank {
+                            Text(MarkdownText.inline(String(r.message.prefix(Self.previewChars))))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                         if let t = relativeTime(r.postedUtc) { Text(t).font(.caption2).foregroundStyle(.tertiary) }
                     }
@@ -40,6 +45,9 @@ struct QuestionsTab: View {
             .accessibilityValue(L(open ? "meta_panel_state_open" : "meta_panel_state_closed"))
             .accessibilityIdentifier("S10.g.row")
             if open {
+                if !r.message.isBlank && r.message != r.question.question {
+                    MarkdownText(text: r.message).font(.callout).textSelection(.enabled).accessibilityIdentifier("S10.g.message")
+                }
                 QuestionCardView(
                     card: panel.card(for: r), isPrimary: true, submitting: panel.questionSubmitting.contains(r.question.id),
                     hasError: panel.questionErrors.contains(r.question.id)

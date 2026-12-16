@@ -59,6 +59,23 @@ public interface IDysonSessionRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// <see cref="DysonSessionEntity.HudManual"/> (desktop HUD open mode; false = Auto).
+    /// Missing or cross-subject session → error.
+    /// </summary>
+    Task<Result<bool, string>> GetHudManualAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sets <see cref="DysonSessionEntity.HudManual"/> only; does not touch the session timestamps.
+    /// Missing or cross-subject session → error.
+    /// </summary>
+    Task<VoidResult<string>> SetHudManualAsync(
+        Guid sessionId,
+        bool manual,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Current-subject sessions with <see cref="DysonSessionStatus.Active"/> that still have
     /// at least one turn whose <see cref="DysonTurnEntity.CompletedUtc"/> is null.
     /// Cross-subject rows are never returned.

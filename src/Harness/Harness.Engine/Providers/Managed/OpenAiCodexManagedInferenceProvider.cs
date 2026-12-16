@@ -21,7 +21,8 @@ public sealed class OpenAiCodexManagedInferenceProvider(
     IDysonModelRepository models,
     IDysonSubjectContext subject,
     IDysonSubjectSettingsRepository subjectSettings,
-    Func<string, Task<VoidResult<string>>>? openUrl = null) : IManagedConnectionProvider
+    Func<string, Task<VoidResult<string>>>? openUrl = null,
+    OpenAiCodexClientOptions? options = null) : IManagedConnectionProvider
 {
     private readonly Func<string, Task<VoidResult<string>>> _openUrl = openUrl ?? DysonOsLauncher.OpenUrlAsync;
     private readonly OpenAiCodexAuthService _auth = auth ?? throw new ArgumentNullException(nameof(auth));
@@ -300,7 +301,7 @@ public sealed class OpenAiCodexManagedInferenceProvider(
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, OpenAiCodexClientProfile.ModelsUrl);
+            using var request = new HttpRequestMessage(HttpMethod.Get, OpenAiCodexClientProfile.ModelsUrl(options));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", handle);
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
