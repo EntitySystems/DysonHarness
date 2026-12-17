@@ -8123,13 +8123,15 @@ public sealed class DysonUiHost : IAsyncDisposable
             {
                 var turnsBefore = session.Turns.Count;
                 var result = await run(session, token).ConfigureAwait(false);
+                // A report accepted during this prompt: automatic turns already copied into the FIFO go too,
+                // also when the prompt errored (same order as the runtime).
+                RetainHostPrompts(sessionId, session.ShouldRunAutomaticTurn);
+
                 // A child no-report finish still reaches the watch below (hold / remind / synthesize).
                 if (result.IsError && !DysonChildReportWatch.IsHarnessNoReportError(result.Error))
                     return result;
 
                 // The turn this prompt ran, not Turns[^1]: a concurrent child turn may be newer and still running.
-                // A report accepted during this prompt: automatic turns already copied into the FIFO go too.
-                RetainHostPrompts(sessionId, session.ShouldRunAutomaticTurn);
 
                 if (session.TryGetTurnRanSince(turnsBefore, out var last))
                 {

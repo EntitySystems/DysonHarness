@@ -1225,7 +1225,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = DysonTaskCompletionFlow.CreateCompletionConfirmTurn(summary);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("CompleteTask"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1258,7 +1259,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = DysonTaskCompletionFlow.CreateReportSummaryTurn(rationale);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ConfirmTaskComplete"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1296,7 +1298,8 @@ public sealed partial class DysonWorkspaceToolExecutor
             return Error(call, "ContinueWork: reason or remainingWork is required.");
 
         var turn = DysonTaskCompletionFlow.CreateContinuationTurn(reason, remainingWork);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ContinueWork"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1358,7 +1361,8 @@ public sealed partial class DysonWorkspaceToolExecutor
             return Error(call, "ResumeCurrentTask: continuation already queued for this rethink turn.");
 
         var turn = DysonRethinkToolUsageFlow.CreateResumeTurn(rationale, continuationInstructions);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ResumeCurrentTask"));
 
         return Ok(
             call,
@@ -1371,6 +1375,10 @@ public sealed partial class DysonWorkspaceToolExecutor
             }),
             endsCurrentTurn: true);
     }
+
+    /// <summary>The session already submitted its report: the follow-up turn was refused, so nothing is queued.</summary>
+    private static string TurnRefusedError(string tool) =>
+        $"{tool}: the session already submitted its report; no follow-up turn was queued.";
 
     private DysonToolCallResult ExpandThoughtProcess(DysonToolCall call)
     {
@@ -1392,7 +1400,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = _session.CreateExpandThoughtProcessTurn(focus);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ExpandThoughtProcess"));
 
         return Ok(
             call,
@@ -1423,7 +1432,8 @@ public sealed partial class DysonWorkspaceToolExecutor
 
         var turn = DysonAgentSession.CreateNormalTurn(promptInstructions);
         turn.FromStartNewTurn = true;
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("StartNewTurn"));
 
         return Ok(
             call,

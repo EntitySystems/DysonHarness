@@ -403,6 +403,53 @@ public class DysonReportPurgeAndRethinkEndTests
     }
 
     [Fact]
+    public async Task Context_bookkeeping_still_runs_after_a_turn_ending_call()
+    {
+        var turn = new DysonAgentTurn();
+        turn.ToolCalls.Add(Call("end", "ExpandThoughtProcess", "{}", stage: 0));
+        turn.ToolCalls.Add(Call("drop", "DropTurnContext", "{}", stage: 0));
+        turn.ToolCalls.Add(Call("todo", "UpdateTodo", "{}", stage: 1));
+        turn.ToolCalls.Add(Call("read", "ReadFile", "{}", stage: 1));
+        var executed = new List<string>();
+
+        await DysonToolCallScheduler.RunStagedAsync(turn, (call, _) =>
+        {
+            lock (executed)
+                executed.Add(call.CallId);
+            return Task.FromResult(Result(call, ends: call.CallId == "end"));
+        });
+
+        Assert.Equal(["drop", "end", "todo"], executed.Order());
+        Assert.Equal("Skipped: turn ended by ExpandThoughtProcess.", Assert.Single(turn.ResponseLog, r => r.CallId == "read").Content);
+        Assert.Equal(4, turn.ResponseLog.Count);
+    }
+
+    [Fact]
+    public async Task Ending_tools_error_instead_of_ending_when_the_reported_session_refuses_the_turn()
+    {
+        var (_, child) = ParentAndChild();
+        using var http = new HttpClient();
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(child, Path.GetTempPath(), http);
+        child.AddTurnForTest(DysonRethinkToolUsageFlow.CreateTurn());
+        Assert.True((await child.SubmitSubagentReportAsync("done")).IsSuccess);
+
+        foreach (var (name, args) in new[]
+                 {
+                     ("ResumeCurrentTask", """{"rationale":"why"}"""),
+                     ("StartNewTurn", """{"promptInstructions":"next"}"""),
+                     ("ExpandThoughtProcess", "{}"),
+                 })
+        {
+            var result = await executor.ExecuteAsync(Call(name, name, args));
+            Assert.True(result.IsError, name);
+            Assert.False(result.EndsCurrentTurn, name);
+            Assert.Contains("already submitted its report", result.Content, StringComparison.Ordinal);
+        }
+
+        Assert.False(child.HasPendingTurn);
+    }
+
+    [Fact]
     public async Task Failed_report_on_a_rethink_turn_keeps_summarize_disabled()
     {
         var turn = DysonRethinkToolUsageFlow.CreateTurn();

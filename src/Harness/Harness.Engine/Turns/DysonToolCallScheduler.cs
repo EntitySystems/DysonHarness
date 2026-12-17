@@ -6,6 +6,7 @@ namespace DysonHarness;
 /// the turn ends after the last stage completes. A successful <see cref="DysonToolCallResult.EndsCurrentTurn"/>
 /// result stops the run: calls that have not started (later stages, or same-stage siblings not dispatched yet)
 /// are skipped with an error result so tool_call/result pairing stays valid; calls already running finish.
+/// Context bookkeeping (DropTurnContext, RestoreTurnContext, todo CRUD) is exempt and still runs.
 /// </summary>
 public static class DysonToolCallScheduler
 {
@@ -56,15 +57,8 @@ public static class DysonToolCallScheduler
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Once a call ended the turn, ExecuteOneAsync skips every later call except context bookkeeping.
             var trackedInStage = stageGroup.ToArray();
-            // Stage barrier: once a call ended the turn, later stages never start.
-            if (run.EndedBy is { } endedBy)
-            {
-                foreach (var tracked in trackedInStage)
-                    Skip(turn, tracked, endedBy);
-                continue;
-            }
-
             foreach (var tracked in trackedInStage)
                 tracked.SetWorking();
 
@@ -92,6 +86,19 @@ public static class DysonToolCallScheduler
         public void MarkEnded(string toolName) => Interlocked.CompareExchange(ref _endedBy, toolName, null);
     }
 
+    /// <summary>
+    /// Context bookkeeping still runs after a turn-ending call: the prompts pair DropTurnContext with
+    /// ExpandThoughtProcess, and todo updates belong to the turn being closed.
+    /// </summary>
+    private static readonly HashSet<string> RunsAfterTurnEnded = new(StringComparer.Ordinal)
+    {
+        "DropTurnContext",
+        "RestoreTurnContext",
+        "CreateTodo",
+        "UpdateTodo",
+        "DeleteTodo",
+    };
+
     /// <summary>Never-started call after a turn-ending call: Failed, paired result, never executed.</summary>
     private static void Skip(DysonAgentTurn turn, DysonTrackedToolCall tracked, string endedBy)
     {
@@ -118,7 +125,7 @@ public static class DysonToolCallScheduler
         var call = tracked.Call;
         // A same-stage sibling already ended the turn before this call was dispatched: never run it (and never
         // flip the report flag for it). ponytail: a sibling already inside execute finishes; no cooperative cancel.
-        if (run.EndedBy is { } endedBy)
+        if (run.EndedBy is { } endedBy && !RunsAfterTurnEnded.Contains(call.ToolName))
         {
             Skip(turn, tracked, endedBy);
             return;
