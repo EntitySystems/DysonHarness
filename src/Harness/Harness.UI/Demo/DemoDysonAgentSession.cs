@@ -678,6 +678,9 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
                     "ExpandThoughtProcess" =>
                         "# Expanding thought process\n\n" +
                         "ExpandThoughtProcess was called; this turn ends. A reformulation turn will run next.",
+                    "ResumeCurrentTask" =>
+                        "# Resuming task\n\n" +
+                        "ResumeCurrentTask was called; this turn ends. A continuation turn with the provided instructions will run next.",
                     _ =>
                         "# Turn ended\n\n" +
                         "An end-turn tool was called; this turn ends.",

@@ -1158,6 +1158,55 @@ public class DysonSessionRuntimeTests
             harness.Runtime.GetQueuedPrompts(sessionId).Select(p => p.Turn.Instruction));
     }
 
+    [Fact]
+    public async Task Reported_session_refuses_automatic_fifo_turns_and_other_sessions_are_untouched()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var reported = await harness.Runtime.CreateRootAsync(RootRequest());
+        var other = await harness.Runtime.CreateRootAsync(RootRequest());
+        Assert.True(reported.IsSuccess && other.IsSuccess);
+        var reportedId = reported.Value.PersistenceId;
+        var otherId = other.Value.PersistenceId;
+
+        Assert.True(reported.Value.TryAcceptSubagentReport(DysonSessionStatus.Completed, "x"));
+
+        var refused = harness.Runtime.EnqueuePrompt(reportedId, DysonRethinkToolUsageFlow.CreateTurn());
+        Assert.True(refused.IsError);
+        Assert.Equal(DysonSessionRuntime.ReportAcceptedDroppedError, refused.Error);
+        Assert.True(harness.Runtime.EnqueuePrompt(reportedId, DysonAgentSession.CreateNormalTurn("user")).IsSuccess);
+        Assert.Equal(1, harness.Runtime.GetQueuedPromptCount(reportedId));
+
+        Assert.True(harness.Runtime.EnqueuePrompt(otherId, DysonRethinkToolUsageFlow.CreateTurn()).IsSuccess);
+        Assert.Equal(1, harness.Runtime.GetQueuedPromptCount(otherId));
+    }
+
+    [Fact]
+    public async Task Restored_reported_child_blocks_automatic_turns_until_reopen()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var root = await harness.Runtime.CreateRootAsync(RootRequest());
+        Assert.True(root.IsSuccess, root.IsError ? root.Error : null);
+        var childRow = await harness.Sessions.CreateSessionAsync(new DysonSessionCreateRequest
+        {
+            RuntimeId = 1,
+            ParentSessionId = root.Value.PersistenceId,
+            AgentMode = DysonAgentModes.Drone,
+            Title = "child",
+            SystemPromptSnapshot = "child",
+            Status = DysonSessionStatus.Completed,
+        });
+        Assert.True(childRow.IsSuccess, childRow.IsError ? childRow.Error : null);
+        var full = await harness.Sessions.GetFullSessionAsync(childRow.Value);
+        Assert.True(full.IsSuccess, full.IsError ? full.Error : null);
+
+        var child = new StubSession();
+        child.RestoreForTest(full.Value);
+
+        Assert.False(child.EnqueuePendingTurn(DysonRethinkToolUsageFlow.CreateTurn()));
+        Assert.True(child.TryReopenForNewParentTask());
+        Assert.True(child.EnqueuePendingTurn(DysonRethinkToolUsageFlow.CreateTurn()));
+    }
+
     private static DysonAgentSessionRuntimeCreateRequest RootRequest() =>
         new()
         {

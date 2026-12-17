@@ -1594,6 +1594,7 @@ public sealed class DysonMcpPipeline
                 "Before submitting: call ListTodos first to see if this session has any pending work; " +
                 "if ListTodos shows pending or ongoing items, complete those via UpdateTodo first, then submit. " +
                 "A successful submit ends this turn — do not call any more tools after it succeeds. " +
+                "Queued automatic harness turns are dropped once it succeeds. " +
                 "Further SubmitSubagentReport calls fail until a new child turn starts " +
                 "(parent TriggerSubagentEvent, harness ShellExited, or any other child PromptHarnessTurnAsync). " +
                 "Same-turn retries still fail. " +
@@ -1693,7 +1694,8 @@ public sealed class DysonMcpPipeline
             Name = "ResumeCurrentTask",
             Description =
                 "After a tool-round soft-pause rethink turn, continue the unfinished task with a fresh tool-round budget. " +
-                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions.",
+                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions. " +
+                "It ends this turn at once; tool calls in later stages are skipped. Call it once, last.",
             InputSchemaJson = """
                 {
                   "type": "object",

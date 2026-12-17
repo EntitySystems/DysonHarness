@@ -1352,16 +1352,24 @@ public sealed partial class DysonWorkspaceToolExecutor
         if (string.IsNullOrWhiteSpace(rationale) && string.IsNullOrWhiteSpace(continuationInstructions))
             return Error(call, "ResumeCurrentTask: rationale or continuationInstructions is required.");
 
+        // Exactly one continuation per rethink turn: a second (same-stage) resume is an error, not a second turn.
+        var rethink = _session.InFlightPromptTurn ?? _session.Turns[^1];
+        if (!rethink.TryClaimContinuation())
+            return Error(call, "ResumeCurrentTask: continuation already queued for this rethink turn.");
+
         var turn = DysonRethinkToolUsageFlow.CreateResumeTurn(rationale, continuationInstructions);
         _session.EnqueuePendingTurn(turn);
 
-        return Ok(call, JsonSerializer.Serialize(new
-        {
-            status = "queued",
-            nextTurnKind = DysonAgentTurnKind.Normal.ToString(),
-            rationale,
-            continuationInstructions,
-        }));
+        return Ok(
+            call,
+            JsonSerializer.Serialize(new
+            {
+                status = "queued",
+                nextTurnKind = DysonAgentTurnKind.Normal.ToString(),
+                rationale,
+                continuationInstructions,
+            }),
+            endsCurrentTurn: true);
     }
 
     private DysonToolCallResult ExpandThoughtProcess(DysonToolCall call)

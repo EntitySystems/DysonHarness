@@ -7731,6 +7731,9 @@ public sealed class DysonUiHost : IAsyncDisposable
                     var prompt = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
                         interrupt, title, parent.Mode);
                     var turn = DysonSubagentHostLogic.CreateTurn(prompt);
+                    // Parent already reported: the event is acknowledged (child wait failed), no model turn.
+                    if (parent.RefuseStaleParentEvent(turn, interrupt.EventId))
+                        continue;
                     var eventResult = await ExecutePromptOnSessionAsync(
                             parent,
                             (session, token) => session.PromptHarnessTurnAsync(turn, token),
@@ -8125,6 +8128,9 @@ public sealed class DysonUiHost : IAsyncDisposable
                     return result;
 
                 // The turn this prompt ran, not Turns[^1]: a concurrent child turn may be newer and still running.
+                // A report accepted during this prompt: automatic turns already copied into the FIFO go too.
+                RetainHostPrompts(sessionId, session.ShouldRunAutomaticTurn);
+
                 if (session.TryGetTurnRanSince(turnsBefore, out var last))
                 {
                     // ShellExited: drop auto-read tail from Instruction before persist (transcript hygiene).
@@ -8141,7 +8147,7 @@ public sealed class DysonUiHost : IAsyncDisposable
                         {
                             // Classify the FIFO before the fresh continuation is queued, so the host
                             // drain below copies it in instead of the clear dropping it.
-                            RetainHostPromptsAfterSummary(sessionId);
+                            RetainHostPrompts(sessionId, DysonQueuedTurnAfterSummary.KeepAfterSummary);
                             DysonCompactionFlow.QueueFreshContinuationIfNeeded(session, resume: false);
                         }
                     }
@@ -8294,14 +8300,15 @@ public sealed class DysonUiHost : IAsyncDisposable
         return surviving;
     }
 
-    private void RetainHostPromptsAfterSummary(Guid sessionId)
+    /// <summary>Thin adapter: drops host-FIFO entries the Engine classifier <paramref name="keep"/> rejects.</summary>
+    private void RetainHostPrompts(Guid sessionId, Func<DysonAgentTurn, bool> keep)
     {
         lock (_promptQueueGate)
         {
             if (!_promptQueues.TryGetValue(sessionId, out var list))
                 return;
 
-            list.RemoveAll(entry => !DysonQueuedTurnAfterSummary.KeepAfterSummary(entry.Turn));
+            list.RemoveAll(entry => !keep(entry.Turn));
             if (list.Count == 0)
                 _promptQueues.Remove(sessionId);
         }
@@ -8418,6 +8425,13 @@ public sealed class DysonUiHost : IAsyncDisposable
         DropQueuedTaskEndReflect(sessionId);
         if (!turn.AllowEnqueue)
             return VoidResult<string>.AsError("TaskEndReflect cannot be enqueued.");
+
+        // A reported child takes no automatic turn into the FIFO (the Engine decides; dropped and logged there).
+        if (_sessionsById.TryGetValue(sessionId, out var target) && !target.ShouldRunAutomaticTurn(turn))
+        {
+            target.AppendLog($"report accepted: dropped late {turn.Kind} turn");
+            return VoidResult<string>.Success;
+        }
 
         if (IsRuntimeOwned(sessionId))
         {
@@ -8569,6 +8583,15 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         if (!TryDequeuePrompt(sessionId, out var next))
             return;
+
+        // Stale automatic turn of a reported child (Engine decides): drop it without logging a user prompt.
+        if (!session.ShouldRunAutomaticTurn(next.Turn))
+        {
+            session.AppendLog($"report accepted: dropped late {next.Turn.Kind} turn");
+            Notify(DysonHostChangeKind.Busy);
+            await DrainQueuedPromptsAsync(sessionId).ConfigureAwait(false);
+            return;
+        }
 
         if (!next.Turn.AllowEnqueue)
         {

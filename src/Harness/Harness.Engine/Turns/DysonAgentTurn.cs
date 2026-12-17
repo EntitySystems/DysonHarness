@@ -45,11 +45,28 @@ public sealed class DysonAgentTurn
     public bool FromStartNewTurn { get; set; }
 
     /// <summary>
-    /// False once this turn started a SubmitSubagentReport call: no compaction trip, safe-point pause or
-    /// summary runs for it. A pending trip stays recorded and compacts before the next real prompt.
-    /// In-memory only; <see cref="DysonToolCallScheduler"/> restores it when the report call fails.
+    /// False once this turn started a SubmitSubagentReport call, and for every
+    /// <see cref="DysonAgentTurnKind.RethinkToolUsage"/> turn from creation: no compaction trip, safe-point
+    /// pause, 80% notice or summary runs for it. A pending trip stays recorded and compacts before the next
+    /// real prompt. In-memory only; <see cref="DysonToolCallScheduler"/> restores it when a report call
+    /// fails, except on a rethink turn.
     /// </summary>
     public bool CanTriggerSummarize { get; set; } = true;
+
+    /// <summary>
+    /// Report generation stamped by <see cref="DysonAgentSession.EnqueuePendingTurn"/> (null: never queued
+    /// there). An automatic turn whose stamp is older than the session's current generation is stale: an
+    /// accepted report (or a deliberate reopen after one) happened after it was queued, so it never starts.
+    /// </summary>
+    internal int? ReportGeneration { get; set; }
+
+    private int _continuationClaimed;
+
+    /// <summary>
+    /// Exactly-once claim for the one continuation a rethink turn may queue (<c>ResumeCurrentTask</c>).
+    /// True for the first caller only.
+    /// </summary>
+    internal bool TryClaimContinuation() => Interlocked.Exchange(ref _continuationClaimed, 1) == 0;
 
     /// <summary>
     /// Workspace-relative plan path for <see cref="DysonAgentTurnKind.PlanResult"/> /

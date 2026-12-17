@@ -57,7 +57,8 @@ public static class DysonCompactionFlow
 
     /// <summary>
     /// Whether <paramref name="turn"/> may trip compaction: never for Explore, a FullSummarize turn, or a turn
-    /// whose <see cref="DysonAgentTurn.CanTriggerSummarize"/> is false (it started a SubmitSubagentReport call).
+    /// whose <see cref="DysonAgentTurn.CanTriggerSummarize"/> is false (it started a SubmitSubagentReport call,
+    /// or it is a <see cref="DysonAgentTurnKind.RethinkToolUsage"/> turn).
     /// The Continuation queued by a previous compaction may trip only after it completed a tool round,
     /// so a summary that is itself over the limit is sent instead of looping compact, continue, compact
     /// with no progress.
@@ -313,8 +314,9 @@ public static class DysonCompactionFlow
             return;
         }
 
-        session.EnqueuePendingTurn(CreateFreshContinuationTurn(session));
-        session.AppendLog("compaction: continuation queued");
+        // Refused (and logged) after an accepted report: a summary finishing late must not resume the child.
+        if (session.EnqueuePendingTurn(CreateFreshContinuationTurn(session)))
+            session.AppendLog("compaction: continuation queued");
     }
 
     /// <summary>A failed summary must not stay in context: its instruction would replay as a live request.</summary>

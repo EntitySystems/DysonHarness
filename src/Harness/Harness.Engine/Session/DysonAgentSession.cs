@@ -103,6 +103,11 @@ public abstract class DysonAgentSession
     private bool _inFlightSummaryResume;
     private int _childReportRemindersSent;
     private bool _subagentReportAccepted;
+    // Both guarded by _terminalGate. Set by an accepted report: automatic turns are purged, refused at
+    // enqueue and refused at start until a deliberate reopen (a parent message or an explicit user turn).
+    // The generation bumps on accept and on that reopen, so an automatic turn stamped before either is stale.
+    private bool _reportBlocksAutomaticTurns;
+    private int _reportGeneration;
     private string? _systemPromptSuffix;
     private string _voiceSidecarMemory = "";
 
@@ -2303,16 +2308,167 @@ public abstract class DysonAgentSession
         }
     }
 
-    /// <summary>Queues a harness follow-up turn (completion confirm, report, inject, etc.).</summary>
-    public void EnqueuePendingTurn(DysonAgentTurn turn)
+    /// <summary>
+    /// Queues a harness follow-up turn (completion confirm, report, inject, etc.). After an accepted
+    /// <c>SubmitSubagentReport</c> an automatic turn (not <see cref="DysonQueuedTurnAfterSummary.KeepAfterReport"/>)
+    /// is dropped and logged, and false is returned. Admission and the accept-time purge share
+    /// <c>_terminalGate</c>, so an enqueue is either purged by the accept or refused after it.
+    /// </summary>
+    public bool EnqueuePendingTurn(DysonAgentTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
-        _pendingTurns.Enqueue(turn);
+        lock (_terminalGate)
+        {
+            if (!_reportBlocksAutomaticTurns || DysonQueuedTurnAfterSummary.KeepAfterReport(turn))
+            {
+                // A re-queued turn keeps its first stamp, so a rebuild cannot refresh a stale one.
+                turn.ReportGeneration ??= _reportGeneration;
+                _pendingTurns.Enqueue(turn);
+                return true;
+            }
+        }
+
+        AppendLog($"report accepted: dropped late {turn.Kind} turn");
+        return false;
     }
 
-    /// <summary>Dequeues the next pending harness turn, if any.</summary>
-    public bool TryDequeuePendingTurn(out DysonAgentTurn turn) =>
-        _pendingTurns.TryDequeue(out turn!);
+    /// <summary>
+    /// Dequeues the next pending harness turn, if any. A stale automatic turn (see
+    /// <see cref="ShouldRunAutomaticTurn"/>) is discarded on the way out.
+    /// </summary>
+    public bool TryDequeuePendingTurn(out DysonAgentTurn turn)
+    {
+        var stale = 0;
+        var found = false;
+        lock (_terminalGate)
+        {
+            while (_pendingTurns.TryDequeue(out turn!))
+            {
+                if (!IsStaleAutomaticTurnLocked(turn))
+                {
+                    found = true;
+                    break;
+                }
+
+                stale++;
+            }
+        }
+
+        if (stale > 0)
+            AppendLog($"report accepted: dropped {stale} stale queued harness turn(s)");
+        return found;
+    }
+
+    /// <summary>
+    /// False for an automatic turn that must not run: a report was accepted and no deliberate reopen
+    /// happened since, or the turn was stamped before the latest accept/reopen. Parent injections and
+    /// explicit user turns (<see cref="DysonQueuedTurnAfterSummary.KeepAfterReport"/>) always run.
+    /// Hosts ask this before draining a queued or interrupt-driven turn.
+    /// </summary>
+    public bool ShouldRunAutomaticTurn(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        lock (_terminalGate)
+            return !IsStaleAutomaticTurnLocked(turn);
+    }
+
+    /// <summary>
+    /// Start choke point (every provider prompt, before <see cref="BeginInFlightPrompt"/> can reopen):
+    /// refuses a stale automatic turn, logging once. A kept turn starting while blocked is the deliberate
+    /// reopen: it lifts the block and bumps the generation in the same section.
+    /// </summary>
+    internal bool TryAdmitTurnStart(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        lock (_terminalGate)
+        {
+            if (DysonQueuedTurnAfterSummary.KeepAfterReport(turn))
+            {
+                LiftReportBlockLocked();
+                return true;
+            }
+
+            if (!IsStaleAutomaticTurnLocked(turn))
+                return true;
+        }
+
+        AppendLog($"report accepted: refused to start stale {turn.Kind} turn");
+        return false;
+    }
+
+    /// <summary>
+    /// Interrupt-queue ParentEvent turn on a session whose report was accepted: the turn is not run, so the
+    /// child's <c>TriggerParentEvent</c> wait is failed here instead of hanging. True when refused.
+    /// </summary>
+    public bool RefuseStaleParentEvent(DysonAgentTurn turn, Guid? eventId)
+    {
+        if (ShouldRunAutomaticTurn(turn))
+            return false;
+
+        if (eventId is Guid id && id != Guid.Empty)
+            _ = FailPendingParentEvent(id, ParentReportedEventError);
+        AppendLog("report accepted: parent event not run; child wait failed");
+        return true;
+    }
+
+    /// <summary>Reply a child's pending event gets when this session already reported.</summary>
+    public const string ParentReportedEventError =
+        "TriggerParentEvent: the parent already submitted its report and is not taking events. Continue on your own judgment or SubmitSubagentReport.";
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. A host-built FullSummarize (the user's Summarize action, never
+    /// stamped by the session queue) is not stale: it never reopens (<see cref="BeginInFlightPrompt"/>) and is
+    /// not a follow-up of the report. A queued one (stamped) is purged like any automatic turn.
+    /// </summary>
+    private bool IsStaleAutomaticTurnLocked(DysonAgentTurn turn) =>
+        !DysonQueuedTurnAfterSummary.KeepAfterReport(turn)
+        && !(turn.Kind == DysonAgentTurnKind.FullSummarize && turn.ReportGeneration is null)
+        && (_reportBlocksAutomaticTurns
+            || (turn.ReportGeneration is int stamped && stamped != _reportGeneration));
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. Deliberate reopen after a report: lift the block and bump the
+    /// generation, so an automatic turn stamped earlier (one a concurrent queue rebuild put back after the
+    /// accept purge) stays refused and is dropped here. No-op unless a report set the block.
+    /// </summary>
+    private void LiftReportBlockLocked()
+    {
+        if (!_reportBlocksAutomaticTurns)
+            return;
+
+        _ = BlockAutomaticTurnsLocked();
+        _reportBlocksAutomaticTurns = false;
+    }
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. Accepted report: block automatic turns, bump the generation
+    /// and purge every queued automatic turn, keeping parent injections and user turns in order.
+    /// Returns how many were dropped (the caller logs outside the gate).
+    /// </summary>
+    private int BlockAutomaticTurnsLocked()
+    {
+        _reportBlocksAutomaticTurns = true;
+        _reportGeneration++;
+        var kept = new List<DysonAgentTurn>();
+        var dropped = 0;
+        while (_pendingTurns.TryDequeue(out var queued))
+        {
+            if (DysonQueuedTurnAfterSummary.KeepAfterReport(queued))
+                kept.Add(queued);
+            else
+                dropped++;
+        }
+
+        foreach (var queued in kept)
+            _pendingTurns.Enqueue(queued);
+        return dropped;
+    }
+
+    private void LogReportPurge(int dropped)
+    {
+        if (dropped > 0)
+            AppendLog($"report accepted: dropped {dropped} queued harness turn(s)");
+    }
 
     /// <summary>True when at least one harness follow-up turn is still queued on the session.</summary>
     public bool HasPendingTurn => !_pendingTurns.IsEmpty;
@@ -2766,7 +2922,8 @@ public abstract class DysonAgentSession
 
     /// <summary>Explore never compacts and the voice sidecar has nothing to act on; FullSummarize is the compaction.</summary>
     private bool WarnsBeforeCompaction(DysonAgentTurn turn) =>
-        turn.Kind != DysonAgentTurnKind.FullSummarize
+        turn.CanTriggerSummarize
+        && turn.Kind != DysonAgentTurnKind.FullSummarize
         && !string.Equals(Mode, DysonAgentModes.Explore, StringComparison.OrdinalIgnoreCase)
         && !DysonSessionPolicy.IsVoiceSidecar(Mode);
 
@@ -3671,6 +3828,11 @@ public abstract class DysonAgentSession
                 "Harness auto-failed after 2 failed SubmitSubagentReport calls this turn (no parseable summary).";
             if (TryMarkTerminal(DysonSessionStatus.Failed, failSummary))
             {
+                // The harness report for this turn: same purge and block as an accepted report.
+                int purged;
+                lock (_terminalGate)
+                    purged = BlockAutomaticTurnsLocked();
+                LogReportPurge(purged);
                 await PersistTerminalChildStatusAsync(
                         this,
                         DysonSessionStatus.Failed,
@@ -3766,6 +3928,7 @@ public abstract class DysonAgentSession
             previous = Status;
             Status = DysonSessionStatus.Active;
             _subagentReportAccepted = false;
+            LiftReportBlockLocked();
             deferredMerge = _deferredMergeCts;
             _deferredMergeCts = null;
             next = Status;
@@ -3851,6 +4014,7 @@ public abstract class DysonAgentSession
         DysonSessionStatus next = default;
         string? raisedSummary = null;
         var changed = false;
+        var purged = 0;
         lock (_terminalGate)
         {
             if (Status is DysonSessionStatus.Completed or DysonSessionStatus.Blocked)
@@ -3876,6 +4040,8 @@ public abstract class DysonAgentSession
                 ? previous
                 : status;
             _subagentReportAccepted = true;
+            // Same section as the status flip: an enqueue is either purged here or refused after it.
+            purged = BlockAutomaticTurnsLocked();
             LastReportSummary = summary;
             _terminalTcs.TrySetResult((Status, summary));
             next = Status;
@@ -3883,6 +4049,7 @@ public abstract class DysonAgentSession
             changed = true;
         }
 
+        LogReportPurge(purged);
         if (changed)
         {
             StatusChanged?.Invoke(this, new DysonSessionStatusChangedEventArgs
@@ -4565,6 +4732,15 @@ public abstract class DysonAgentSession
             LastReportSummary = reason == DysonTurnInterruptionReasons.ApplicationRestart
                 ? DysonChildReportWatch.ApplicationRestartReason
                 : reason ?? LastReportSummary;
+        }
+
+        // A resumed reported child stays guarded: automatic turns wait for a deliberate reopen (plan 552).
+        // Interrupted is an application restart, not a report, so it is left open for the resume path.
+        if (state.Session.ParentSessionId is not null
+            && Status is DysonSessionStatus.Completed or DysonSessionStatus.Failed
+                or DysonSessionStatus.Blocked or DysonSessionStatus.Stopped)
+        {
+            _reportBlocksAutomaticTurns = true;
         }
 
         if (IsTerminal)
