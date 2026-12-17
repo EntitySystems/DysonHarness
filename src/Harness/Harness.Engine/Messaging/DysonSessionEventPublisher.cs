@@ -83,6 +83,7 @@ public sealed class DysonSessionEventPublisher(DysonMessageBus bus) : IDisposabl
             },
             ModelHandler = (_, _) => OnModelChanged(session),
             TodosHandler = (_, _) => OnTodosChanged(session),
+            RenamedHandler = (_, _) => OnAssistantTextChanged(session),
         };
         state.Coalescer = new DysonNotifyCoalescer(_ => PublishActivity(session));
         session.StatusChanged += state.StatusHandler;
@@ -92,6 +93,7 @@ public sealed class DysonSessionEventPublisher(DysonMessageBus bus) : IDisposabl
         session.PersistenceIdAssigned += state.PersistenceHandler;
         session.ModelChanged += state.ModelHandler;
         session.TodosChanged += state.TodosHandler;
+        session.SessionRenamed += state.RenamedHandler;
         return state;
     }
 
@@ -358,6 +360,7 @@ public sealed class DysonSessionEventPublisher(DysonMessageBus bus) : IDisposabl
         session.PersistenceIdAssigned -= state.PersistenceHandler;
         session.ModelChanged -= state.ModelHandler;
         session.TodosChanged -= state.TodosHandler;
+        session.SessionRenamed -= state.RenamedHandler;
         foreach (var (turn, handler) in state.TurnTextHandlers)
             turn.AssistantTextChanged -= handler;
 
@@ -375,6 +378,7 @@ public sealed class DysonSessionEventPublisher(DysonMessageBus bus) : IDisposabl
         public required EventHandler PersistenceHandler;
         public required EventHandler ModelHandler;
         public required EventHandler TodosHandler;
+        public required EventHandler<DysonSessionRenamedEventArgs> RenamedHandler;
         public DysonNotifyCoalescer Coalescer = null!;
         public readonly Dictionary<DysonAgentTurn, EventHandler> TurnTextHandlers = new();
         public (string Title, string? LatestTurnStepTitle, bool IsRunning)? LastActivity;

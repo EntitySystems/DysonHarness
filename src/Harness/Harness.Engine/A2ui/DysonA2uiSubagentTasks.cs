@@ -125,7 +125,17 @@ public static class DysonA2uiSubagentTasks
             return Result<IDisposable, string>.AsError(spawned.Error);
         }
 
-        return Result<IDisposable, string>.AsValue(new Subscriptions([todos.Value, status.Value, spawned.Value]));
+        // Activity carries the live title (rename) and coalesces; A2uiSubagentRow.Same skips no-op re-renders.
+        var activity = bus.Subscribe<DysonSubagentActivityChangedEvent>(scope, _ => changed(Build(owner, agentId)));
+        if (activity.IsError)
+        {
+            todos.Value.Dispose();
+            status.Value.Dispose();
+            spawned.Value.Dispose();
+            return Result<IDisposable, string>.AsError(activity.Error);
+        }
+
+        return Result<IDisposable, string>.AsValue(new Subscriptions([todos.Value, status.Value, spawned.Value, activity.Value]));
     }
 
     private static DysonA2uiSubagentTasksCard Text(int agentId, string message) =>

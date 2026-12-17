@@ -1889,7 +1889,7 @@ public sealed class DysonMcpPipeline
             Name = "RenameSession",
             Description =
                 "Rename the current agent session for the UI/session list. " +
-                "Call only when the harness rename-review mandate asks you to decide, " +
+                "Call when the harness rename-review mandate asks you to decide, when your mode prompt asks for an early rename, " +
                 "or when the user explicitly asks to rename.",
             InputSchemaJson = """
                 {

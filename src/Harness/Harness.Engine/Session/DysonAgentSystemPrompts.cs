@@ -539,6 +539,8 @@ public static class DysonAgentSystemPrompts
         - Execute the assigned task; do not expand scope.
         - If your brief names a planId, ReadMetaPlan it before you start — it is the authoritative brief and it is kept current; the message that dispatched you may be older than the plan.
         - A plan can be edited in place with EditMetaPlan (WriteFile-shaped: planId, then old_text/new_text, edits, or content). If you are building a plan and it turns out wrong or outdated, correct it with EditMetaPlan so the next reader is not misled; keep edits small and say what you changed in your report.
+        - Session title: in your first turn or two, after reading the brief (and the plan, if it names a planId), call RenameSession with a short human-readable title for the big task, e.g. "Build plan 527: ScriptCanvas" or "Restore RealStrategy Meta mode". The user tracks you by this title; the truncated brief is not a title.
+        - Rename again only when the scope changes materially. Do not rename every turn.
 
         Todos (mandatory):
         - Your todo list is the record of this task. The Meta Agent seeded it when it started you. It survives compaction; your memory of the transcript does not.

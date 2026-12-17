@@ -127,6 +127,29 @@ public class DysonA2uiSubagentTasksTests
     }
 
     [Fact]
+    public async Task Watch_rebuilds_the_card_when_the_child_is_renamed()
+    {
+        using var bus = new DysonMessageBus();
+        using var publisher = new DysonSessionEventPublisher(bus);
+        var (parent, child) = ParentWithChild();
+        var attached = publisher.Attach(parent);
+        Assert.True(attached.IsSuccess);
+        using var token = attached.Value;
+
+        var cards = new System.Collections.Concurrent.ConcurrentQueue<DysonA2uiSubagentTasksCard>();
+        var watch = DysonA2uiSubagentTasks.Watch(bus, parent, child.Id, cards.Enqueue);
+        Assert.True(watch.IsSuccess);
+        using var _ = watch.Value;
+
+        Assert.True((await child.RenameAsync("Build plan 1: Renamed")).IsSuccess);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (DateTime.UtcNow < deadline && !cards.Any(c => c.Title == "Build plan 1: Renamed"))
+            await Task.Delay(10);
+
+        Assert.Contains(cards, c => c.Title == "Build plan 1: Renamed");
+    }
+
+    [Fact]
     public void Build_projects_the_open_target_and_the_agents_own_children_in_spawn_order()
     {
         var (parent, child) = ParentWithChild();

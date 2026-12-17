@@ -216,6 +216,25 @@ public class DysonSessionEventPublisherTests
     }
 
     [Fact]
+    public async Task Rename_publishes_activity_with_the_new_title()
+    {
+        using var bus = new DysonMessageBus();
+        using var publisher = new DysonSessionEventPublisher(bus);
+        var parent = CreateSession(Guid.NewGuid(), "parent");
+        var childId = Guid.NewGuid();
+        var child = CreateSession(childId, "child");
+        parent.RegisterForTest(child);
+        using var attach = Attach(publisher, parent);
+
+        var activity = new System.Collections.Concurrent.ConcurrentQueue<DysonSubagentActivityChangedEvent>();
+        Assert.True(bus.Subscribe<DysonSubagentActivityChangedEvent>(
+            DysonBusScopes.Session(childId), activity.Enqueue).IsSuccess);
+
+        Assert.True((await child.RenameAsync("New title")).IsSuccess);
+        await WaitUntilAsync(() => activity.Any(e => e.Title == "New title"), TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public void Existing_children_at_attach_are_hooked_without_spawn_event()
     {
         using var bus = new DysonMessageBus();
