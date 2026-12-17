@@ -1506,6 +1506,9 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         DysonAgentTurn turn,
         List<OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound>? inFlight)
     {
+        // Same boundary: a DiscoverCustomMcp from the previous round lands before the builder reads McpPipeline.
+        ApplyPendingCustomMcpDiscovery();
+
         var previousSource = OpenAiProvider.ReasoningSourceTag;
         if (!ApplyPendingModel())
             return false;

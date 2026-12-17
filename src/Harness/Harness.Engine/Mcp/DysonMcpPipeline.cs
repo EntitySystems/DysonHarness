@@ -26,6 +26,9 @@ public sealed class DysonMcpPipeline
         "the output so far plus promotedToLongRunningShell id=<N>. Use that id with ReadLongRunningShellTail / " +
         "WaitForLongRunningShellCompletion / AbortLongRunningShell. Prefer StartLongRunningShell for servers.";
 
+    public const string ListCustomMcpsToolName = "ListCustomMcps";
+    public const string DiscoverCustomMcpToolName = "DiscoverCustomMcp";
+
     public DysonMcpAccessMode AccessMode { get; }
     public Dictionary<string, DysonMcpTool> Tools { get; } = new(StringComparer.Ordinal);
     public DysonMcpAutoReviewProxy? AutoReviewProxy { get; }
@@ -2053,6 +2056,37 @@ public sealed class DysonMcpPipeline
         yield return CreateRenderHtmlVisualizationTool(uiTheme);
 
         yield return CreateGenerateImageTool();
+
+        yield return new DysonMcpTool
+        {
+            Name = ListCustomMcpsToolName,
+            Description =
+                "List this work directory's custom MCP servers: name, includeMode (Include = tools already in your catalog; " +
+                "Discover = call DiscoverCustomMcp first), connection state, tool count, and whether this session has discovered it. " +
+                "Never returns config, commands, URLs, headers or secrets.",
+            InputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = DiscoverCustomMcpToolName,
+            Description =
+                "Add the tools of one Discover-mode custom MCP server to this session's catalog and list them. " +
+                "They become callable from your next model round, in this session only (not parent, child or other sessions). " +
+                "Repeat calls are harmless.",
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "mcpName": {
+                      "type": "string",
+                      "description": "Server name from ListCustomMcps (the .dyson/mcp file name without .json)."
+                    }
+                  },
+                  "required": ["mcpName"]
+                }
+                """,
+        };
 
         yield return new DysonMcpTool
         {

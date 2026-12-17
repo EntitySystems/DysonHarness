@@ -475,7 +475,7 @@ public sealed class DysonPluginMcpHost : IAsyncDisposable
     {
         foreach (var session in _sessions.Keys.ToArray())
         {
-            session.Config.CustomMcpHost?.ApplyToPipeline(session.McpPipeline);
+            session.Config.CustomMcpHost?.ApplyToPipeline(session.McpPipeline, session.DiscoveredCustomMcpServerIds);
             ApplyToPipeline(session.McpPipeline);
             DysonSessionToolsetBuilder.ApplyDisabledTools(
                 session.McpPipeline,

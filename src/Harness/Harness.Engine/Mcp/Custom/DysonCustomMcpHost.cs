@@ -43,7 +43,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         _sessions[session] = 0;
-        ApplyToPipeline(session.McpPipeline);
+        ReapplyPipeline(session);
     }
 
     public void DetachSession(DysonAgentSession session)
@@ -114,8 +114,41 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    /// <summary>Merges namespaced custom tools into <paramref name="pipeline"/> (or strips when inactive).</summary>
-    public void ApplyToPipeline(DysonMcpPipeline pipeline)
+    /// <summary>
+    /// Tools of one server for <c>DiscoverCustomMcp</c>: errors for unknown, disabled, not-connected servers and
+    /// an inactive host. Never touches a pipeline; returns a snapshot taken under the host gate.
+    /// </summary>
+    public Result<IReadOnlyList<DysonMcpTool>, string> GetServerTools(string serverId)
+    {
+        if (!McpActive)
+            return Result<IReadOnlyList<DysonMcpTool>, string>.AsError("Custom MCP is disabled for this work directory.");
+
+        lock (_gate)
+        {
+            var status = _statuses.FirstOrDefault(s => string.Equals(s.ServerId, serverId, StringComparison.Ordinal));
+            if (status is null)
+                return Result<IReadOnlyList<DysonMcpTool>, string>.AsError(
+                    $"Unknown custom MCP '{serverId}'. Call ListCustomMcps.");
+
+            if (status.State == DysonCustomMcpServerConnectionState.Disabled)
+                return Result<IReadOnlyList<DysonMcpTool>, string>.AsError(
+                    $"MCP server '{serverId}' is disabled in Work Directory settings.");
+
+            if (status.State != DysonCustomMcpServerConnectionState.Connected
+                || !_servers.TryGetValue(serverId, out var slot))
+                return Result<IReadOnlyList<DysonMcpTool>, string>.AsError(
+                    $"MCP server '{serverId}' is not connected (state: {status.State}).");
+
+            return Result<IReadOnlyList<DysonMcpTool>, string>.AsValue(slot.CatalogTools.ToArray());
+        }
+    }
+
+    /// <summary>
+    /// Merges namespaced custom tools into <paramref name="pipeline"/> (or strips when inactive): every
+    /// <see cref="DysonCustomMcpIncludeMode.Include"/> server, plus the Discover servers in
+    /// <paramref name="discoveredServerIds"/> (the owning session's active discoveries; null = none).
+    /// </summary>
+    public void ApplyToPipeline(DysonMcpPipeline pipeline, IReadOnlySet<string>? discoveredServerIds = null)
     {
         ArgumentNullException.ThrowIfNull(pipeline);
         StripOwnTools(pipeline);
@@ -127,7 +160,11 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         {
             foreach (var slot in _servers.Values)
             {
-                if (slot.Client is null || slot.Disabled)
+                if (!slot.IsConnected || slot.Disabled)
+                    continue;
+
+                if (slot.Config.IncludeMode != DysonCustomMcpIncludeMode.Include
+                    && discoveredServerIds?.Contains(slot.Config.ServerId) != true)
                     continue;
 
                 foreach (var tool in slot.CatalogTools)
@@ -164,7 +201,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 RebuildStatusesLocked(loaded: [], connectErrors: []);
             }
 
-            ApplyToAllSessions(stripOnly: true);
+            ApplyToAllSessions();
             RaiseChanged();
             return;
         }
@@ -372,26 +409,59 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             RebuildStatusesLocked(loaded.Value, connectErrors);
         }
 
-        ApplyToAllSessions(stripOnly: false);
+        ApplyToAllSessions();
         RaiseChanged();
     }
 
-    private void ApplyToAllSessions(bool stripOnly)
+    internal void ApplyToAllSessions()
     {
         foreach (var session in _sessions.Keys.ToArray())
-        {
-            // Rebuild dynamic precedence deterministically: custom MCP before managed plugin MCP.
-            session.Config.PluginMcpHost?.StripOwnTools(session.McpPipeline);
-            if (stripOnly)
-                StripOwnTools(session.McpPipeline);
-            else
-                ApplyToPipeline(session.McpPipeline);
-            session.Config.PluginMcpHost?.ApplyToPipeline(session.McpPipeline);
-            DysonSessionToolsetBuilder.ApplyDisabledTools(
-                session.McpPipeline,
-                DysonSessionToolsetBuilder.ResolveDisabledTools(session.Config, session.Mode));
+            ReapplyTo(session);
+    }
 
-            session.BumpSystemPromptGeneration();
+    /// <summary>
+    /// Rebuilds the custom/plugin part of one session's catalog from its own active discovered set, re-running
+    /// the structural gates, the denylist and the mode catalog, then bumps the prompt-cache generation.
+    /// </summary>
+    internal void ReapplyTo(DysonAgentSession session)
+    {
+        ReapplyPipeline(session);
+        session.BumpSystemPromptGeneration();
+    }
+
+    private void ReapplyPipeline(DysonAgentSession session)
+    {
+        // Rebuild dynamic precedence deterministically: custom MCP before managed plugin MCP.
+        session.Config.PluginMcpHost?.StripOwnTools(session.McpPipeline);
+        StripOwnTools(session.McpPipeline);
+        DysonSessionToolsetBuilder.ReapplyDisabledTools(
+            session.McpPipeline,
+            session.Config,
+            session.Mode,
+            session.ResolveModelSlugId(),
+            session.DiscoveredCustomMcpServerIds);
+    }
+
+    /// <summary>Test seam: registers a server slot (no client) with its tools and status, as if connected.</summary>
+    internal void SetSlotForTest(
+        DysonCustomMcpServerConfig config,
+        IReadOnlyList<DysonMcpTool> tools,
+        bool connected = true,
+        string? lastError = null)
+    {
+        lock (_gate)
+        {
+            _servers[config.ServerId] = new ServerSlot
+            {
+                Config = config,
+                Disabled = config.Disabled,
+                ConnectedForTest = connected && !config.Disabled,
+                LastError = lastError,
+                CatalogTools = [.. tools],
+            };
+            foreach (var tool in tools)
+                _toolMap.TryAdd(config.ServerId, tool.Name[(tool.Name.IndexOf("__", StringComparison.Ordinal) + 2)..], tool.Name, reservedNames: null);
+            RebuildStatusesLocked([.. _servers.Values.Select(s => s.Config)], connectErrors: []);
         }
     }
 
@@ -410,7 +480,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 state = DysonCustomMcpServerConnectionState.Disabled;
             else if (!string.IsNullOrEmpty(err))
                 state = DysonCustomMcpServerConnectionState.Error;
-            else if (slot?.Client is not null)
+            else if (slot?.IsConnected == true)
                 state = DysonCustomMcpServerConnectionState.Connected;
             else
                 state = DysonCustomMcpServerConnectionState.Disconnected;
@@ -421,6 +491,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 Transport = config.Transport,
                 State = state,
                 Disabled = config.Disabled,
+                IncludeMode = config.IncludeMode,
                 ToolCount = slot?.CatalogTools.Count ?? 0,
                 LastError = err,
             });
@@ -486,6 +557,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     {
         public DysonCustomMcpServerConfig Config { get; init; } = null!;
         public McpClient? Client { get; set; }
+        public bool ConnectedForTest { get; init; }
+        public bool IsConnected => Client is not null || ConnectedForTest;
         public bool Disabled { get; init; }
         public string? LastError { get; init; }
         public List<DysonMcpTool> CatalogTools { get; init; } = [];

@@ -8,6 +8,19 @@ public enum DysonCustomMcpTransportKind
     HttpSse = 3,
 }
 
+/// <summary>
+/// How a server's tools reach a session's catalog. Member names are the wire strings of the
+/// <c>includeMode</c> key. <see cref="Discover"/> is the default; only the exact string <c>"Include"</c> opts in.
+/// </summary>
+public enum DysonCustomMcpIncludeMode
+{
+    /// <summary>Tools stay out of the catalog until a session calls <c>DiscoverCustomMcp</c>.</summary>
+    Discover = 0,
+
+    /// <summary>Tools are in every session catalog that mode/policy/server state permit.</summary>
+    Include = 1,
+}
+
 /// <summary>Parsed + env-expanded custom MCP server config from <c>.dyson/mcp/{serverId}.json</c>.</summary>
 public sealed class DysonCustomMcpServerConfig
 {
@@ -16,6 +29,8 @@ public sealed class DysonCustomMcpServerConfig
     public DysonCustomMcpTransportKind Transport { get; init; }
 
     public bool Disabled { get; init; }
+
+    public DysonCustomMcpIncludeMode IncludeMode { get; init; } = DysonCustomMcpIncludeMode.Discover;
 
     /// <summary>Raw JSON text as stored on disk (before expansion), for the settings editor.</summary>
     public string RawJson { get; init; } = "{}";

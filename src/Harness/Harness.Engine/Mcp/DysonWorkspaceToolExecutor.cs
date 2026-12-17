@@ -145,7 +145,8 @@ public sealed partial class DysonWorkspaceToolExecutor
                 call,
                 $"Tool '{call.ToolName}' is not available in this session's catalog " +
                 "(disabled by agent-mode policy or structural gate)." +
-                CatalogMissHint(call.ToolName));
+                CatalogMissHint(call.ToolName) +
+                CustomMcpDiscoveryHint(call.ToolName));
         }
 
         try
@@ -160,6 +161,8 @@ public sealed partial class DysonWorkspaceToolExecutor
 
             return call.ToolName switch
             {
+                "ListCustomMcps" => ListCustomMcps(call),
+                "DiscoverCustomMcp" => DiscoverCustomMcp(call),
                 "RenameSession" => await RenameSessionAsync(call, cancellationToken).ConfigureAwait(false),
                 "GetDateTime" => await GetDateTimeAsync(call, cancellationToken).ConfigureAwait(false),
                 "GetOpenRulesConfig" => await GetOpenRulesConfigAsync(call, cancellationToken).ConfigureAwait(false),

@@ -139,11 +139,61 @@ public abstract class DysonAgentSession
         McpPipeline.ConfigureInterAgentTools(0);
         DysonSessionToolsetBuilder.OmitSubmitSubagentReport(McpPipeline);
         DysonSessionToolsetBuilder.ReapplyDisabledTools(
-            McpPipeline, Config, Mode, ResolveModelSlugId());
+            McpPipeline, Config, Mode, ResolveModelSlugId(), DiscoveredCustomMcpServerIds);
     }
 
-    private Guid? ResolveModelSlugId() =>
+    internal Guid? ResolveModelSlugId() =>
         Provider is OpenAiCompatibleAgentProvider oai ? oai.SlugId : null;
+
+    // Per-session (children share the parent's Config, so this cannot live there): runtime only, never persisted.
+    // _pending holds this round's DiscoverCustomMcp calls; they join _discovered at the next provider-request
+    // boundary so the request's tools[] and the executor gate (both read McpPipeline) can never disagree mid-round.
+    private readonly object _customMcpDiscoveryGate = new();
+    private readonly HashSet<string> _discoveredCustomMcps = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingCustomMcps = new(StringComparer.Ordinal);
+
+    /// <summary>Active-only snapshot of custom MCP server ids this session discovered (pending ones excluded).</summary>
+    public IReadOnlySet<string> DiscoveredCustomMcpServerIds
+    {
+        get
+        {
+            lock (_customMcpDiscoveryGate)
+                return new HashSet<string>(_discoveredCustomMcps, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>True when the id is active or queued for the next request boundary (what <c>ListCustomMcps</c> reports).</summary>
+    internal bool IsCustomMcpDiscovered(string serverId)
+    {
+        lock (_customMcpDiscoveryGate)
+            return _discoveredCustomMcps.Contains(serverId) || _pendingCustomMcps.Contains(serverId);
+    }
+
+    /// <summary>Queues a discovery for the next request boundary. True only when the id was in neither set.</summary>
+    internal bool RequestCustomMcpDiscovery(string serverId)
+    {
+        lock (_customMcpDiscoveryGate)
+            return !_discoveredCustomMcps.Contains(serverId) && _pendingCustomMcps.Add(serverId);
+    }
+
+    /// <summary>
+    /// Provider-request boundary: promotes queued discoveries and rebuilds this session's custom catalog once.
+    /// True when anything was promoted.
+    /// </summary>
+    protected internal bool ApplyPendingCustomMcpDiscovery()
+    {
+        lock (_customMcpDiscoveryGate)
+        {
+            if (_pendingCustomMcps.Count == 0)
+                return false;
+
+            _discoveredCustomMcps.UnionWith(_pendingCustomMcps);
+            _pendingCustomMcps.Clear();
+        }
+
+        Config.CustomMcpHost?.ReapplyTo(this);
+        return true;
+    }
 
     /// <summary>0 = root, 1 = direct child of root, 2+ = deeper.</summary>
     public int ComputeDepth()
@@ -521,7 +571,8 @@ public abstract class DysonAgentSession
             Mode,
             interAgentDepth: ComputeDepth(),
             omitRootTaskCompletionTools: Parent is not null,
-            modelSlugId: ResolveModelSlugId());
+            modelSlugId: ResolveModelSlugId(),
+            discoveredCustomMcps: DiscoveredCustomMcpServerIds);
         SystemPrompt = ComposeSystemPrompt(prompt.Value);
         SystemPromptGeneration++;
         AppendLog($"mode → {Mode} (system prompt + toolset rebuilt)");
@@ -573,7 +624,8 @@ public abstract class DysonAgentSession
             Mode,
             interAgentDepth: ComputeDepth(),
             omitRootTaskCompletionTools: Parent is not null,
-            modelSlugId: ResolveModelSlugId());
+            modelSlugId: ResolveModelSlugId(),
+            discoveredCustomMcps: DiscoveredCustomMcpServerIds);
         SystemPrompt = ComposeSystemPrompt(prompt.Value);
         SystemPromptGeneration++;
         AppendLog(voice is null ? "voice mode off" : "voice mode on");
@@ -1055,7 +1107,8 @@ public abstract class DysonAgentSession
         DysonSessionToolsetBuilder.OmitRootTaskCompletionTools(child.McpPipeline);
         child.McpPipeline.ConfigureInterAgentTools(child.ComputeDepth());
         DysonSessionToolsetBuilder.ReapplyDisabledTools(
-            child.McpPipeline, child.Config, child.Mode, child.ResolveModelSlugId());
+            child.McpPipeline, child.Config, child.Mode, child.ResolveModelSlugId(),
+            child.DiscoveredCustomMcpServerIds);
         child.Config.CustomMcpHost?.AttachSession(child);
         child.Config.PluginMcpHost?.AttachSession(child);
     }

@@ -1,0 +1,11 @@
+/* Per-server include-mode picker in the MCP servers list (sits next to the On toggle). */
+.workdir-settings-include-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+}
+
+.workdir-settings-include-mode__label {
+    color: var(--text-dim);
+}

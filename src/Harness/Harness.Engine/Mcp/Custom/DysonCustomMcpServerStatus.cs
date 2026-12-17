@@ -16,6 +16,7 @@ public sealed class DysonCustomMcpServerStatus
     public DysonCustomMcpTransportKind Transport { get; init; }
     public DysonCustomMcpServerConnectionState State { get; init; }
     public bool Disabled { get; init; }
+    public DysonCustomMcpIncludeMode IncludeMode { get; init; } = DysonCustomMcpIncludeMode.Discover;
     public int ToolCount { get; init; }
     public string? LastError { get; init; }
 }
