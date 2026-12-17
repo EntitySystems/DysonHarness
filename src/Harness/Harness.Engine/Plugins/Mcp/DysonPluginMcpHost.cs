@@ -37,7 +37,7 @@ public sealed class DysonPluginMcpHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         _sessions[session] = 0;
-        ApplyToPipeline(session.McpPipeline);
+        ReapplyPipeline(session);
     }
 
     public void DetachSession(DysonAgentSession session)
@@ -475,13 +475,23 @@ public sealed class DysonPluginMcpHost : IAsyncDisposable
     {
         foreach (var session in _sessions.Keys.ToArray())
         {
-            session.Config.CustomMcpHost?.ApplyToPipeline(session.McpPipeline, session.DiscoveredCustomMcpServerIds);
-            ApplyToPipeline(session.McpPipeline);
-            DysonSessionToolsetBuilder.ApplyDisabledTools(
-                session.McpPipeline,
-                DysonSessionToolsetBuilder.ResolveDisabledTools(session.Config, session.Mode));
+            ReapplyPipeline(session);
             session.BumpSystemPromptGeneration();
         }
+    }
+
+    // Same path as DysonCustomMcpHost.ReapplyPipeline: custom (session's discovered set) → plugin → gates →
+    // denylist → mode catalog, so a plugin refresh/attach never widens a Meta Agent / voice catalog.
+    private void ReapplyPipeline(DysonAgentSession session)
+    {
+        StripOwnTools(session.McpPipeline);
+        session.Config.CustomMcpHost?.StripOwnTools(session.McpPipeline);
+        DysonSessionToolsetBuilder.ReapplyDisabledTools(
+            session.McpPipeline,
+            session.Config,
+            session.Mode,
+            session.ResolveModelSlugId(),
+            session.DiscoveredCustomMcpServerIds);
     }
 
     private void RemoveToolsLocked(ServerKey key)

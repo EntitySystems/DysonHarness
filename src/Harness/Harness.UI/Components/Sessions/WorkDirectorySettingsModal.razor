@@ -198,7 +198,7 @@
                                                          SectionLabel="Include mode"
                                                          TriggerAriaLabel="Include mode"
                                                          Disabled="@(Busy || !_mcpActive)"
-                                                         OnPick="value => OnServerIncludeModePickedAsync(status.ServerId, status.IncludeMode, value)" />
+                                                         OnPick="value => OnServerIncludeModePickedAsync(status.ServerId, value)" />
                                         </span>
                                         <button type="button"
                                                 class="btn btn-ghost btn-sm"
@@ -499,7 +499,7 @@
         // Watcher drives refresh.
     }
 
-    private async Task OnServerIncludeModePickedAsync(string serverId, DysonCustomMcpIncludeMode current, string? value)
+    private async Task OnServerIncludeModePickedAsync(string serverId, string? value)
     {
         if (WorkDirectory is null)
             return;
@@ -511,7 +511,9 @@
             "Discover" => DysonCustomMcpIncludeMode.Discover,
             _ => null,
         };
-        if (mode is not { } next || next == current)
+        // No "unchanged" short-circuit: the row may still show the old mode until the watcher refresh lands,
+        // and SetIncludeModeAsync is idempotent.
+        if (mode is not { } next)
             return;
 
         _error = null;

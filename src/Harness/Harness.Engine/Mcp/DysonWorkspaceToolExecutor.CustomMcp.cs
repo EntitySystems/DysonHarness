@@ -89,7 +89,7 @@ public sealed partial class DysonWorkspaceToolExecutor
             ["name"] = id,
             ["includeMode"] = (include ? DysonCustomMcpIncludeMode.Include : DysonCustomMcpIncludeMode.Discover).ToString(),
             ["added"] = added,
-            ["availableFrom"] = "next model round",
+            ["availableFrom"] = include || _session.DiscoveredCustomMcpServerIds.Contains(id) ? "now" : "next model round",
             ["tools"] = tools,
         };
         if (include)

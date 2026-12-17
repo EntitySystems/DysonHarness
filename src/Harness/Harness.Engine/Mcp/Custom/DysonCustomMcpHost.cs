@@ -197,6 +197,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             await DisconnectAllAsync().ConfigureAwait(false);
             lock (_gate)
             {
+                StripFromAllSessionsLocked();
                 _toolMap.Clear();
                 RebuildStatusesLocked(loaded: [], connectErrors: []);
             }
@@ -402,6 +403,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
         lock (_gate)
         {
+            StripFromAllSessionsLocked();
             _toolMap.Clear();
             foreach (var (catalog, pair) in newMap.ByCatalog)
                 _toolMap.TryAdd(pair.ServerId, pair.RemoteName, catalog, reservedNames: null);
@@ -411,6 +413,14 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
         ApplyToAllSessions();
         RaiseChanged();
+    }
+
+    // StripOwnTools reads the current map, so names of removed servers/tools must leave pipelines before the
+    // map is cleared or replaced; ApplyToAllSessions then re-adds the current set.
+    private void StripFromAllSessionsLocked()
+    {
+        foreach (var session in _sessions.Keys.ToArray())
+            StripOwnTools(session.McpPipeline);
     }
 
     internal void ApplyToAllSessions()
@@ -429,6 +439,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         session.BumpSystemPromptGeneration();
     }
 
+    // ponytail: McpPipeline.Tools is a plain Dictionary written here from refresh threads and from the session's
+    // own request boundary, unsynchronized (pre-existing race, plan 554 §12). Upgrade: per-session pipeline lock or
+    // build-then-swap.
     private void ReapplyPipeline(DysonAgentSession session)
     {
         // Rebuild dynamic precedence deterministically: custom MCP before managed plugin MCP.

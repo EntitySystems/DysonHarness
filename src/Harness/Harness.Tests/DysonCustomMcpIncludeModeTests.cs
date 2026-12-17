@@ -617,6 +617,60 @@ public sealed class DysonCustomMcpIncludeModeTests
         Assert.DoesNotContain("DiscoverCustomMcp", DysonSessionToolsetBuilder.BuildInitial(noHost, DysonAgentModes.Work).Tools.Keys);
     }
 
+    // ---- Bug review regressions ---------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task PluginHostAttachAndRefresh_ReRunTheModeCatalog_AndKeepIncludeToolsOutOfMetaAgent()
+    {
+        using var fx = new Fx();
+        fx.Add("inc", "Include", "a");
+        await using var plugins = new DysonPluginMcpHost();
+        fx.Config.PluginMcpHost = plugins;
+        using var http = new HttpClient();
+        var meta = fx.Session(http, DysonAgentModes.MetaAgent);
+        var before = meta.McpPipeline.Tools.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray();
+        Assert.DoesNotContain("inc__a", before);
+
+        plugins.AttachSession(meta);
+        Assert.Equal(before, meta.McpPipeline.Tools.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+
+        var refreshed = await plugins.RefreshAsync(new DysonEffectivePluginCatalog { ActiveContributions = [] });
+        Assert.True(refreshed.IsSuccess, refreshed.IsError ? refreshed.Error : "");
+        Assert.Equal(before, meta.McpPipeline.Tools.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task RefreshWithMcpInactive_StripsToolsFromTheOldMap()
+    {
+        using var fx = new Fx();
+        fx.Add("srv", "Include", "t");
+        using var http = new HttpClient();
+        var session = fx.Session(http);
+        Assert.Contains("srv__t", session.McpPipeline.Tools.Keys);
+
+        Assert.True(fx.Host.SetMcpActive(false).IsSuccess);
+        await fx.Host.RefreshAsync();
+
+        Assert.DoesNotContain("srv__t", session.McpPipeline.Tools.Keys);
+        Assert.False(fx.Host.IsCustomTool("srv__t"));
+    }
+
+    [Fact]
+    public async Task Discover_AvailableFrom_IsNow_OnceActive()
+    {
+        using var fx = new Fx();
+        fx.Add("disc", "Discover", "b");
+        using var http = new HttpClient();
+        var session = fx.Session(http);
+        await DiscoverAsync(fx, session);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, fx.Root, http);
+
+        var again = JsonNode.Parse((await executor.ExecuteAsync(Call("DiscoverCustomMcp", """{"mcpName":"disc"}"""))).Content)!;
+
+        Assert.False(again["added"]!.GetValue<bool>());
+        Assert.Equal("now", again["availableFrom"]!.GetValue<string>());
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private static async Task DiscoverAsync(Fx fx, OpenAiCompatibleAgentSession session, string id = "disc")
