@@ -390,7 +390,8 @@ private fun ConversationRoute(
     val unavailableText = stringResource(R.string.a2ui_feature_unavailable)
     val offlineText = stringResource(R.string.share_error_offline)
     val agentTree = ((meta?.state?.agents) as? Loadable.Ready)?.value.orEmpty()
-    // (turnId, surface) -> context; the HUD has no questionId, so it is never question-bound.
+    // (turnId, surface) -> context. The HUD has no questionId, so it is never question-bound itself; its QuestionSlot cards still
+    // answer through onCardAction (C35 under the card's surface id), with busy/error keyed by the HUD turn id like any chat surface.
     val a2uiCtx: ((String, JsonObject?) -> A2uiContext)? = if (a2uiMedia == null) null else { turnId, surface ->
         val binding = surface?.let { a2uiBinding(it, state.turns) }
         val surfaceId = (surface?.get("surfaceId") as? JsonPrimitive)?.contentOrNull.orEmpty()

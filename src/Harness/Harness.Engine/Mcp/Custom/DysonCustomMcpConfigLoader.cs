@@ -8,6 +8,7 @@ namespace DysonHarness;
 public static partial class DysonCustomMcpConfigLoader
 {
     public const string RelativeDirectory = ".dyson/mcp";
+    public const string IncludeModeKey = "includeMode";
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex ServerIdRegex();
@@ -125,6 +126,10 @@ public static partial class DysonCustomMcpConfigLoader
 
         var disabled = obj["disabled"] is JsonValue dv && dv.TryGetValue<bool>(out var d) && d;
 
+        var includeMode = ParseIncludeMode(obj[IncludeModeKey]);
+        if (includeMode.IsError)
+            return Result<DysonCustomMcpServerConfig, string>.AsError(includeMode.Error);
+
         string? envFile = obj["envFile"]?.GetValue<string>();
         var fileEnvResult = DysonCustomMcpEnv.LoadEnvFile(workRoot, envFile);
         if (fileEnvResult.IsError)
@@ -169,6 +174,7 @@ public static partial class DysonCustomMcpConfigLoader
             ServerId = serverId.Trim(),
             Transport = transport.Value,
             Disabled = disabled,
+            IncludeMode = includeMode.Value,
             RawJson = rawJson,
             Command = expandedCommand?.Trim(),
             Args = args,
@@ -313,11 +319,65 @@ public static partial class DysonCustomMcpConfigLoader
     }
 
     /// <summary>Sets or clears the <c>disabled</c> flag without blocking the caller on disk.</summary>
-    public static async Task<VoidResult<string>> SetDisabledAsync(
+    public static Task<VoidResult<string>> SetDisabledAsync(
         string workRoot,
         string serverId,
         bool disabled,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PatchAsync(
+            workRoot,
+            serverId,
+            obj =>
+            {
+                if (disabled)
+                    obj["disabled"] = true;
+                else
+                    obj.Remove("disabled");
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// Writes <c>"includeMode": "Include"</c> or (Discover, the default) removes the key, keeping every other key.
+    /// </summary>
+    public static Task<VoidResult<string>> SetIncludeModeAsync(
+        string workRoot,
+        string serverId,
+        DysonCustomMcpIncludeMode mode,
+        CancellationToken cancellationToken = default) =>
+        PatchAsync(
+            workRoot,
+            serverId,
+            obj =>
+            {
+                if (mode == DysonCustomMcpIncludeMode.Include)
+                    obj[IncludeModeKey] = nameof(DysonCustomMcpIncludeMode.Include);
+                else
+                    obj.Remove(IncludeModeKey);
+            },
+            cancellationToken);
+
+    /// <summary>Exact, ordinal, case-sensitive: missing/null = Discover, "Include"/"Discover" = themselves, anything else is an error.</summary>
+    internal static Result<DysonCustomMcpIncludeMode, string> ParseIncludeMode(JsonNode? node)
+    {
+        if (node is null)
+            return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Discover);
+
+        if (node is JsonValue v && v.TryGetValue<string>(out var s))
+        {
+            if (s == nameof(DysonCustomMcpIncludeMode.Include))
+                return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Include);
+            if (s == nameof(DysonCustomMcpIncludeMode.Discover))
+                return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Discover);
+        }
+
+        return Result<DysonCustomMcpIncludeMode, string>.AsError("includeMode must be \"Include\" or \"Discover\".");
+    }
+
+    private static async Task<VoidResult<string>> PatchAsync(
+        string workRoot,
+        string serverId,
+        Action<JsonObject> patch,
+        CancellationToken cancellationToken)
     {
         var idCheck = ValidateServerId(serverId);
         if (idCheck.IsError)
@@ -346,10 +406,7 @@ public static partial class DysonCustomMcpConfigLoader
         if (node is not JsonObject obj)
             return new VoidResult<string>("Server config must be a JSON object.");
 
-        if (disabled)
-            obj["disabled"] = true;
-        else
-            obj.Remove("disabled");
+        patch(obj);
 
         return await WriteAsync(
                 workRoot,

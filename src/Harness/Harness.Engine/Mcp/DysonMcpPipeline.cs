@@ -26,6 +26,9 @@ public sealed class DysonMcpPipeline
         "the output so far plus promotedToLongRunningShell id=<N>. Use that id with ReadLongRunningShellTail / " +
         "WaitForLongRunningShellCompletion / AbortLongRunningShell. Prefer StartLongRunningShell for servers.";
 
+    public const string ListCustomMcpsToolName = "ListCustomMcps";
+    public const string DiscoverCustomMcpToolName = "DiscoverCustomMcp";
+
     public DysonMcpAccessMode AccessMode { get; }
     public Dictionary<string, DysonMcpTool> Tools { get; } = new(StringComparer.Ordinal);
     public DysonMcpAutoReviewProxy? AutoReviewProxy { get; }
@@ -1594,6 +1597,7 @@ public sealed class DysonMcpPipeline
                 "Before submitting: call ListTodos first to see if this session has any pending work; " +
                 "if ListTodos shows pending or ongoing items, complete those via UpdateTodo first, then submit. " +
                 "A successful submit ends this turn — do not call any more tools after it succeeds. " +
+                "Queued automatic harness turns are dropped once it succeeds. " +
                 "Further SubmitSubagentReport calls fail until a new child turn starts " +
                 "(parent TriggerSubagentEvent, harness ShellExited, or any other child PromptHarnessTurnAsync). " +
                 "Same-turn retries still fail. " +
@@ -1693,7 +1697,8 @@ public sealed class DysonMcpPipeline
             Name = "ResumeCurrentTask",
             Description =
                 "After a tool-round soft-pause rethink turn, continue the unfinished task with a fresh tool-round budget. " +
-                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions.",
+                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions. " +
+                "It ends this turn at once; tool calls in later stages are skipped. Call it once, last.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1889,7 +1894,7 @@ public sealed class DysonMcpPipeline
             Name = "RenameSession",
             Description =
                 "Rename the current agent session for the UI/session list. " +
-                "Call only when the harness rename-review mandate asks you to decide, " +
+                "Call when the harness rename-review mandate asks you to decide, when your mode prompt asks for an early rename, " +
                 "or when the user explicitly asks to rename.",
             InputSchemaJson = """
                 {
@@ -2051,6 +2056,37 @@ public sealed class DysonMcpPipeline
         yield return CreateRenderHtmlVisualizationTool(uiTheme);
 
         yield return CreateGenerateImageTool();
+
+        yield return new DysonMcpTool
+        {
+            Name = ListCustomMcpsToolName,
+            Description =
+                "List this work directory's custom MCP servers: name, includeMode (Include = tools already in your catalog; " +
+                "Discover = call DiscoverCustomMcp first), connection state, tool count, and whether this session has discovered it. " +
+                "Never returns config, commands, URLs, headers or secrets.",
+            InputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = DiscoverCustomMcpToolName,
+            Description =
+                "Add the tools of one Discover-mode custom MCP server to this session's catalog and list them. " +
+                "They become callable from your next model round, in this session only (not parent, child or other sessions). " +
+                "Repeat calls are harmless.",
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "mcpName": {
+                      "type": "string",
+                      "description": "Server name from ListCustomMcps (the .dyson/mcp file name without .json)."
+                    }
+                  },
+                  "required": ["mcpName"]
+                }
+                """,
+        };
 
         yield return new DysonMcpTool
         {

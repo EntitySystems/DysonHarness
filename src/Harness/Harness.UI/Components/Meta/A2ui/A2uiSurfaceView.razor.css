@@ -6,6 +6,11 @@
   color: var(--text);
 }
 
+/* Key boundary around the large views; no box of its own (closed modals render nothing, so no flex gap). */
+.a2ui-surface__modals {
+  display: contents;
+}
+
 .a2ui-error {
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-md);

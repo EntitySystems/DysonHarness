@@ -803,6 +803,47 @@ public class DysonRemoteA2uiTests
     }
 
     [Fact]
+    public async Task HUD_wire_carries_embeddedQuestions_and_media_only_for_a_device_and_maps_back()
+    {
+        await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);
+        var question = NewQuestion();
+        f.Root.AppendDisplayInfoTurn("Which?", userQuestion: question);
+        var applied = f.Root.TryApplyA2ui(
+            Parse(Create(
+                DysonMetaHud.SurfaceId,
+                Comp("root", "Column", o => o["children"] = new JsonArray("q", "img", "snd")),
+                Comp("q", "QuestionSlot", o => { o["@catalogId"] = DysonCatalog; o["questionId"] = question.Id.ToString("D"); }),
+                Comp("img", "Image", o => o["path"] = "img.png"),
+                Comp("snd", "AudioPlayer", o => o["path"] = "a.mp3"))),
+            null,
+            null);
+        Assert.False(applied.IsError, applied.IsError ? applied.Error.Message : null);
+
+        var plain = (await f.Facade.GetMetaHudAsync(f.RootId)).Value!;
+        var entry = plain.Surface["embeddedQuestions"]![0]!;
+        Assert.Equal(question.Id.ToString("D"), (string)entry["id"]!);
+        Assert.NotNull(entry["card"]);
+        Assert.Null(plain.Surface["components"]!.AsArray().First(c => (string?)c!["id"] == "img")!["@media"]);
+
+        var hud = (await f.Facade.GetMetaHudAsync(f.RootId, deviceId: Device)).Value!;
+        var comps = hud.Surface["components"]!.AsArray().ToDictionary(c => (string)c!["id"]!, c => c!);
+        Assert.Equal("image", (string)comps["img"]["@media"]!["kind"]!);
+        Assert.Equal("audio", (string)comps["snd"]["@media"]!["kind"]!);
+        Assert.NotNull(hud.Surface["embeddedQuestions"]);
+
+        // The chat card keeps its standalone question; the HUD slot does not hide it.
+        var conversation = (await f.Facade.GetConversationAsync(f.RootId)).Value;
+        Assert.NotNull(conversation.Turns.Single(t => t.AssistantText == "Which?").Question);
+
+        var mapped = DysonRemoteTurnMapper.MapHud(hud)!;
+        Assert.Equal(question.Id, mapped.EmbeddedQuestions[question.Id]!.Id);
+        Assert.Equal(2, mapped.Media.Media.Count);
+        Assert.Equal("image", mapped.Media.Media[DysonRemoteSurfaceMedia.Key("img")].Kind);
+        Assert.Empty(DysonRemoteTurnMapper.MapHud(plain)!.Media.Media);
+        Assert.Same(MetaChatItems.NoEmbeddedQuestions, new DysonRemoteMetaHud(Guid.NewGuid(), mapped.Surface).EmbeddedQuestions);
+    }
+
+    [Fact]
     public async Task Meta_HUD_fixtures_match_engine_output()
     {
         await using var f = await Fixture.StartAsync(DysonAgentModes.MetaAgent);

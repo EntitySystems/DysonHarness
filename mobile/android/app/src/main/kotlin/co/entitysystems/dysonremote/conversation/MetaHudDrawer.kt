@@ -87,7 +87,8 @@ internal fun shouldAutoOpenHud(manual: Boolean, seen: Pair<String, Int>?, now: P
  * itself on a new revision after the first snapshot (so a reload or rotation stays as it was) and never moves focus; in Manual
  * mode only the tab opens it. Nothing renders while [hud] is null, but keep the drawer composed so a clear followed by a
  * re-create counts as new. [loaded]: a null [hud] is a real "no HUD" observation (not "not fetched yet"), so a HUD created later
- * opens the drawer. [ctx] has no question: ActionButton funcs go through its onFunc. The Auto/Manual toggle sits right of the
+ * opens the drawer. [ctx] is never question-bound, but the HUD takes every catalog component: ActionButton funcs go through its
+ * onFunc, QuestionSlot cards answer through its onCardAction (C35), media through its media hooks. The Auto/Manual toggle sits right of the
  * centred tab and only shows while the drawer is open; [onManualChange] persists the per-device choice.
  */
 @Composable

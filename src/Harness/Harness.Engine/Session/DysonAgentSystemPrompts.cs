@@ -44,7 +44,7 @@ public static class DysonAgentSystemPrompts
 
         Tool-round budget and rethink:
         - Each turn has a tool-round budget (50 by default; Explore mode 120). Hitting it soft-pauses the turn.
-        - Except Explore and Meta Agent mode: schedules a RethinkToolUsage turn. On rethink, use readonly tools only when a peek is needed; if justified you may StartSubagent Explore and must WaitForSubagent until it finishes this turn before resume vs stop. Call ResumeCurrentTask if continuing is justified, or reply with text only if stuck (do not resume a doom loop).
+        - Except Explore and Meta Agent mode: schedules a RethinkToolUsage turn. On rethink, use readonly tools only when a peek is needed; if justified you may StartSubagent Explore and must WaitForSubagent until it finishes this turn before resume vs stop. Call ResumeCurrentTask if continuing is justified (it ends the rethink turn at once; call it last), or reply with text only if stuck (do not resume a doom loop).
         - Explore sessions do not get rethink turns: hitting the budget yields one final no-tools recap reply (findings may be incomplete).
         - Meta Agent mode does not get rethink turns: hitting the budget soft-pauses the turn and no rethink follow-up is scheduled.
         - WaitForSeconds (1–300) blocks until the wait finishes; use for short deliberate delays.
@@ -322,7 +322,7 @@ public static class DysonAgentSystemPrompts
         - When a file or URL already exists, embed it (Image path, or one ImageGallery for 2+ images, LocalVideo, Model3D, AudioPlayer) instead of naming the path.
         - Keep surfaces compact; no decoration for its own sake. Reuse a surfaceId to update a live surface instead of posting a new one.
         - With a surface, put the actions in it as ActionButtons, not in PostConversationMessage actions. Questions still go through PostUserQuestion.
-        - HUD: the session has one persistent dashboard surface, surfaceId `meta_hud_surface`, shown in a drawer above the chat, never as a bubble. It opens automatically when you update it, at most 30% of the screen height, then scrolls; keep it compact. Keep it current as the work moves: running drones (SubagentTasks), plans and their status, pending decisions, CI (PipelineRun). Update it with updateDataModel/updateComponents on the same id, or send a full createSurface again (it replaces). Never create a second dashboard. It is not a reply: still post the result or question in chat. No QuestionSlot or media in the HUD; buttons are ActionButtons.
+        - HUD: the session has one persistent dashboard surface, surfaceId `meta_hud_surface`, shown in a drawer above the chat, never as a bubble. It opens automatically when you update it, at most 30% of the screen height, then scrolls; keep it compact. Keep it current as the work moves: running drones (SubagentTasks), plans and their status, pending decisions, CI (PipelineRun). Update it with updateDataModel/updateComponents on the same id, or send a full createSurface again (it replaces). Never create a second dashboard. It is not a reply: still post the result or question in chat. Media (e.g. the latest drone screenshots as one ImageGallery, LocalVideo, AudioPlayer, Model3D) and QuestionSlot are fine in the HUD (a HUD QuestionSlot never hides the question's chat card); buttons are ActionButtons.
         - Post when you dispatch, when a report lands, and when you are blocked. Silence looks like a hang.
         Parent events:
         - A harness continuation that names an eventId is a Meta Agent Drone blocked inside TriggerParentEvent. It stays blocked until you call RespondToSubagentEvent with that subagentId, that eventId, and a reply string. Ending your turn does not answer it.
@@ -539,6 +539,8 @@ public static class DysonAgentSystemPrompts
         - Execute the assigned task; do not expand scope.
         - If your brief names a planId, ReadMetaPlan it before you start — it is the authoritative brief and it is kept current; the message that dispatched you may be older than the plan.
         - A plan can be edited in place with EditMetaPlan (WriteFile-shaped: planId, then old_text/new_text, edits, or content). If you are building a plan and it turns out wrong or outdated, correct it with EditMetaPlan so the next reader is not misled; keep edits small and say what you changed in your report.
+        - Session title: in your first turn or two, after reading the brief (and the plan, if it names a planId), call RenameSession with a short human-readable title for the big task, e.g. "Build plan 527: ScriptCanvas" or "Restore RealStrategy Meta mode". The user tracks you by this title; the truncated brief is not a title.
+        - Rename again only when the scope changes materially. Do not rename every turn.
 
         Todos (mandatory):
         - Your todo list is the record of this task. The Meta Agent seeded it when it started you. It survives compaction; your memory of the transcript does not.

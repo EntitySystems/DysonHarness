@@ -158,6 +158,9 @@
                             Add
                         </button>
                     </div>
+                    <p class="workdir-settings-section__hint">
+                        Discover is the default. Servers stay connected, but their tools are hidden until a session calls DiscoverCustomMcp. Choose Include to make tools available automatically.
+                    </p>
 
                     @if (_statuses.Count == 0 && !_adding)
                     {
@@ -187,6 +190,16 @@
                                                    @onchange="e => OnServerEnabledChangedAsync(status.ServerId, e)" />
                                             <span>On</span>
                                         </label>
+                                        <span class="workdir-settings-include-mode">
+                                            <span class="workdir-settings-include-mode__label">Include mode</span>
+                                            <PopupPicker Options="McpIncludeModeOptions"
+                                                         Value="@status.IncludeMode.ToString()"
+                                                         ShowEmpty="false"
+                                                         SectionLabel="Include mode"
+                                                         TriggerAriaLabel="Include mode"
+                                                         Disabled="@(Busy || !_mcpActive)"
+                                                         OnPick="value => OnServerIncludeModePickedAsync(status.ServerId, value)" />
+                                        </span>
                                         <button type="button"
                                                 class="btn btn-ghost btn-sm"
                                                 disabled="@(Busy || !_mcpActive || status.Disabled)"
@@ -270,6 +283,12 @@
     [
         new(DysonOpenRulesModes.AutoInclude, "Always include"),
         new(DysonOpenRulesModes.AgentOptional, "On demand"),
+    ];
+
+    private static readonly IReadOnlyList<PopupPicker.PopupPickerOption> McpIncludeModeOptions =
+    [
+        new("Include", "Include"),
+        new("Discover", "Discover"),
     ];
 
     private const string DefaultStubJson =
@@ -475,6 +494,31 @@
 
         var result = await DysonCustomMcpConfigLoader.SetDisabledAsync(
             WorkDirectory.AbsolutePath, serverId, disabled: !enabled);
+        if (result.IsError)
+            _error = result.Error;
+        // Watcher drives refresh.
+    }
+
+    private async Task OnServerIncludeModePickedAsync(string serverId, string? value)
+    {
+        if (WorkDirectory is null)
+            return;
+
+        // Explicit switch: Enum.TryParse would accept "1" or "discover".
+        DysonCustomMcpIncludeMode? mode = value switch
+        {
+            "Include" => DysonCustomMcpIncludeMode.Include,
+            "Discover" => DysonCustomMcpIncludeMode.Discover,
+            _ => null,
+        };
+        // No "unchanged" short-circuit: the row may still show the old mode until the watcher refresh lands,
+        // and SetIncludeModeAsync is idempotent.
+        if (mode is not { } next)
+            return;
+
+        _error = null;
+        var result = await DysonCustomMcpConfigLoader.SetIncludeModeAsync(
+            WorkDirectory.AbsolutePath, serverId, next);
         if (result.IsError)
             _error = result.Error;
         // Watcher drives refresh.

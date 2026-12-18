@@ -36,10 +36,9 @@ public sealed partial class DysonRemoteSessionFacade
     /// The wire surface: the <see cref="DysonA2uiSurfaceSerializer"/> shape plus <c>embeddedQuestions</c> (the QuestionSlot
     /// targets; a withdrawn or unknown question is <c>{id, withdrawn:true}</c>).
     /// </summary>
-    internal static JsonObject A2uiToJson(DysonA2uiSurface surface, DysonA2uiFeedProjection projection)
+    internal static JsonObject A2uiToJson(DysonA2uiSurface surface, IReadOnlyDictionary<Guid, DysonUserQuestion?> embedded)
     {
         var json = (JsonObject)JsonNode.Parse(DysonA2uiSurfaceSerializer.Serialize(surface)!)!;
-        var embedded = projection.EmbeddedFor(surface);
         if (embedded.Count == 0)
             return json;
 

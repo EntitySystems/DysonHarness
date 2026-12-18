@@ -602,7 +602,12 @@ public sealed partial class DysonSessionRuntime
                     var requeued = EnqueuePrompt(session.PersistenceId, entry.Turn, entry.FilePaths, atHead: true);
                     if (requeued.IsError)
                     {
-                        CompleteVoiceTurn(entry.Turn.Id, VoidResult<string>.AsError(requeued.Error));
+                        // A reported session refusing the stale turn is not a user-visible failure.
+                        CompleteVoiceTurn(
+                            entry.Turn.Id,
+                            requeued.Error == ReportAcceptedDroppedError
+                                ? VoidResult<string>.Success
+                                : VoidResult<string>.AsError(requeued.Error));
                         continue;
                     }
 
@@ -635,5 +640,7 @@ public sealed partial class DysonSessionRuntime
 
     private static bool IsPromptControl(VoidResult<string> result) =>
         result.IsError
-        && (result.Error == PromptSupersededError || result.Error == PromptDeferredError);
+        && (result.Error == PromptSupersededError
+            || result.Error == PromptDeferredError
+            || result.Error == ReportAcceptedDroppedError);
 }

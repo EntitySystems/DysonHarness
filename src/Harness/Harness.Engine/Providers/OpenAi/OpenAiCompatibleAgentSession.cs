@@ -121,6 +121,9 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
             "SubmitSubagentReport" =>
                 "# Report accepted\n\n" +
                 "SubmitSubagentReport was accepted; this turn ends.",
+            "ResumeCurrentTask" =>
+                "# Resuming task\n\n" +
+                "ResumeCurrentTask was called; this turn ends. A continuation turn with the provided instructions will run next.",
             _ =>
                 "# Turn ended\n\n" +
                 "An end-turn tool was called; this turn ends.",
@@ -722,6 +725,11 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         ArgumentNullException.ThrowIfNull(turn);
         ArgumentNullException.ThrowIfNull(filePaths);
 
+        // Shared start choke point (host FIFO, runtime FIFO, KickOff, interrupt-queue turns): a stale automatic
+        // turn after an accepted report never starts, so it cannot reopen the reported child (plan 552).
+        if (!TryAdmitTurnStart(turn))
+            return VoidResult<string>.Success;
+
         // A child turn the host runs (report processing, queued continuations) has no KickOff CTS.
         // Attach a linked one so StopSubagent / inject cancel it and liveness sees it as busy.
         CancellationTokenSource? hostRunCts = null;
@@ -810,10 +818,11 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
             return result;
         }
 
-        // The paused path skips CanCompact: a turn that submitted a report never summarizes (plan 487).
+        // The paused path skips CanCompact: an exempt turn (it started a report, plan 487, or it is a rethink
+        // turn, plan 552) never summarizes. A rethink turn never records a trip, so it is never paused.
         if (!turn.CanTriggerSummarize)
         {
-            AppendLog("compaction: skipped, turn submitted a report (pending trip kept)");
+            AppendLog("compaction: skipped, turn is exempt (report or rethink); pending trip kept");
             return result;
         }
 
@@ -1497,6 +1506,9 @@ public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
         DysonAgentTurn turn,
         List<OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound>? inFlight)
     {
+        // Same boundary: a DiscoverCustomMcp from the previous round lands before the builder reads McpPipeline.
+        ApplyPendingCustomMcpDiscovery();
+
         var previousSource = OpenAiProvider.ReasoningSourceTag;
         if (!ApplyPendingModel())
             return false;
