@@ -533,6 +533,9 @@ internal static class DysonExtensionToolCallGuard
         if (path[0] == '~' || path.Contains('\0'))
             return false;
         // UNC shares and \\?\ / \\.\ device paths, in either slash form; \x is root-relative on Windows.
+        // ponytail: host-independent on purpose, so free text starting with '\' (regex "\d+") or "a:b" is rejected on Linux
+        // too, as it already was on Windows. Ceiling: such queries need another leading character. Backslash redaction of
+        // relative "otherId\x" output is likewise not covered (RelativeTail excludes '\' to keep JSON escapes intact).
         if (path[0] == '\\' || path.Length >= 2 && path[0] == '/' && path[1] == '/')
             return false;
 
