@@ -188,6 +188,19 @@ window.dysonComposer = {
     });
   },
 
+  /** True when pasting pasteLength chars over a selection would leave the box longer than max (UTF-16 units). */
+  pasteOverflows: function (boxLength, selectedLength, pasteLength, max) {
+    return max > 0 && boxLength - selectedLength + pasteLength > max;
+  },
+
+  /**
+   * True when the box value would exceed maxBytes as the UTF-8 JSON string oninput sends to the
+   * circuit (the Blazor hub drops messages over 32 KB). CJK is 3 bytes per char, so 20,000 chars is not enough.
+   */
+  pasteOverflowsBytes: function (value, maxBytes) {
+    return maxBytes > 0 && new TextEncoder().encode(JSON.stringify(value)).length > maxBytes;
+  },
+
   openFileInput: function (shell) {
     if (!shell) return;
     var input = shell.querySelector(".composer-attach__input");
@@ -197,11 +210,16 @@ window.dysonComposer = {
   /**
    * Paste/drop → hidden InputFile (Blazor OpenReadStream), not base64 hub interop.
    * Capture-phase dragover/drop so textarea never triggers browser navigation.
+   * options.maxPasteChars: a text paste that would leave the textarea longer than this is not
+   * inserted; it goes through the same InputFile as a text/plain File named options.pasteFileName.
    */
-  attachFileCapture: function (el, dotNetRef) {
+  attachFileCapture: function (el, dotNetRef, options) {
     if (!el || el._dysonImageCapture || !dotNetRef) return;
     el._dysonImageCapture = true;
     el._dysonImageDotNet = dotNetRef;
+    var pasteMax = options && options.maxPasteChars > 0 ? options.maxPasteChars : 0;
+    var pasteMaxBytes = options && options.maxPasteBytes > 0 ? options.maxPasteBytes : 0;
+    var pasteName = (options && options.pasteFileName) || "__dyson-long-paste__.txt";
 
     function hasFilePayload(dt) {
       if (!dt || !dt.types) return false;
@@ -213,7 +231,7 @@ window.dysonComposer = {
 
     function forwardFilesToInput(fileList) {
       var input = el.querySelector(".composer-attach__input");
-      if (!input || !fileList || !fileList.length) return;
+      if (!input || input.disabled || !fileList || !fileList.length) return;
       var dt = new DataTransfer();
       for (var i = 0; i < fileList.length; i++)
         dt.items.add(fileList[i]);
@@ -222,7 +240,8 @@ window.dysonComposer = {
     }
 
     el._dysonPaste = function (e) {
-      var items = e.clipboardData && e.clipboardData.items;
+      var cd = e.clipboardData;
+      var items = cd && cd.items;
       if (!items) return;
       var dt = new DataTransfer();
       for (var i = 0; i < items.length; i++) {
@@ -232,10 +251,30 @@ window.dysonComposer = {
         if (!file) continue;
         dt.items.add(file);
       }
-      if (!dt.files.length) return;
+      if (dt.files.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        forwardFilesToInput(dt.files);
+        return;
+      }
+
+      // Long text paste: leave the box as it is and upload the text instead. Blob encodes UTF-8
+      // and keeps line endings; the clipboard is untouched, so a failed save loses nothing.
+      var ta = e.target;
+      if (!pasteMax || !ta || ta.tagName !== "TEXTAREA") return;
+      var input = el.querySelector(".composer-attach__input");
+      if (!input || input.disabled) return; // nowhere to upload: paste as before
+      var text = cd.getData("text/plain");
+      if (!text) return;
+      // The textarea stores CRLF as LF, so count what it would hold; the file keeps the original text.
+      var inserted = text.replace(/\r\n?/g, "\n");
+      var start = ta.selectionStart || 0, end = ta.selectionEnd || 0;
+      var overflow = window.dysonComposer.pasteOverflows(ta.value.length, Math.max(0, end - start), inserted.length, pasteMax)
+        || window.dysonComposer.pasteOverflowsBytes(ta.value.slice(0, start) + inserted + ta.value.slice(end), pasteMaxBytes);
+      if (!overflow) return;
       e.preventDefault();
       e.stopPropagation();
-      forwardFilesToInput(dt.files);
+      forwardFilesToInput([new File([text], pasteName, { type: "text/plain" })]);
     };
 
     el._dysonDragOver = function (e) {
@@ -269,8 +308,8 @@ window.dysonComposer = {
   },
 
   /** Alias for existing Blazor call sites. */
-  attachImageCapture: function (el, dotNetRef) {
-    return this.attachFileCapture(el, dotNetRef);
+  attachImageCapture: function (el, dotNetRef, options) {
+    return this.attachFileCapture(el, dotNetRef, options);
   },
 
   detachFileCapture: function (el) {
@@ -522,6 +561,15 @@ window.dysonChat = {
     });
   }
 };
+
+// Long-paste threshold (DysonComposerUploads.MaxInlinePasteChars): at the cap stays inline, one over uploads.
+console.assert(!window.dysonComposer.pasteOverflows(0, 0, 20000, 20000), "dysonComposer: paste at the cap stays inline");
+console.assert(window.dysonComposer.pasteOverflows(0, 0, 20001, 20000), "dysonComposer: one over the cap uploads");
+console.assert(window.dysonComposer.pasteOverflows(15000, 0, 6000, 20000), "dysonComposer: existing text counts");
+console.assert(!window.dysonComposer.pasteOverflows(15000, 5000, 9000, 20000), "dysonComposer: replaced selection does not count");
+console.assert(!window.dysonComposer.pasteOverflows(0, 0, 999999, 0), "dysonComposer: no cap = never uploads");
+console.assert(window.dysonComposer.pasteOverflowsBytes("\u65e5".repeat(11000), 28672), "dysonComposer: 11,000 CJK chars exceed the byte cap");
+console.assert(!window.dysonComposer.pasteOverflowsBytes("a".repeat(20000), 28672), "dysonComposer: 20,000 ASCII chars fit the byte cap");
 
 // ponytail: ceiling = off-DOM synthetic el; upgrade if stick logic grows branches.
 (function () {

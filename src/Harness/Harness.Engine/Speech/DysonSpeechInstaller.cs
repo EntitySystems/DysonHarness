@@ -874,7 +874,38 @@ public sealed class DysonSpeechInstaller
             if (!Directory.Exists(path))
                 return VoidResult<string>.Success;
 
-            foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+            // A root that is itself a link: remove the link only, never the target's contents.
+            if (new DirectoryInfo(path).LinkTarget is not null)
+            {
+                Directory.Delete(path);
+                return VoidResult<string>.Success;
+            }
+
+            // Never follow reparse points (junctions/symlinks): skipped entries are not recursed into.
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false, // as before: an unreadable folder fails the delete instead of hiding it
+            };
+
+            // Delete the links themselves first: the recursive delete removes a nested junction but still throws
+            // (it also tries DeleteVolumeMountPoint on it), so it must only meet real folders and files.
+            var linkScan = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+            foreach (var dir in Directory.EnumerateDirectories(path, "*", options).Prepend(path).ToList())
+            {
+                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", linkScan))
+                {
+                    if (!entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                        continue;
+                    if (entry is DirectoryInfo)
+                        Directory.Delete(entry.FullName); // non-recursive: removes the link, never the target
+                    else
+                        File.Delete(entry.FullName);
+                }
+            }
+
+            foreach (var file in Directory.EnumerateFiles(path, "*", options))
                 File.SetAttributes(file, FileAttributes.Normal);
             Directory.Delete(path, recursive: true);
             return VoidResult<string>.Success;

@@ -1,0 +1,109 @@
+.ext-cfg {
+    width: min(600px, 96vw);
+}
+
+.ext-cfg:focus {
+    outline: none;
+}
+
+.ext-cfg__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.ext-cfg__label {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+}
+
+.ext-cfg__check {
+    margin: 0;
+    font-weight: var(--fw-medium);
+}
+
+.ext-cfg__input {
+    width: 100%;
+    max-width: 100%;
+    padding: 6px 9px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text);
+    font: inherit;
+}
+
+.ext-cfg__input:focus-visible {
+    outline: none;
+    border-color: var(--accent-border);
+    box-shadow: var(--focus-ring);
+}
+
+.ext-cfg__input[aria-invalid="true"] {
+    border-color: var(--danger);
+}
+
+.ext-cfg__input--num {
+    max-width: 12rem;
+}
+
+textarea.ext-cfg__input {
+    resize: vertical;
+    min-height: 4.5em;
+}
+
+.ext-cfg__help {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
+.ext-cfg__error,
+.ext-cfg__field-error {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    overflow-wrap: anywhere;
+}
+
+.ext-cfg__field-error::before {
+    content: "! ";
+    font-weight: var(--fw-semibold);
+}
+
+.ext-cfg__warning {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--warning-soft);
+    box-shadow: inset 3px 0 0 var(--warning);
+    color: color-mix(in srgb, var(--warning) 60%, var(--text));
+    font-size: var(--fs-sm);
+}
+
+.ext-cfg__warning p {
+    margin: 0;
+}
+
+.ext-cfg__warning p + p {
+    margin-top: 4px;
+}
+
+.ext-cfg__footer {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.ext-cfg__buttons {
+    align-items: center;
+}
+
+.ext-cfg__spacer {
+    flex: 1 1 auto;
+}

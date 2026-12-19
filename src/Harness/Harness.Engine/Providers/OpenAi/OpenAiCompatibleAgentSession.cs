@@ -5,15 +5,17 @@ namespace DysonHarness;
 /// </summary>
 public sealed class OpenAiCompatibleAgentSession : DysonAgentSession
 {
-    /// <summary>Default tool-round budget per turn (non-Explore modes).</summary>
-    public const int MaxToolRounds = 50;
+    /// <summary>Default tool-round budget per turn (every mode except Explore and the reviews).</summary>
+    public const int MaxToolRounds = 80;
 
-    /// <summary>Explore-mode tool-round budget per turn.</summary>
+    /// <summary>Tool-round budget per turn for Explore, Bug Review and Security Review.</summary>
     public const int MaxToolRoundsExplore = 120;
 
     /// <summary>Resolves the tool-round budget for <paramref name="mode"/>.</summary>
     public static int ResolveMaxToolRounds(string mode) =>
         string.Equals(mode, DysonAgentModes.Explore, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mode, DysonAgentModes.BugReview, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mode, DysonAgentModes.SecurityReview, StringComparison.OrdinalIgnoreCase)
             ? MaxToolRoundsExplore
             : MaxToolRounds;
 

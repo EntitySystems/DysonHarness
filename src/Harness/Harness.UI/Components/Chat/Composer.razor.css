@@ -3,3 +3,9 @@
 .composer-slash {
   --dyson-pop-origin: bottom center;
 }
+
+/* "Long paste saved as …" next to the footer hint. */
+.composer__paste-note {
+  margin-right: var(--space-2, 8px);
+  color: var(--accent);
+}

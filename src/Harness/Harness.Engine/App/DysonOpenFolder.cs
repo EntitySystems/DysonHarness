@@ -94,11 +94,13 @@ public static class DysonOpenFolder
         return current;
     }
 
-    internal static bool IsUnder(string root, string path)
+    /// <param name="ignoreCase">Compare case-insensitively on every OS (extension tool guard: Windows and macOS); default keeps the Windows-only rule.</param>
+    internal static bool IsUnder(string root, string path, bool ignoreCase = false)
     {
+        var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : PathComparison;
         root = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         path = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return string.Equals(path, root, PathComparison)
-            || path.StartsWith(root + Path.DirectorySeparatorChar, PathComparison);
+        return string.Equals(path, root, comparison)
+            || path.StartsWith(root + Path.DirectorySeparatorChar, comparison);
     }
 }

@@ -204,6 +204,10 @@
                             </button>
                         </div>
                     </div>
+                    @if (_pasteAttachment is { } pasted && _attachments.Contains(pasted))
+                    {
+                        <span class="list-item__meta meta-composer__paste-note" role="status">@DysonComposerUploads.PastedTextSavedNote(pasted.Name)</span>
+                    }
                     <span class="list-item__meta meta-composer__hint">@(IsConnected ? "Ctrl+Enter to send · paste/drop files or images" : "Reconnect to send prompts to the remote PC.")</span>
                 </div>
 
@@ -460,6 +464,8 @@
 
     private string _draft = "";
     private readonly List<PendingAttachment> _attachments = [];
+    /// <summary>Last long paste; "Long paste saved as …" shows while it is still attached.</summary>
+    private PendingAttachment? _pasteAttachment;
     private int _fileInputKey;
     private bool _dragOver;
     private bool _sending;
@@ -581,7 +587,7 @@
         if (_captureBound || !RendererInfo.IsInteractive)
             return;
         _selfRef ??= DotNetObjectReference.Create(this);
-        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _selfRef) is null)
+        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _selfRef, DysonComposerUploads.PasteCaptureOptions) is null)
             _captureBound = true;
     }
 
@@ -939,6 +945,7 @@
             }
 
             _error = null;
+            _pasteAttachment = null;
             _draft = "";
             _attachments.Clear();
             if (_chatFeed is not null)
@@ -961,11 +968,19 @@
         var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
         foreach (var file in e.GetMultipleFiles(maxCount))
         {
-            var image = DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name);
+            // A long text paste arrives here as a .txt from theme.js; it rides the C33 upload like any other file.
+            var pasted = DysonComposerUploads.IsPastedTextMarker(file.Name);
+            var name = pasted ? DysonComposerUploads.PastedTextFileName(DateTime.Now) : file.Name;
+            var image = !pasted && DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name);
             var count = _attachments.Count(a => (a.DataUrl is not null) == image);
-            if (count >= (image ? DysonUserImageFactory.MaxPendingImages : DysonComposerUploads.MaxPendingFiles))
+            // Any non-image file sends everything as C33 uploads, which cap the total (images included).
+            var asUploads = !image || _attachments.Any(a => a.DataUrl is null);
+            if (count >= (image ? DysonUserImageFactory.MaxPendingImages : DysonComposerUploads.MaxPendingFiles)
+                || (asUploads && _attachments.Count >= DysonRemoteSessionFacade.MaxPromptUploads))
             {
                 _error = image ? "Too many images attached." : "Too many files attached.";
+                if (pasted)
+                    _error = DysonComposerUploads.PastedTextSaveFailed(_error);
                 continue;
             }
 
@@ -977,14 +992,18 @@
                 var bytes = ms.ToArray();
                 var type = string.IsNullOrWhiteSpace(file.ContentType) ? null : file.ContentType;
                 _attachments.Add(new PendingAttachment(
-                    file.Name,
+                    name,
                     bytes,
                     type,
                     image ? $"data:{type ?? "image/png"};base64,{Convert.ToBase64String(bytes)}" : null));
+                if (pasted)
+                    _pasteAttachment = _attachments[^1];
             }
             catch (Exception ex)
             {
-                _error = $"Could not read file: {ex.Message}";
+                _error = pasted
+                    ? DysonComposerUploads.PastedTextSaveFailed(ex.Message)
+                    : $"Could not read file: {ex.Message}";
             }
         }
 

@@ -384,6 +384,14 @@
   }
 }
 
+.meta-composer__paste-note {
+  align-self: center;
+  max-width: 880px;
+  font-size: var(--fs-2xs);
+  color: var(--accent);
+  text-align: center;
+}
+
 .meta-composer__hint {
   align-self: center;
   max-width: 880px;

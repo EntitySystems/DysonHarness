@@ -43,7 +43,7 @@ public static class DysonAgentSystemPrompts
         - After a confirmed complete and ReportSummary, the root is marked Completed. CompleteTask cannot run again while still Completed; a later in-flight user prompt reopens the session to Active so CompleteTask may be called again (new cycle). Stopped/Interrupted stay locked.
 
         Tool-round budget and rethink:
-        - Each turn has a tool-round budget (50 by default; Explore mode 120). Hitting it soft-pauses the turn.
+        - Each turn has a tool-round budget (80 by default; Explore, Bug Review and Security Review modes 120). Hitting it soft-pauses the turn.
         - Except Explore and Meta Agent mode: schedules a RethinkToolUsage turn. On rethink, use readonly tools only when a peek is needed; if justified you may StartSubagent Explore and must WaitForSubagent until it finishes this turn before resume vs stop. Call ResumeCurrentTask if continuing is justified (it ends the rethink turn at once; call it last), or reply with text only if stuck (do not resume a doom loop).
         - Explore sessions do not get rethink turns: hitting the budget yields one final no-tools recap reply (findings may be incomplete).
         - Meta Agent mode does not get rethink turns: hitting the budget soft-pauses the turn and no rethink follow-up is scheduled.

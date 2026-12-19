@@ -13,6 +13,43 @@ public static class DysonComposerUploads
     public const int MaxRawBytes = DysonUserImageFactory.MaxRawBytes;
 
     /// <summary>
+    /// A text paste that would leave the composer longer than this (UTF-16 units) is saved as a
+    /// <c>.txt</c> upload instead of being inserted. Same cap as a remote/mobile prompt; the local
+    /// composers had none.
+    /// </summary>
+    public const int MaxInlinePasteChars = DysonRemoteSessionFacade.MaxPromptLength;
+
+    /// <summary>
+    /// Second long-paste test: the box value as the UTF-8 JSON string <c>oninput</c> sends. The Blazor hub drops a
+    /// message over 32 KB (default <c>MaximumReceiveMessageSize</c>), and CJK text reaches that well under
+    /// <see cref="MaxInlinePasteChars"/>; 28 KB leaves room for the event envelope.
+    /// </summary>
+    public const int MaxInlinePasteBytes = 28 * 1024;
+
+    /// <summary>Name theme.js gives the long-paste <c>File</c>; the composer renames it with <see cref="PastedTextFileName"/>.</summary>
+    public const string PastedTextMarkerName = "__dyson-long-paste__.txt";
+
+    /// <summary>Third argument of <c>dysonComposer.attachFileCapture</c> (theme.js): the long-paste caps and marker name.</summary>
+    public static object PasteCaptureOptions { get; } =
+        new { maxPasteChars = MaxInlinePasteChars, maxPasteBytes = MaxInlinePasteBytes, pasteFileName = PastedTextMarkerName };
+
+    /// <summary>True for the file theme.js built from a long text paste.</summary>
+    public static bool IsPastedTextMarker(string? fileName) =>
+        string.Equals(fileName, PastedTextMarkerName, StringComparison.Ordinal);
+
+    /// <summary><c>pasted-text-yyyyMMdd-HHmmss.txt</c>; same-second pastes get the upload dedupe suffix.</summary>
+    public static string PastedTextFileName(DateTime now) =>
+        $"pasted-text-{now:yyyyMMdd-HHmmss}.txt";
+
+    /// <summary>Composer note after a long paste became an attachment.</summary>
+    public static string PastedTextSavedNote(string fileName) =>
+        $"Long paste saved as {fileName}";
+
+    /// <summary>Error for a long paste that could not be saved; the paste was never inserted, so it is still on the clipboard.</summary>
+    public static string PastedTextSaveFailed(string error) =>
+        $"Could not save the long paste as a file: {error} The text is still on your clipboard.";
+
+    /// <summary>
     /// True when <paramref name="contentType"/> is <c>image/*</c>, or when MIME is empty and
     /// <paramref name="fileName"/> has a common image extension (clipboard/drop often omit type).
     /// </summary>

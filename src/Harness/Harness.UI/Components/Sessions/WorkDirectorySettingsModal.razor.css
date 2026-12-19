@@ -9,3 +9,19 @@
 .workdir-settings-include-mode__label {
     color: var(--text-dim);
 }
+
+/* Extension-owned rows (plan 558): read-only, with the extension's status note as help text. */
+.workdir-settings-server__note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.workdir-settings-server__managed {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-muted);
+}

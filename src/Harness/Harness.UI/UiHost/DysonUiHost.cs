@@ -37,6 +37,8 @@ public sealed class DysonUiHost : IAsyncDisposable
     private readonly IDysonFileChangeRepository? _fileChanges;
     private readonly IDysonMetaSubagentReportRepository? _subagentReports;
     private readonly DysonVersionControlRegistry? _vcs;
+    /// <summary>Local mode only (Cloud does not register it).</summary>
+    private readonly DysonExtensionService? _extensions;
     private readonly IDysonSubjectSettingsRepository _appSettings;
     private readonly IDysonConfiguredShellRepository _configuredShells;
     private readonly DysonCliProxyHost _cliProxy;
@@ -161,8 +163,10 @@ public sealed class DysonUiHost : IAsyncDisposable
         IDysonSessionSecretRepository? sessionSecrets = null,
         DysonVersionControlRegistry? vcs = null,
         IDysonFileChangeRepository? fileChanges = null,
-        IDysonMetaSubagentReportRepository? subagentReports = null)
+        IDysonMetaSubagentReportRepository? subagentReports = null,
+        DysonExtensionService? extensions = null)
     {
+        _extensions = extensions;
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _models = models ?? throw new ArgumentNullException(nameof(models));
         _workDirectories = workDirectories ?? throw new ArgumentNullException(nameof(workDirectories));
@@ -1696,9 +1700,9 @@ public sealed class DysonUiHost : IAsyncDisposable
 
     /// <summary>
     /// Writes bytes under <c>.dyson/composer-uploads</c> in the active/catalog work root
-    /// and queues the workspace-relative path for the next prompt.
+    /// and queues the workspace-relative path for the next prompt. Returns that path.
     /// </summary>
-    public async Task<VoidResult<string>> QueuePendingFileFromBytesAsync(
+    public async Task<Result<string, string>> QueuePendingFileFromBytesAsync(
         string? fileName,
         byte[] bytes,
         CancellationToken cancellationToken = default)
@@ -1711,7 +1715,7 @@ public sealed class DysonUiHost : IAsyncDisposable
             {
                 LastError = $"At most {DysonComposerUploads.MaxPendingFiles} files can be attached.";
                 Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-                return new VoidResult<string>(LastError);
+                return Result<string, string>.AsError(LastError);
             }
         }
 
@@ -1720,7 +1724,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = "Select a work directory before attaching files.";
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(LastError);
+            return Result<string, string>.AsError(LastError);
         }
 
         var fsResult = await DysonWorkspaceFileSystems
@@ -1730,7 +1734,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = fsResult.Error;
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(fsResult.Error);
+            return Result<string, string>.AsError(fsResult.Error);
         }
 
         var written = await DysonComposerUploads
@@ -1740,13 +1744,13 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = written.Error;
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(written.Error);
+            return Result<string, string>.AsError(written.Error);
         }
 
         QueuePendingFilePath(written.Value);
         LastError = null;
         Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-        return VoidResult<string>.Success;
+        return Result<string, string>.AsValue(written.Value);
     }
 
     /// <summary>Catalog for <c>/skill-</c> searcher (included + <c>.dyson/skills</c> + openrules AgentOptional when a workdir is available).</summary>
@@ -3218,7 +3222,28 @@ public sealed class DysonUiHost : IAsyncDisposable
         var deleted = await _workDirectories.DeleteAsync(workDirectoryId, cancellationToken)
             .ConfigureAwait(false);
         if (deleted.IsSuccess)
+        {
             _vcs?.Remove(workDirectoryId);
+            // Bug M2: stop extension processes and pull their tools for the deleted row. In the background: the row is
+            // already gone, and the hook may wait on an extension gate during a long install, so it never blocks or
+            // breaks the delete; its result and any exception are logged.
+            if (_extensions is { } extensions)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var cleaned = await extensions.OnWorkdirDeletedAsync(workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                        if (cleaned.IsError)
+                            Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} failed: {cleaned.Error}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} threw: {ex}");
+                    }
+                });
+            }
+        }
         Notify(DysonHostChangeKind.SessionGraph);
         return deleted;
     }

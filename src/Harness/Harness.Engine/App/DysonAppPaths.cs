@@ -58,6 +58,10 @@ public static class DysonAppPaths
     public static string GetRuntimesDirectory(DysonAppMode mode) =>
         Path.Combine(GetRoot(mode), "runtimes");
 
+    /// <summary>Mode-scoped root for installed Dyson extensions (<c>{root}/extensions</c>).</summary>
+    public static string GetExtensionsDirectory(DysonAppMode mode) =>
+        Path.Combine(GetRoot(mode), "extensions");
+
     public static string GetPluginDataDirectory(DysonAppMode mode) =>
         Path.Combine(GetRoot(mode), "plugin-data");
 
@@ -87,6 +91,14 @@ public static class DysonAppPaths
     public static string EnsureRuntimesDirectory(DysonAppMode mode)
     {
         var path = GetRuntimesDirectory(mode);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    /// <summary>Creates the mode-scoped extensions root if missing. Call on first install, not at startup.</summary>
+    public static string EnsureExtensionsDirectory(DysonAppMode mode)
+    {
+        var path = GetExtensionsDirectory(mode);
         Directory.CreateDirectory(path);
         return path;
     }
