@@ -7,7 +7,8 @@ namespace DysonHarness;
 /// <c>ListCustomMcps</c> / <c>DiscoverCustomMcp</c>. Discovery only queues the server id on the session;
 /// <see cref="DysonAgentSession.ApplyPendingCustomMcpDiscovery"/> applies it at the next provider-request boundary,
 /// so the tools[] a request carries and the catalog gate in <see cref="ExecuteAsync"/> always agree.
-/// Nothing here serializes config, commands, URLs, headers, env or <c>LastError</c>.
+/// Nothing here serializes config, commands, URLs, headers, env, paths or <c>LastError</c>; <c>source</c> and the
+/// extension-authored <c>note</c> are the only additions for extension servers.
 /// </summary>
 public sealed partial class DysonWorkspaceToolExecutor
 {
@@ -17,19 +18,25 @@ public sealed partial class DysonWorkspaceToolExecutor
         if (host is null)
             return Error(call, "Custom MCP is not available in this session.");
 
-        var rows = host.GetStatuses()
-            .Where(s => DysonCustomMcpConfigLoader.ValidateServerId(s.ServerId).IsSuccess)
-            .Select(s => new
+        var rows = new JsonArray();
+        foreach (var s in host.GetStatuses()
+                     .Where(s => DysonCustomMcpConfigLoader.ValidateServerId(s.ServerId).IsSuccess))
+        {
+            var row = new JsonObject
             {
-                name = s.ServerId,
-                includeMode = s.IncludeMode.ToString(),
-                state = s.State.ToString(),
-                toolCount = s.ToolCount,
-                discovered = _session.IsCustomMcpDiscovered(s.ServerId),
-            })
-            .ToArray();
+                ["name"] = s.ServerId,
+                ["includeMode"] = s.IncludeMode.ToString(),
+                ["state"] = s.State.ToString(),
+                ["toolCount"] = s.ToolCount,
+                ["discovered"] = _session.IsCustomMcpDiscovered(s.ServerId),
+                ["source"] = s.ExtensionId is null ? "file" : $"extension:{s.ExtensionId}",
+            };
+            if (s.Note is not null)
+                row["note"] = s.Note;
+            rows.Add(row);
+        }
 
-        return Ok(call, JsonSerializer.Serialize(new { mcpActive = host.McpActive, servers = rows }));
+        return Ok(call, new JsonObject { ["mcpActive"] = host.McpActive, ["servers"] = rows }.ToJsonString());
     }
 
     private DysonToolCallResult DiscoverCustomMcp(DysonToolCall call)

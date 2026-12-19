@@ -548,7 +548,7 @@ public sealed class DysonCustomMcpIncludeModeTests
         Assert.Equal("Disabled", servers.Single(s => s!["name"]!.GetValue<string>() == "off")!["state"]!.GetValue<string>());
         Assert.Equal("Error", servers.Single(s => s!["name"]!.GetValue<string>() == "err")!["state"]!.GetValue<string>());
         Assert.All(servers, s => Assert.Equal(
-            ["discovered", "includeMode", "name", "state", "toolCount"],
+            ["discovered", "includeMode", "name", "source", "state", "toolCount"],
             s!.AsObject().Select(kv => kv.Key).OrderBy(k => k, StringComparer.Ordinal).ToArray()));
 
         foreach (var id in new[] { "disc", "web" })

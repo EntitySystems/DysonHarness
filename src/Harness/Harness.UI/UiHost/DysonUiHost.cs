@@ -37,6 +37,8 @@ public sealed class DysonUiHost : IAsyncDisposable
     private readonly IDysonFileChangeRepository? _fileChanges;
     private readonly IDysonMetaSubagentReportRepository? _subagentReports;
     private readonly DysonVersionControlRegistry? _vcs;
+    /// <summary>Local mode only (Cloud does not register it).</summary>
+    private readonly DysonExtensionService? _extensions;
     private readonly IDysonSubjectSettingsRepository _appSettings;
     private readonly IDysonConfiguredShellRepository _configuredShells;
     private readonly DysonCliProxyHost _cliProxy;
@@ -161,8 +163,10 @@ public sealed class DysonUiHost : IAsyncDisposable
         IDysonSessionSecretRepository? sessionSecrets = null,
         DysonVersionControlRegistry? vcs = null,
         IDysonFileChangeRepository? fileChanges = null,
-        IDysonMetaSubagentReportRepository? subagentReports = null)
+        IDysonMetaSubagentReportRepository? subagentReports = null,
+        DysonExtensionService? extensions = null)
     {
+        _extensions = extensions;
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _models = models ?? throw new ArgumentNullException(nameof(models));
         _workDirectories = workDirectories ?? throw new ArgumentNullException(nameof(workDirectories));
@@ -3218,7 +3222,28 @@ public sealed class DysonUiHost : IAsyncDisposable
         var deleted = await _workDirectories.DeleteAsync(workDirectoryId, cancellationToken)
             .ConfigureAwait(false);
         if (deleted.IsSuccess)
+        {
             _vcs?.Remove(workDirectoryId);
+            // Bug M2: stop extension processes and pull their tools for the deleted row. In the background: the row is
+            // already gone, and the hook may wait on an extension gate during a long install, so it never blocks or
+            // breaks the delete; its result and any exception are logged.
+            if (_extensions is { } extensions)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var cleaned = await extensions.OnWorkdirDeletedAsync(workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                        if (cleaned.IsError)
+                            Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} failed: {cleaned.Error}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} threw: {ex}");
+                    }
+                });
+            }
+        }
         Notify(DysonHostChangeKind.SessionGraph);
         return deleted;
     }

@@ -281,6 +281,18 @@ public static class DysonUiWebHost
             var factory = sp.GetRequiredService<IHttpClientFactory>();
             return new DysonSpeechInstaller(factory.CreateClient("embedded-runtimes"), root);
         });
+        // Extensions (plan 558): Local only. Cloud would run Gortex as the server operator against server paths.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            builder.Services.AddSingleton<DysonRuntimeExtensionMcpPipeline>();
+            builder.Services.AddSingleton<IDysonExtension>(sp => new DysonGortexExtension(
+                sp.GetRequiredService<DysonRuntimeExtensionMcpPipeline>(),
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient("embedded-runtimes"),
+                DysonAppPaths.GetExtensionsDirectory(DysonBuildInfo.Current)));
+            builder.Services.AddSingleton(sp => new DysonExtensionService(
+                sp.GetServices<IDysonExtension>(),
+                sp.GetRequiredService<DysonRuntimeExtensionMcpPipeline>()));
+        }
         builder.Services.AddScoped(sp => new DysonActiveSpeechToText(
             sp.GetRequiredService<IDysonSpeechModelRepository>(),
             sp.GetRequiredService<IDysonSubjectSettingsRepository>(),
@@ -365,6 +377,12 @@ public static class DysonUiWebHost
                 // ignore shutdown races
             }
 
+            // Extensions (plan 558 §7): cancel installs + stop the Gortex daemon, release pipeline holds, then dispose every
+            // custom MCP host (and so every stdio child, file or extension). Each step is capped at 5 s.
+            StopWithCap(() => app.Services.GetService<DysonExtensionService>()?.DisposeAsync() ?? ValueTask.CompletedTask);
+            StopWithCap(() => app.Services.GetService<DysonRuntimeExtensionMcpPipeline>()?.DisposeAsync() ?? ValueTask.CompletedTask);
+            StopWithCap(() => new ValueTask(DysonCustomMcpHostRegistry.DisposeAllAsync()));
+
             DysonSecureDataFiles.DeleteAllTracked();
             DysonPhononSpeech.StopSidecar();
             DysonCrispSpeech.StopSidecar();
@@ -373,6 +391,39 @@ public static class DysonUiWebHost
             DysonQwenSpeech.StopBridge();
             DysonChatterboxSpeech.StopBridge();
         });
+
+        if (app.Services.GetService<DysonRuntimeExtensionMcpPipeline>() is { } extensionPipeline)
+        {
+            DysonCustomMcpHostRegistry.ExtensionPipeline = extensionPipeline;
+            app.Lifetime.ApplicationStarted.Register(() =>
+            {
+                var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DysonHarness.Extensions");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        // Backstop for children a crash left behind; path-matched only (never by name alone).
+                        DysonExtensionProcessSweep.KillOwnedOrphans(
+                            Path.Combine(DysonAppPaths.GetExtensionsDirectory(DysonBuildInfo.Current), "gortex"));
+                        await using var scope = app.Services.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                        var sp = scope.ServiceProvider;
+                        await app.Services.GetRequiredService<DysonExtensionService>().InitializeAsync(
+                            new DysonExtensionStores(
+                                sp.GetRequiredService<IDysonSubjectSettingsRepository>(),
+                                sp.GetRequiredService<IDysonWorkDirectoryRepository>(),
+                                sp.GetRequiredService<IDysonWorkDirectoryConfigurationRepository>()),
+                            app.Lifetime.ApplicationStopping);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Extension initialization failed.");
+                    }
+                });
+            });
+        }
 
         // Peers left connected at last exit reconnect in the background (plan 468 Q7). Never blocks startup; the container
         // disposes the connector (and its loops / channels) on shutdown.
@@ -432,6 +483,19 @@ public static class DysonUiWebHost
         services.AddSingleton(sp => sp.GetRequiredService<IHttpClientFactory>().CreateClient());
 
     private static int _processExceptionHooksRegistered;
+
+    /// <summary>Shutdown helper: run one async dispose, wait at most 5 s, swallow shutdown races.</summary>
+    private static void StopWithCap(Func<ValueTask> stop)
+    {
+        try
+        {
+            stop().AsTask().Wait(TimeSpan.FromSeconds(5));
+        }
+        catch
+        {
+            // ignore shutdown races
+        }
+    }
 
     /// <summary>
     /// Subscribe process-wide exception events once so a second <see cref="Create"/>

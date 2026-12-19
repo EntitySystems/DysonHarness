@@ -1,0 +1,153 @@
+.ext-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-4);
+}
+
+.ext-card__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.ext-card__name {
+    margin: 0;
+    font-size: var(--fs-xl);
+    font-weight: var(--fw-semibold);
+}
+
+/* Preview chip: the global .badge pill, recoloured to the warning wash. Ink is pulled toward
+   --text (same trick as .error-banner) so it stays readable on the soft wash in both themes. */
+.ext-card__preview {
+    background: var(--warning-soft);
+    color: color-mix(in srgb, var(--warning) 78%, var(--text));
+}
+
+.ext-card__version {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+}
+
+.ext-card__desc {
+    margin: 0;
+    max-width: 72ch;
+}
+
+.ext-card__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+}
+
+.ext-card__hint {
+    margin: 0;
+    max-width: 72ch;
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+}
+
+.ext-card__state {
+    margin: 0;
+    font-weight: var(--fw-medium);
+}
+
+.ext-card__error {
+    margin: 0;
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    overflow-wrap: anywhere;
+}
+
+.ext-card__toggle {
+    margin: 0;
+    flex-wrap: wrap;
+}
+
+.ext-card__daemon {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+}
+
+.ext-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.ext-card__danger {
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
+}
+
+/* Fixed height so the card does not reflow when the install progress replaces the buttons. */
+.ext-progress-block {
+    min-height: 4.5rem;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+}
+
+.ext-progress-block__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+}
+
+.ext-progress {
+    width: 100%;
+    max-width: 360px;
+    height: 8px;
+    accent-color: var(--accent);
+}
+
+/* Status chip: icon + text, never colour alone. Shared with the work-directories modal via ::deep. */
+.ext-page ::deep .ext-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: var(--fw-medium);
+}
+
+.ext-page ::deep .ext-status__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.1em;
+    font-weight: var(--fw-semibold);
+}
+
+.ext-page ::deep .ext-status.is-ok .ext-status__icon {
+    color: var(--success);
+}
+
+.ext-page ::deep .ext-status.is-error {
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
+}
+
+.ext-page ::deep .ext-status.is-off {
+    color: var(--text-muted);
+}
+
+/* Busy spinner. Reuses the global turn-block-spin keyframes; app.css keeps it turning (slower)
+   under reduced motion via the spinner carve-out. */
+.ext-page ::deep .ext-spinner {
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: turn-block-spin 0.7s linear infinite;
+}
