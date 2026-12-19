@@ -197,6 +197,61 @@ public class DysonExtensionServiceTests
         Assert.Null(last.InstallError);
     }
 
+    // Fix F3 bug 1: an exception after the install (state probe, RequestRestart) must not leave Installing stuck.
+    [Fact]
+    public async Task Install_that_throws_still_clears_installing_and_reports_the_error()
+    {
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        var fake = new FakeExtension { Installed = false, ThrowOnInstallState = true };
+        await using var service = new DysonExtensionService([fake], pipeline);
+        var finished = new TaskCompletionSource<DysonExtensionView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Changed += () =>
+        {
+            var view = service.GetExtensions().Single();
+            if (view.InstallProgress is null && !view.Installing)
+                finished.TrySetResult(view);
+        };
+
+        Assert.True(service.StartInstall("fake").IsSuccess);
+        var last = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(last.Installing);
+        Assert.Contains("probe exploded", last.InstallError);
+        Assert.True(service.StartInstall("fake").IsSuccess); // not stuck: a retry starts
+    }
+
+    // Fix F3 security H1-b: a second work directory with the same folder name (ignoring case) is refused.
+    [Fact]
+    public async Task ApplyWorkdirChanges_refuses_a_second_folder_with_the_same_name()
+    {
+        using var db = new Db();
+        var first = await db.AddWorkdirAsync(Path.Combine("x", "app"));
+        var second = await db.AddWorkdirAsync(Path.Combine("y", "App"));
+        var other = await db.AddWorkdirAsync("other");
+        await db.Stores.WorkDirectoryConfigs.UpsertAsync(first,
+            DysonExtensionWorkdirConfig.With(null, "fake", true, DysonCustomMcpIncludeMode.Discover));
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        await using var service = new DysonExtensionService([new FakeExtension { Installed = true }], pipeline);
+
+        var result = await service.ApplyWorkdirChangesAsync("fake",
+            [new(second, true, DysonCustomMcpIncludeMode.Discover), new(other, true, DysonCustomMcpIncludeMode.Discover)],
+            db.Stores, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("same folder name", result.Error);
+        Assert.Contains(db.PathOf(Path.Combine("x", "app")), result.Error);
+        Assert.Contains("1 of 2", result.Error);
+        var stored = await db.Stores.WorkDirectoryConfigs.GetAsync(second);
+        Assert.False(DysonExtensionWorkdirConfig.TryGet(stored.Value, "fake").Enabled);
+        Assert.True(DysonExtensionWorkdirConfig.TryGet((await db.Stores.WorkDirectoryConfigs.GetAsync(other)).Value, "fake").Enabled);
+
+        // Disabling the first in the same batch frees the name.
+        var swapped = await service.ApplyWorkdirChangesAsync("fake",
+            [new(first, false, DysonCustomMcpIncludeMode.Discover), new(second, true, DysonCustomMcpIncludeMode.Discover)],
+            db.Stores, CancellationToken.None);
+        Assert.True(swapped.IsSuccess, swapped.IsError ? swapped.Error : "");
+    }
+
     // Fix F2 item 5 (bug M2): deleting a work directory disables its live extensions even without the DB row.
     [Fact]
     public async Task OnWorkdirDeleted_disables_enabled_extensions_and_ignores_others()
@@ -276,6 +331,7 @@ public class DysonExtensionServiceTests
     private sealed class FakeExtension : IDysonExtension
     {
         public bool Installed { get; set; }
+        public bool ThrowOnInstallState { get; set; }
         /// <summary>When set, Configure registers a (never started) server and enable/disable go through the pipeline.</summary>
         public DysonRuntimeExtensionMcpPipeline? Pipeline { get; init; }
         public int ConfigureCalls { get; private set; }
@@ -290,7 +346,9 @@ public class DysonExtensionServiceTests
             new("fake", "Fake", "", "v1", true, "https://example.test", "MIT", DysonExtensionPlatformSupport.Supported, null);
 
         public Task<DysonExtensionInstallState> GetInstallStateAsync(CancellationToken ct) =>
-            Task.FromResult(Installed ? new DysonExtensionInstallState(true, "v1", false, null) : DysonExtensionInstallState.NotInstalled);
+            ThrowOnInstallState
+                ? throw new InvalidOperationException("probe exploded")
+                : Task.FromResult(Installed ? new DysonExtensionInstallState(true, "v1", false, null) : DysonExtensionInstallState.NotInstalled);
 
         public Task<VoidResult<string>> InstallAsync(IProgress<DysonExtensionInstallProgress>? progress, CancellationToken ct) =>
             Task.FromResult(VoidResult<string>.Success);

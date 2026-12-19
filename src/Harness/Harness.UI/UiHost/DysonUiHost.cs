@@ -3224,9 +3224,25 @@ public sealed class DysonUiHost : IAsyncDisposable
         if (deleted.IsSuccess)
         {
             _vcs?.Remove(workDirectoryId);
-            // Bug M2: stop extension processes and pull their tools for the deleted row (pool hop inside).
-            if (_extensions is not null)
-                await _extensions.OnWorkdirDeletedAsync(workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+            // Bug M2: stop extension processes and pull their tools for the deleted row. In the background: the row is
+            // already gone, and the hook may wait on an extension gate during a long install, so it never blocks or
+            // breaks the delete; its result and any exception are logged.
+            if (_extensions is { } extensions)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var cleaned = await extensions.OnWorkdirDeletedAsync(workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                        if (cleaned.IsError)
+                            Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} failed: {cleaned.Error}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} threw: {ex}");
+                    }
+                });
+            }
         }
         Notify(DysonHostChangeKind.SessionGraph);
         return deleted;

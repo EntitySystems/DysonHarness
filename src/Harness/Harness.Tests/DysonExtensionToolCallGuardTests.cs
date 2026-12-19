@@ -36,11 +36,64 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
-    private Result<string, string> Check(object args) =>
-        DysonExtensionToolCallGuard.CheckArguments("read_file", System.Text.Json.JsonSerializer.Serialize(args), _rootA, _others);
+    /// <summary>Checks <paramref name="args"/> against a schema that lists exactly its top-level keys (nested: unlisted).</summary>
+    private Result<string, string> Check(object args)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(args);
+        return DysonExtensionToolCallGuard.CheckArguments("read_file", json, _rootA, _others, SchemaFor(json));
+    }
 
     private Result<string, string> CheckJson(string json) =>
-        DysonExtensionToolCallGuard.CheckArguments("read_file", json, _rootA, _others);
+        DysonExtensionToolCallGuard.CheckArguments("read_file", json, _rootA, _others, SchemaFor(json));
+
+    private Result<string, string> CheckWith(string schema, string json, params string[] others) =>
+        DysonExtensionToolCallGuard.CheckArguments("read_file", json, _rootA, others.Length == 0 ? _others : others, schema);
+
+    private static string SchemaFor(string json)
+    {
+        var properties = new JsonObject();
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                if (JsonNode.Parse(json) is JsonObject obj)
+                {
+                    foreach (var (key, _) in obj)
+                        properties[key] = new JsonObject { ["type"] = "string" };
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // invalid arguments: the guard rejects them itself
+            }
+            catch (ArgumentException)
+            {
+                // duplicate keys: the guard rejects them itself
+            }
+        }
+
+        return new JsonObject { ["type"] = "object", ["properties"] = properties }.ToJsonString();
+    }
+
+    /// <summary>The real v0.64.14 read_file schema keys (tools/list, readonly preset).</summary>
+    private const string ReadFileSchema = """
+        {"type":"object","additionalProperties":false,"required":["path"],"properties":{
+          "allow_secrets":{"type":"boolean"},"compress_bodies":{"type":"boolean"},"limit":{"type":"number"},
+          "offset":{"type":"number"},"path":{"type":"string"},"view":{"type":"object"}}}
+        """;
+
+    private const string QueryProjectSchema = """
+        {"type":"object","properties":{"limit":{"type":"number"},"project":{"type":"string"},"query":{"type":"string"},"view":{"type":"object"}}}
+        """;
+
+    private const string SaveScopeSchema = """
+        {"type":"object","properties":{"name":{"type":"string"},"repos":{"type":"string"},"paths":{"type":"string"},"view":{"type":"object"}}}
+        """;
+
+    private const string SearchSchema = """
+        {"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string"},"path":{"type":"string"},
+          "opts":{"type":"object","properties":{"path":{"type":"string"},"depth":{"type":"number"}}}}}
+        """;
 
     private static void AssertRejected(Result<string, string> result, string key)
     {
@@ -135,13 +188,17 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
     }
 
     [Fact]
-    public void AllowSecrets_IsStrippedAtAnyDepthAndCase()
+    public void AllowSecrets_IsStrippedAtAnyDepth_AndCaseVariantsAreRejected()
     {
-        var result = CheckJson("""{"path":"a.go","allow_secrets":true,"nested":{"Allow_Secrets":true,"list":[{"ALLOW_SECRETS":1}]},"all_repos":true}""");
+        var result = CheckJson("""{"path":"a.go","allow_secrets":true,"nested":{"allow_secrets":true,"list":[{"all_repos":1}]},"all_repos":true}""");
         Assert.True(result.IsSuccess, result.IsError ? result.Error : "");
         Assert.DoesNotContain("allow_secrets", result.Value, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("all_repos", result.Value, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("\"path\":\"a.go\"", result.Value, StringComparison.Ordinal);
+
+        // In an object whose schema lists no properties, a case or spelling variant is a look-alike: rejected.
+        AssertRejected(CheckJson("""{"path":"a.go","nested":{"Allow_Secrets":true}}"""), "nested.Allow_Secrets");
+        AssertRejected(CheckJson("""{"path":"a.go","nested":{"list":[{"ALLOW_SECRETS":1}]}}"""), "nested.list[0].ALLOW_SECRETS");
     }
 
     [Fact]
@@ -224,7 +281,7 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
         await using var host = new DysonCustomMcpHost(Guid.NewGuid(), _rootA, mcpActive: true, pipeline);
         host.SetSlotForTest(
             new DysonCustomMcpServerConfig { ServerId = "gortex", ExtensionId = "gortex", Command = "gortex" },
-            [new DysonMcpTool { Name = "gortex__read_file", Description = "read", InputSchemaJson = "{}" }],
+            [new DysonMcpTool { Name = "gortex__read_file", Description = "read", InputSchemaJson = ReadFileSchema }],
             connected: true);
         host.SetSlotForTest(
             new DysonCustomMcpServerConfig { ServerId = "plain", Command = "x" },
@@ -242,6 +299,25 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
 
         var fileServer = await host.CallToolAsync("plain__read_file", """{"path":"../repoB/b.go"}""");
         Assert.Contains("not connected", fileServer.Error, StringComparison.Ordinal);
+
+        // The host passes the slot's tools/list schema: an unlisted (fuzzy-matched) key never reaches the server.
+        var misspelled = await host.CallToolAsync("gortex__read_file", """{"pathh":"repoB/b.go"}""");
+        Assert.Contains("'pathh' is not in this tool's input schema", misspelled.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Host_ToolWithoutASchema_FailsClosed()
+    {
+        var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        await using var host = new DysonCustomMcpHost(Guid.NewGuid(), _rootA, mcpActive: true, pipeline);
+        host.SetSlotForTest(
+            new DysonCustomMcpServerConfig { ServerId = "gortex", ExtensionId = "gortex", Command = "gortex" },
+            [new DysonMcpTool { Name = "gortex__read_file", Description = "read", InputSchemaJson = "" }],
+            connected: true);
+
+        var result = await host.CallToolAsync("gortex__read_file", """{"path":"a.go"}""");
+
+        Assert.Equal("This tool's input schema is unknown, so the call was not sent.", result.Error);
     }
 
     [Fact]
@@ -264,11 +340,198 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
         await using var host = new DysonCustomMcpHost(a, _rootA, mcpActive: true, pipeline);
         host.SetSlotForTest(
             new DysonCustomMcpServerConfig { ServerId = "gortex", ExtensionId = "gortex", Command = "gortex" },
-            [new DysonMcpTool { Name = "gortex__read_file", Description = "read", InputSchemaJson = "{}" }]);
+            [new DysonMcpTool { Name = "gortex__read_file", Description = "read", InputSchemaJson = SearchSchema }]);
 
         var rejected = await host.CallToolAsync("gortex__read_file", """{"path":"repoB/b.go"}""");
         Assert.Equal("Path is outside this work directory: argument 'path'.", rejected.Error);
         var scoped = await host.CallToolAsync("gortex__read_file", """{"query":"x","repo":"repoB"}""");
         Assert.Contains("'repo'", scoped.Error, StringComparison.Ordinal);
+    }
+
+    // ---- F3 (second-round review) ----
+
+    [Theory]
+    [InlineData("\uFF50ath")]   // fullwidth p
+    [InlineData("p\u0430th")]   // Cyrillic a
+    [InlineData("pa\u200Bth")]  // zero-width space
+    [InlineData("p_ath")]
+    [InlineData("pathh")]
+    [InlineData("filePath")]
+    [InlineData("Path")]
+    public void LookAlikePathKeys_NotInTheSchema_AreRejected(string key)
+    {
+        var json = new JsonObject { [key] = "repoB/notes.txt" }.ToJsonString();
+        AssertRejected(CheckWith(ReadFileSchema, json), key);
+        // Same key nested in an object whose schema lists no properties (Gortex "view"): the look-alike rule.
+        var nested = new JsonObject { ["path"] = "a.go", ["view"] = new JsonObject { [key] = "a.go" } }.ToJsonString();
+        AssertRejected(CheckWith(ReadFileSchema, nested), "view." + key);
+    }
+
+    [Theory]
+    [InlineData("allowSecrets")]
+    [InlineData("allow-secrets")]
+    [InlineData("allow_secret")]
+    [InlineData("ALLOW_SECRETS")]
+    [InlineData("allow_s\u0435crets")] // Cyrillic e
+    [InlineData("allow_secrets\u200D")]
+    public void AllowSecretsVariants_AreRejected(string key)
+    {
+        var json = new JsonObject { ["path"] = ".env", [key] = true }.ToJsonString();
+        AssertRejected(CheckWith(ReadFileSchema, json), key);
+        var nested = new JsonObject { ["path"] = ".env", ["view"] = new JsonObject { [key] = true } }.ToJsonString();
+        AssertRejected(CheckWith(ReadFileSchema, nested), "view." + key);
+    }
+
+    [Theory]
+    [InlineData("projectt")]
+    [InlineData("\uFF50roject")]
+    [InlineData("pr\u043Eject")] // Cyrillic o
+    [InlineData("Project")]
+    public void ProjectVariants_AreRejected(string key)
+    {
+        var json = new JsonObject { ["query"] = "Secret", ["project"] = "repoA", [key] = "repoB" }.ToJsonString();
+        AssertRejected(CheckWith(QueryProjectSchema, json), key);
+    }
+
+    [Fact]
+    public void AnyKeyNotInTheSchema_IsRejected_AndAMissingSchemaFailsClosed()
+    {
+        AssertRejected(CheckWith(ReadFileSchema, """{"path":"a.go","colour":"red"}"""), "colour");
+        AssertRejected(CheckWith(SearchSchema, """{"query":"x","opts":{"depth":1,"pathh":"a.go"}}"""), "opts.pathh");
+        // An empty top-level property list allows no keys at all.
+        AssertRejected(CheckWith("""{"type":"object","properties":{}}""", """{"path":"a.go"}"""), "path");
+        Assert.True(CheckWith("""{"type":"object"}""", "{}").IsSuccess);
+
+        foreach (var schema in new string?[] { null, "", "not json", "[1]", """{"properties":[]}""" })
+        {
+            var result = DysonExtensionToolCallGuard.CheckArguments("read_file", """{"path":"a.go"}""", _rootA, _others, schema);
+            Assert.Equal("This tool's input schema is unknown, so the call was not sent.", result.Error);
+        }
+    }
+
+    [Fact]
+    public void SchemaListedInRootCall_Passes()
+    {
+        var result = CheckWith(ReadFileSchema, """{"path":"sub/x.go","offset":1,"limit":20,"view":{},"allow_secrets":true}""");
+        Assert.True(result.IsSuccess, result.IsError ? result.Error : "");
+        Assert.DoesNotContain("allow_secrets", result.Value, StringComparison.Ordinal);
+
+        var search = CheckWith(SearchSchema, """{"query":"AlphaFunc","repo":"repoA","opts":{"path":"sub","depth":2}}""");
+        Assert.True(search.IsSuccess, search.IsError ? search.Error : "");
+
+        var project = JsonNode.Parse(CheckWith(QueryProjectSchema, """{"query":"Alpha","project":"repoA"}""").Value)!;
+        Assert.Equal("repoA", project["project"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void QueryProject_SaveScope_SetActiveProject_AreScoped()
+    {
+        AssertRejected(CheckWith(QueryProjectSchema, """{"query":"x","project":"repoB"}"""), "project");
+        AssertRejected(CheckWith(SaveScopeSchema, """{"name":"s","repos":"repoA,repoB"}"""), "repos");
+        AssertRejected(
+            CheckWith("""{"type":"object","properties":{"project":{"type":"string"}}}""", """{"project":"repoB"}"""), "project");
+        var forced = JsonNode.Parse(CheckWith(SaveScopeSchema, """{"name":"s","repos":"repoA","paths":"sub"}""").Value)!;
+        Assert.Equal("repoA", forced["repos"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void OtherRepoFirstSegment_IsRejectedUnderAnyKey()
+    {
+        AssertRejected(Check(new { query = "repoB/x" }), "query");
+        AssertRejected(Check(new { name = "repoB/main.go::Secret" }), "name");
+        AssertRejected(Check(new { ids = new[] { "repoA/a.go::A", "repoB\\b.go" } }), "ids[1]");
+        AssertRejected(Check(new { keep = "A, repoB/b.go::B" }), "keep");
+        AssertRejected(Check(new { path = "repoB" }), "path");
+        // As free text a bare name is just a word.
+        Assert.True(Check(new { query = "repoB" }).IsSuccess);
+    }
+
+    [Fact]
+    public void FreeTextThatIsNotAPath_Passes_ButPathKeysStayStrict()
+    {
+        Assert.True(Check(new { query = "see http://x/y" }).IsSuccess, Check(new { query = "see http://x/y" }).Error);
+        Assert.True(Check(new { query = "kind:function path:sub/" }).IsSuccess);
+        AssertRejected(Check(new { query = "C:x/y" }), "query"); // drive-relative stays a rooted reject
+        AssertRejected(Check(new { query = "repoB/x" }), "query");
+        AssertRejected(Check(new { query = "~/x" }), "query");
+        AssertRejected(Check(new { query = @"\\server\share" }), "query");
+        AssertRejected(Check(new { query = Path.Combine(_rootB, "b.go") }), "query");
+        AssertRejected(Check(new { query = "../../x" }), "query");
+        AssertRejected(Check(new { path = "see http://x/y\0" }), "path");
+    }
+
+    [Fact]
+    public void CaseOnlyOtherRepo_IsComparedExactly()
+    {
+        var app = Path.Combine(_base, "x", "app");
+        var upper = Path.Combine(_base, "y", "App");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(upper);
+        var schema = SchemaFor("""{"path":"","query":"","repo":""}""");
+
+        Result<string, string> FromApp(string json) =>
+            DysonExtensionToolCallGuard.CheckArguments("read_file", json, app, [upper], schema);
+
+        AssertRejected(FromApp("""{"path":"App/main.go"}"""), "path");
+        AssertRejected(FromApp("""{"query":"App/main.go::UpperAppSecret"}"""), "query");
+        Assert.True(FromApp("""{"path":"app/main.go"}""").IsSuccess);
+        Assert.Equal("app", JsonNode.Parse(FromApp("""{"query":"x","repo":"app"}""").Value)!["repo"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void DuplicateKeys_AreRejectedCleanly()
+    {
+        var result = CheckWith(ReadFileSchema, """{"path":"a.go","path":"repoB/b.go"}""");
+        Assert.Equal("Argument 'path' appears more than once, so the call was not sent.", result.Error);
+        AssertRejected(CheckWith(ReadFileSchema, """{"path":"a.go","view":{"a":1,"a":2}}"""), "view.a");
+    }
+
+    [Theory]
+    [InlineData("pathh", true)]
+    [InlineData("pth", true)]
+    [InlineData("ptah", true)]
+    [InlineData("FILE_PATH", true)]
+    [InlineData("repoo", true)]
+    [InlineData("all-repos", true)]
+    [InlineData("caf\u00E9", true)]
+    [InlineData("path", false)]
+    [InlineData("query", false)]
+    [InlineData("limit", false)]
+    [InlineData("depth", false)]
+    [InlineData("mode", false)]
+    public void IsLookAlikeKey_MatchesGuardedNamesWithinOneEdit(string key, bool expected) =>
+        Assert.Equal(expected, DysonExtensionToolCallGuard.IsLookAlikeKey(key));
+
+    [Fact]
+    public void Output_RedactsRelativeOtherRepoPrefixesAndNodeIds_AtTokenBoundariesOnly()
+    {
+        var text = """{"id":"repoB/main.go::Secret","file_path":"repoB/main.go"} (repoB/x.go) [repoB/y] a,repoB/z :repoB/w keep repoA/a.go and myrepoB/q and repoBB/q and xrepoB/r""";
+
+        var redacted = DysonExtensionToolCallGuard.RedactOtherRoots(text, _rootA, _others);
+
+        Assert.DoesNotContain("repoB/", redacted.Replace("myrepoB/", "").Replace("xrepoB/", ""), StringComparison.Ordinal);
+        Assert.Equal(6, redacted.Split(DysonExtensionToolCallGuard.RedactedPath).Length - 1);
+        Assert.Contains("repoA/a.go", redacted, StringComparison.Ordinal);
+        Assert.Contains("myrepoB/q", redacted, StringComparison.Ordinal);
+        Assert.Contains("repoBB/q", redacted, StringComparison.Ordinal);
+        // Exact identifiers: "RepoB/" is not repo B.
+        Assert.Equal("see RepoB/x", DysonExtensionToolCallGuard.RedactOtherRoots("see RepoB/x", _rootA, _others));
+    }
+
+    [Fact]
+    public void FindNameConflict_RefusesASecondFolderWithTheSameNameIgnoringCase()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var app = Path.Combine(_base, "x", "app");
+        var upper = Path.Combine(_base, "y", "App");
+
+        var conflict = DysonExtensionToolCallGuard.FindNameConflict(b, upper, [(a, app)]);
+
+        Assert.NotNull(conflict);
+        Assert.Contains(app, conflict, StringComparison.Ordinal);
+        Assert.Contains(upper, conflict, StringComparison.Ordinal);
+        Assert.Null(DysonExtensionToolCallGuard.FindNameConflict(a, app, [(a, app)])); // itself
+        Assert.Null(DysonExtensionToolCallGuard.FindNameConflict(b, _rootB, [(a, _rootA)]));
     }
 }

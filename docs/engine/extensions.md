@@ -164,33 +164,55 @@ All enabled work directories share one Gortex daemon. Gortex's search tools are 
 
 `DysonCustomMcpHost.CallToolAsync` therefore runs `DysonExtensionToolCallGuard` (`Extensions/DysonExtensionToolCallGuard.cs`) on every call to a server that belongs to an extension. The guard runs before the call is forwarded. File servers are not affected.
 
-The guard decides from the **arguments**, not from tool names, so new Gortex tools need no code change.
+The guard decides from the **arguments** and the tool's own `inputSchema` (from `tools/list`, stored per slot), not from tool names, so new Gortex tools need no code change.
+
+- **Key allowlist** (security F3 H1-a). Gortex fuzzy-matches argument names it does not know: `pathh`, `p_ath`, `filePath`, `ｐath` (fullwidth), `pаth` (Cyrillic), `pa\u200Bth` (zero-width), `projectt`, `allowSecrets`, `allow-secrets` and `allow_secret` all reach the real key. So:
+  - every key must be listed, ordinally, in the tool's `inputSchema.properties`, at the top level and in every nested object whose schema declares properties; any other key is rejected ("Argument 'pathh' is not in this tool's input schema, …");
+  - a tool whose schema cannot be found or parsed fails closed ("This tool's input schema is unknown, …");
+  - a nested object whose schema declares no properties (Gortex's `view`) gets the look-alike rule: a key is rejected when it is non-ASCII, or when its normalised form (NFKC, Unicode format / zero-width characters and whitespace removed, lower-cased, `_` and `-` dropped) equals, or is one edit (insert, delete, substitute, adjacent swap) away from, the normalised form of a guarded key (path keys, repo-scope keys, `allow_secrets`, `all_repos`).
+- **Duplicate keys** (`{"path":"a","path":"repoB/x"}`) are rejected by name at any depth before parsing ("Argument 'path' appears more than once, …").
 
 - **Paths.** The guard walks all objects and arrays (depth cap 32, node cap 10,000; over a cap, it fails closed). A value counts as a path in two cases:
-  - its key is one of `path, paths, file, files, file_path, filepath, filename, dir, directory, root, target, source, from, to, glob, include, exclude, cwd, location` (case-insensitive);
-  - it is any one-line string that looks like a path: rooted, a drive path, UNC or `\\?\`, a leading `~`, or one containing `..`, `/` or `\`.
+  - its key is one of `path, paths, file, files, file_path, filepath, filename, dir, directory, root, target, source, from, to, glob, include, exclude, cwd, location, path_prefix, file_prefix, focus_file, focus_files` (matched on the normalised form, so a schema-listed `filePath` still counts). Path keys are fail-closed: a value that cannot be resolved is rejected;
+  - it is any one-line string that looks like a path: rooted, a drive path, UNC or `\\?\`, a leading `~`, or one containing `..`, `/` or `\`. Under these other keys a value that cannot be resolved as a path (e.g. "see http://x/y", which makes `GetFullPath` throw on Windows) passes as free text, after the other-repo, rooted, UNC and `~` checks.
 
   How a path is checked:
   - Comma lists are checked part by part.
   - A glob is checked on its literal prefix.
   - Each path resolves against the work root. Links are resolved on the deepest existing ancestor (`DysonOpenFolder.RealPath`).
   - Containment uses `DysonOpenFolder.IsUnder`, case-insensitive on Windows and macOS.
-  - A relative path whose first segment names another enabled repo's identifier is rejected. Gortex resolves `repoB/x` against repo B.
-- **Repo scope.** The keys are `repo`, `repos`, `project`, `workspace`, `workspace_id`, `scope` and `ref`. Only this work directory's identifier or its absolute root is accepted, and it is rewritten to the identifier. The identifier is the folder basename Gortex uses as the repo prefix. `scope` mode values such as `staged` or `all` pass through.
+  - **Any string, under any key**, whose first segment (after normalising `\` to `/`, up to the first `/` or `:`) equals another enabled repo's identifier is rejected: Gortex resolves `repoB/x` and node ids such as `repoB/x.go::Sym` against repo B. Identifiers compare **exactly** (ordinal), because Gortex tracks `x\app` and `y\App` as two repos (H1-b). A bare identifier (`repoB`) counts only under path keys; as free text it is just a word.
+- **Repo scope.** The keys are `repo`, `repos`, `project`, `workspace`, `workspace_id`, `scope` and `ref` (including `query_project.project`, `save_scope.repos` and `set_active_project.project`). Only this work directory's identifier or its absolute root is accepted, and it is rewritten to the identifier. The identifier is the folder basename Gortex uses as the repo prefix. `scope` mode values such as `staged` or `all` pass through.
 - **Stripped:** `allow_secrets` and `all_repos`, at any depth.
 - **Rejection** returns an ordinary tool error that names the argument key, never its value: "Path is outside this work directory: argument 'path'." The call never reaches Gortex.
-- **Output.** Absolute paths under other enabled work directories are replaced with `[outside this work directory]` (raw, JSON-escaped and forward-slash forms).
+- **Output.** Absolute paths under other enabled work directories are replaced with `[outside this work directory]` (raw, JSON-escaped and forward-slash forms), and so are relative `otherId/...` prefixes and node ids (`otherId/x.go::Sym`) at a token boundary only: preceded by the start, whitespace, a quote, `(`, `[`, `,` or `:`. Identifiers compare exactly.
+- **Same folder name.** Enabling a work directory whose folder basename equals an already-enabled one, ignoring case, is refused with an error naming both folders, in `DysonExtensionService.ApplyWorkdirChangesAsync` (stored enablement, minus disables in the same batch) and in `DysonGortexExtension.EnableForWorkdirAsync` (live pipeline). The work-directory modal shows it in its error line.
+- **Untrack failure** (H1-d). When `gortex untrack` fails or times out while other work directories stay enabled, the daemon is restarted (`DysonGortexDaemon.RestartNowAsync`). On start it rewrites `config.yaml` from the live list, so the folder drops out instead of staying tracked but unguarded. When none is left, the daemon stops.
 
-**Limits** (also in the `ponytail:` comment in the code):
-- The inspection is heuristic. A bare name with no separator under an unknown key could still resolve against another repo.
+**Limits** (also in the `ponytail:` comments in the code):
+- The guard trusts the server's own `tools/list` schema for the key allowlist. A key the schema lists but the guard does not classify is only checked by value shape.
+- A bare file name with no separator under a path key resolves against this root only. A tool that resolved such a name against another repo would not be caught.
 - Multi-line strings are not inspected as paths.
-- Output redaction only catches absolute paths.
-- Two enabled work directories with the same folder name cannot both be tracked, because Gortex refuses a duplicate prefix.
+- Output redaction is lexical. False-positive ceiling: this repo's own text that mentions `otherId/…` at a token boundary is redacted too. Bare repo names, and other-repo paths without the repo prefix, are not recognised.
 - The upgrade path is one daemon per work directory.
 
 `read_file` is also in the default `toolsDeny`, but the guard does not depend on that. Other agent tools such as `get_file_summary`, `get_symbol_source` and `get_editing_context` take paths.
 
 **Live probe (v0.64.14, two tracked repos):** cross-repo `read_file` by relative and absolute path, `get_file_summary`, `get_symbol_source` with `id: repoB/...`, and `repo:"repoB"` are all rejected by Dyson. `allow_secrets` is stripped. In-root reads and searches work.
+
+**Live probe F3 (v0.64.14; repoA, repoB, `x\app`, `y\App` tracked; through `DysonCustomMcpHost` with `--tools readonly`):**
+- **Rejected by Dyson:**
+  - `ｐath`, `pаth`, `p_ath`, `pathh`, `filePath` and `pa\u200Bth` on `read_file`;
+  - `projectt`, `ｐroject`, `prоject` and plain `project:"repoB"` on `query_project`;
+  - `allowSecrets`, `allow-secrets`, `allow_secret` and `allow_sеcrets`;
+  - `view.pathh`;
+  - `get_symbol_source` `id: repoB/...`;
+  - duplicate `path`;
+  - `App/main.go` and `App/...::Sym` from `x\app`.
+- **Still working:**
+  - own `.env` read with `allow_secrets: true` returns the values masked;
+  - in-root `read_file`, `search_symbols` and `query_project` for the repo itself;
+  - free-text `search_text "see http://x/y"`.
 
 ## Costs (Windows 11 x64, v0.64.14)
 

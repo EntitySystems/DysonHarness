@@ -264,6 +264,37 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         }, CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Stops and starts the daemon now (config files rewritten from the enabled list). Used when an untrack failed, so a
+    /// disabled folder does not stay tracked. Counts as an intentional stop: queued crash / settings restarts are dropped.
+    /// </summary>
+    public Task<VoidResult<string>> RestartNowAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _stopGeneration);
+        return Task.Run(async () =>
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _life.Token);
+            try
+            {
+                await _lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return VoidResult<string>.AsError("Gortex daemon restart was cancelled.");
+            }
+
+            try
+            {
+                await StopCoreAsync(StopCommandTimeout, ExitWait).ConfigureAwait(false);
+                return await StartCoreAsync(linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                _lifecycle.Release();
+            }
+        }, CancellationToken.None);
+    }
+
     private async Task RestartAsync(int generation, CancellationToken ct)
     {
         try

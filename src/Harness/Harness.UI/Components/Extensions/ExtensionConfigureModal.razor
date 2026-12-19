@@ -112,7 +112,15 @@
                         {
                             <p class="ext-cfg__warning" role="status">
                                 <span aria-hidden="true">⚠</span>
-                                The @_texts[d.Key] preset lets the model edit files through @ctx.Item.Info.DisplayName. Those edits bypass Dyson's file-change tracking, diffs and checkpoints.
+                                @if (SplitLines(_texts.GetValueOrDefault(ToolsAllowKey)).Any() && !EditPresets.Contains(_texts[d.Key]))
+                                {
+                                    <text>The Allowed tools list can add tools beyond the @_texts[d.Key] preset, including ones that let the model edit files through @ctx.Item.Info.DisplayName.</text>
+                                }
+                                else
+                                {
+                                    <text>The @_texts[d.Key] preset lets the model edit files through @ctx.Item.Info.DisplayName.</text>
+                                }
+                                Those edits bypass Dyson's file-change tracking, diffs and checkpoints.
                             </p>
                         }
                     </div>
@@ -158,6 +166,8 @@
 
     private const string ToolsDenyKey = "toolsDeny";
 
+    private const string ToolsAllowKey = "toolsAllow";
+
     /// <summary>
     /// Gortex presets that can edit regardless of the default Denied tools (tools/list, v0.64.14): facade-v1 ignores
     /// the deny list; core also has edit_symbol, rename_symbol and batch_edit; edit and full have many more.
@@ -172,6 +182,9 @@
     {
         var preset = _texts.GetValueOrDefault(ToolsPresetKey) ?? "";
         if (EditPresets.Contains(preset))
+            return true;
+        // An allow list can add tools outside the preset, edit tools included: warn whenever it is set.
+        if (SplitLines(_texts.GetValueOrDefault(ToolsAllowKey)).Any())
             return true;
         if (!FileToolPresets.Contains(preset))
             return false;

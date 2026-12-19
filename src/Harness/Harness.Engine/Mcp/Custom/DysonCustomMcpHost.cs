@@ -140,12 +140,15 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
         McpClient? client;
         string? extensionId;
+        string? inputSchema;
         lock (_gate)
         {
             if (!_servers.TryGetValue(serverId, out var slot))
                 return Result<string, string>.AsError($"MCP server '{serverId}' is not connected.");
             client = slot.Client;
             extensionId = slot.Config.ExtensionId;
+            // The schema from tools/list is the guard's key allowlist; none found = the guard fails closed.
+            inputSchema = slot.CatalogTools.FirstOrDefault(t => string.Equals(t.Name, catalogName, StringComparison.Ordinal))?.InputSchemaJson;
         }
 
         // Extension servers share one daemon across work directories: every call is checked here, before the client,
@@ -155,7 +158,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         {
             otherRoots = OtherEnabledRoots(extensionId);
             var guarded = await Task.Run(
-                () => DysonExtensionToolCallGuard.CheckArguments(remoteName, argumentsJson, WorkRoot, otherRoots),
+                () => DysonExtensionToolCallGuard.CheckArguments(remoteName, argumentsJson, WorkRoot, otherRoots, inputSchema),
                 cancellationToken).ConfigureAwait(false);
             if (guarded.IsError)
                 return guarded;

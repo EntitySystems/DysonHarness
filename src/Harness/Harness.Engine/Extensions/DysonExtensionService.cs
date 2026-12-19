@@ -215,6 +215,7 @@ public sealed class DysonExtensionService : IAsyncDisposable
         string? error = null;
         try
         {
+            // Any throw (install state probe, RequestRestart) still reaches the finally, so Installing never sticks.
             await e.Gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
@@ -247,17 +248,23 @@ public sealed class DysonExtensionService : IAsyncDisposable
         {
             error = DysonVerifiedDownload.CancelledMessage;
         }
-
-        lock (e)
+        catch (Exception ex)
         {
-            e.InstallError = error;
-            e.Progress = null;
-            e.InstallCts = null;
-            e.Installing = false;
+            error = $"Install failed: {ex.Message}";
         }
+        finally
+        {
+            lock (e)
+            {
+                e.InstallError = error;
+                e.Progress = null;
+                e.InstallCts = null;
+                e.Installing = false;
+            }
 
-        cts.Dispose();
-        RaiseChanged();
+            cts.Dispose();
+            RaiseChanged();
+        }
     }
 
     /// <summary>
@@ -413,6 +420,11 @@ public sealed class DysonExtensionService : IAsyncDisposable
             lock (e)
                 live = e.Enabled && e.InstallState.Installed;
 
+            // Stored enablement (live or not) minus this batch's disables: the same-folder-name rule (security H1-b).
+            var enabledRoots = await StoredEnabledRootsAsync(id, stores, ct).ConfigureAwait(false);
+            foreach (var change in changes.Where(c => !c.Enabled))
+                enabledRoots.Remove(change.WorkDirectoryId);
+
             var failures = new List<string>();
             foreach (var change in changes)
             {
@@ -428,6 +440,14 @@ public sealed class DysonExtensionService : IAsyncDisposable
                 if (change.Enabled && !Directory.Exists(root))
                 {
                     failures.Add($"{name}: folder not found ({root}).");
+                    continue;
+                }
+
+                if (change.Enabled
+                    && DysonExtensionToolCallGuard.FindNameConflict(
+                        change.WorkDirectoryId, root, enabledRoots.Select(p => (p.Key, p.Value))) is { } conflict)
+                {
+                    failures.Add($"{name}: {conflict}");
                     continue;
                 }
 
@@ -447,6 +467,9 @@ public sealed class DysonExtensionService : IAsyncDisposable
                     failures.Add($"{name}: {saved.Error}");
                     continue;
                 }
+
+                if (change.Enabled)
+                    enabledRoots[change.WorkDirectoryId] = root;
 
                 if (!live)
                     continue;
@@ -476,6 +499,24 @@ public sealed class DysonExtensionService : IAsyncDisposable
                 : VoidResult<string>.AsError(
                     $"{failures.Count} of {changes.Count} work director{(changes.Count == 1 ? "y" : "ies")} failed: {string.Join(" ", failures)}");
         });
+
+    /// <summary>Work directories whose stored config enables <paramref name="id"/> (id → root); unreadable rows are skipped.</summary>
+    private static async Task<Dictionary<Guid, string>> StoredEnabledRootsAsync(
+        string id, DysonExtensionStores stores, CancellationToken ct)
+    {
+        var roots = new Dictionary<Guid, string>();
+        var list = await stores.WorkDirectories.ListAsync(ct).ConfigureAwait(false);
+        if (list.IsError)
+            return roots;
+        foreach (var wd in list.Value)
+        {
+            var config = await stores.WorkDirectoryConfigs.GetAsync(wd.Id, ct).ConfigureAwait(false);
+            if (config.IsSuccess && DysonExtensionWorkdirConfig.TryGet(config.Value, id).Enabled)
+                roots[wd.Id] = wd.AbsolutePath;
+        }
+
+        return roots;
+    }
 
     /// <summary>
     /// Pure: which pending changes alter the tool list of open sessions (enable, disable, or Include↔Discover on

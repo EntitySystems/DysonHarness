@@ -140,6 +140,10 @@ public sealed class DysonGortexExtension : IDysonExtension
         var exists = await Task.Run(() => Directory.Exists(workdir.WorkRoot), ct).ConfigureAwait(false);
         if (!exists)
             return VoidResult<string>.AsError($"Folder not found: {workdir.WorkRoot}");
+        var conflict = DysonExtensionToolCallGuard.FindNameConflict(workdir.WorkDirectoryId, workdir.WorkRoot,
+            _pipeline.GetEnabledWorkdirs(ExtensionId).Select(w => (w.WorkDirectoryId, w.WorkRoot)));
+        if (conflict is not null)
+            return VoidResult<string>.AsError(conflict);
 
         _daemon.SetWorkdir(workdir.WorkDirectoryId, workdir.WorkRoot);
         var enabled = await _pipeline.EnableForWorkdirAsync(ExtensionId, workdir, startNow, ct).ConfigureAwait(false);
@@ -159,11 +163,44 @@ public sealed class DysonGortexExtension : IDysonExtension
         // Pipeline first: once it is off there, a concurrent host prepare can no longer re-add it to the daemon.
         var disabled = await _pipeline.DisableForWorkdirAsync(ExtensionId, workDirectoryId, ct).ConfigureAwait(false);
         var root = _daemon.RemoveWorkdir(workDirectoryId);
-        var untrack = root is null ? VoidResult<string>.Success : await _daemon.UntrackAsync(root, ct).ConfigureAwait(false);
-        if (_daemon.WorkdirCount == 0)
-            await _daemon.StopAsync().ConfigureAwait(false);
+        var untrack = await UntrackOrRestartAsync(
+                root,
+                () => _daemon.WorkdirCount,
+                r => _daemon.UntrackAsync(r, ct),
+                () => _daemon.RestartNowAsync(ct),
+                _daemon.StopAsync)
+            .ConfigureAwait(false);
         return disabled.IsError ? disabled : untrack;
     }
+
+    /// <summary>
+    /// Untracks <paramref name="root"/>; stops the daemon when no work directory is left. When the untrack fails or times
+    /// out while others stay enabled, the daemon is restarted: it rewrites <c>config.yaml</c> from the live list on
+    /// start, so the folder drops out instead of staying tracked but unguarded (security H1-d).
+    /// </summary>
+    internal static async Task<VoidResult<string>> UntrackOrRestartAsync(
+        string? root,
+        Func<int> remaining,
+        Func<string, Task<VoidResult<string>>> untrack,
+        Func<Task<VoidResult<string>>> restart,
+        Func<Task> stop)
+    {
+        var result = root is null ? VoidResult<string>.Success : await untrack(root).ConfigureAwait(false);
+        if (remaining() == 0)
+        {
+            await stop().ConfigureAwait(false);
+            return VoidResult<string>.Success; // a stopped daemon serves nothing; the next start rewrites the list
+        }
+
+        if (result.IsSuccess)
+            return result;
+
+        var restarted = await restart().ConfigureAwait(false);
+        return restarted.IsSuccess
+            ? VoidResult<string>.Success
+            : VoidResult<string>.AsError($"{result.Error} Restarting the Gortex daemon to drop the folder also failed: {restarted.Error}");
+    }
+
 
     public Task StopAsync(CancellationToken ct)
     {
@@ -190,6 +227,13 @@ public sealed class DysonGortexExtension : IDysonExtension
             }
 
             _daemon.SetWorkdir(workDirectoryId, workRoot);
+            // A disable that ran between the check and SetWorkdir already removed the folder; undo the re-add.
+            if (!_pipeline.IsEnabled(ExtensionId, workDirectoryId))
+            {
+                _daemon.RemoveWorkdir(workDirectoryId);
+                return VoidResult<string>.AsError("Gortex is not enabled for this work directory.");
+            }
+
             var started = await _daemon.EnsureStartedAsync(ct).ConfigureAwait(false);
             if (started.IsSuccess)
                 _daemon.KickTrack(workDirectoryId);

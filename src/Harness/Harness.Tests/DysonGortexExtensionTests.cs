@@ -206,6 +206,62 @@ public class DysonGortexExtensionTests
         Assert.Empty(ext.GetRuntimeStatus().Workdirs);
     }
 
+    // Fix F3 security H1-b: Gortex tells repos apart by folder name, so a same-name (ignoring case) second folder is refused.
+    [Fact]
+    public async Task Enable_refuses_a_second_workdir_with_the_same_folder_name()
+    {
+        using var dir = new TempDir();
+        var app = Directory.CreateDirectory(Path.Combine(dir.Path, "x", "app")).FullName;
+        var upper = Directory.CreateDirectory(Path.Combine(dir.Path, "y", "App")).FullName;
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        await using var ext = new DysonGortexExtension(pipeline, new HttpClient(), Path.Combine(dir.Path, "ext"));
+        Assert.True(ext.Configure(null).IsSuccess);
+        var first = Guid.NewGuid();
+        Assert.True((await ext.EnableForWorkdirAsync(
+            new DysonExtensionWorkdir(first, app, true, DysonCustomMcpIncludeMode.Discover), startNow: false, default)).IsSuccess);
+
+        var second = await ext.EnableForWorkdirAsync(
+            new DysonExtensionWorkdir(Guid.NewGuid(), upper, true, DysonCustomMcpIncludeMode.Discover), startNow: false, default);
+
+        Assert.True(second.IsError);
+        Assert.Contains("same folder name", second.Error);
+        Assert.Contains(app, second.Error);
+        Assert.Single(pipeline.GetEnabledWorkdirs("gortex"));
+        Assert.Single(ext.GetRuntimeStatus().Workdirs);
+        // Re-enabling the same work directory is not a conflict with itself.
+        Assert.True((await ext.EnableForWorkdirAsync(
+            new DysonExtensionWorkdir(first, app, true, DysonCustomMcpIncludeMode.Include), startNow: false, default)).IsSuccess);
+    }
+
+    // Fix F3 security H1-d: a failed untrack while other work directories stay enabled restarts the daemon.
+    [Fact]
+    public async Task UntrackOrRestart_restarts_on_failure_and_stops_when_none_left()
+    {
+        var calls = new List<string>();
+        Task<VoidResult<string>> Untrack(string r) { calls.Add("untrack " + r); return Task.FromResult(VoidResult<string>.AsError("gortex untrack timed out after 60 s.")); }
+        Task<VoidResult<string>> Restart() { calls.Add("restart"); return Task.FromResult(VoidResult<string>.Success); }
+        Task Stop() { calls.Add("stop"); return Task.CompletedTask; }
+
+        var restarted = await DysonGortexExtension.UntrackOrRestartAsync("/r", () => 1, Untrack, Restart, Stop);
+        Assert.True(restarted.IsSuccess);
+        Assert.Equal(new[] { "untrack /r", "restart" }, calls);
+
+        calls.Clear();
+        var stopped = await DysonGortexExtension.UntrackOrRestartAsync("/r", () => 0, Untrack, Restart, Stop);
+        Assert.True(stopped.IsSuccess);
+        Assert.Equal(new[] { "untrack /r", "stop" }, calls);
+
+        calls.Clear();
+        var ok = await DysonGortexExtension.UntrackOrRestartAsync(
+            "/r", () => 1, r => { calls.Add("untrack " + r); return Task.FromResult(VoidResult<string>.Success); }, Restart, Stop);
+        Assert.True(ok.IsSuccess);
+        Assert.Equal(new[] { "untrack /r" }, calls);
+
+        var bothFailed = await DysonGortexExtension.UntrackOrRestartAsync(
+            "/r", () => 1, Untrack, () => Task.FromResult(VoidResult<string>.AsError("no binary")), Stop);
+        Assert.Contains("also failed: no binary", bothFailed.Error);
+    }
+
     // Fix F2 item 6 (security M1): cmd.exe metacharacters in the binary path are refused on Windows only.
     [Theory]
     [InlineData('&')]
