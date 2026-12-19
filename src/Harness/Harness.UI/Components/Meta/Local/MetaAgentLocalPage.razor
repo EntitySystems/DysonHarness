@@ -298,9 +298,9 @@
                                 </button>
                             </div>
                         </div>
-                        @if (_pasteNote is not null)
+                        @if (_pastePath is { } pastePath && Host.PendingFilePaths.Contains(pastePath))
                         {
-                            <span class="list-item__meta meta-composer__paste-note" role="status">@_pasteNote</span>
+                            <span class="list-item__meta meta-composer__paste-note" role="status">@DysonComposerUploads.PastedTextSavedNote(System.IO.Path.GetFileName(pastePath))</span>
                         }
                         <span class="list-item__meta meta-composer__hint">Ctrl+Enter to send · paste/drop files or images · hold Ctrl+M to talk · voice mode: pick Callsign, Immediate, or Push to talk</span>
                     </div>
@@ -450,8 +450,8 @@
     private bool _imageCaptureBound;
     private bool _dragOver;
     private int _fileInputKey;
-    /// <summary>"Long paste saved as …" under the composer; cleared on send.</summary>
-    private string? _pasteNote;
+    /// <summary>Last long paste's upload path; "Long paste saved as …" shows while it is still attached.</summary>
+    private string? _pastePath;
     private DotNetObjectReference<MetaAgentLocalPage>? _imageCaptureRef;
     private readonly MetaChatA2uiState _hudA2ui = new();
 
@@ -1219,7 +1219,7 @@
 
         _draftBoundId = _metaSessionId;
         _draft = "";
-        _pasteNote = null;
+        _pastePath = null;
         _draftBeforeVoice = null;
         var gen = ++_draftGeneration;
         if (_metaSessionId is not Guid id || id == Guid.Empty)
@@ -1263,7 +1263,7 @@
             return;
 
         _error = null;
-        _pasteNote = null;
+        _pastePath = null;
         _draft = "";
         // Clear the stored draft now: an idle send awaits the whole turn, and a row cleared only afterwards would
         // bring the sent text back on a switch or reload meanwhile. A failed send re-saves it below.
@@ -1352,7 +1352,7 @@
         if (queued.IsError)
             Host.ReportError(DysonComposerUploads.PastedTextSaveFailed(queued.Error));
         else
-            _pasteNote = DysonComposerUploads.PastedTextSavedNote(Path.GetFileName(queued.Value));
+            _pastePath = queued.Value;
     }
 
     [JSInvokable]

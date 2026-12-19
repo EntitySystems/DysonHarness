@@ -250,9 +250,9 @@
                     </span>
                 </div>
                 <div class="composer__hint">
-                    @if (_pasteNote is not null)
+                    @if (_pastePath is { } pastePath && Host.PendingFilePaths.Contains(pastePath))
                     {
-                        <span class="list-item__meta composer__paste-note" role="status">@_pasteNote</span>
+                        <span class="list-item__meta composer__paste-note" role="status">@DysonComposerUploads.PastedTextSavedNote(System.IO.Path.GetFileName(pastePath))</span>
                     }
                     <span class="list-item__meta">Ctrl+Enter to send · paste/drop files or images · /help for commands@(ContextLimitLocked ? " · hold Ctrl+M to talk" : "")</span>
                 </div>
@@ -271,8 +271,8 @@
     private ComposerHelpModal? _helpModal;
     private bool _textareaBound;
     private bool _imageCaptureBound;
-    /// <summary>"Long paste saved as …" in the footer hint; cleared on submit.</summary>
-    private string? _pasteNote;
+    /// <summary>Last long paste's upload path; "Long paste saved as …" shows while it is still attached.</summary>
+    private string? _pastePath;
     private bool _dragOver;
     private DotNetObjectReference<Composer>? _dotNetRef;
     private int _fileInputKey;
@@ -823,7 +823,7 @@
         if (queued.IsError)
             Host.ReportError(DysonComposerUploads.PastedTextSaveFailed(queued.Error));
         else
-            _pasteNote = DysonComposerUploads.PastedTextSavedNote(Path.GetFileName(queued.Value));
+            _pastePath = queued.Value;
     }
 
     [JSInvokable]
@@ -860,7 +860,7 @@
         }
 
         _text = "";
-        _pasteNote = null;
+        _pastePath = null;
         _slashOpen = false;
         _suggestions = [];
         _highlight = 0;

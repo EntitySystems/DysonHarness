@@ -18,7 +18,7 @@ public class DysonComposerLongPasteTests
         // theme.js reads exactly these two property names from the third attachFileCapture argument.
         var json = JsonSerializer.Serialize(DysonComposerUploads.PasteCaptureOptions);
         Assert.Equal(
-            $$"""{"maxPasteChars":{{DysonComposerUploads.MaxInlinePasteChars}},"pasteFileName":"{{DysonComposerUploads.PastedTextMarkerName}}"}""",
+            $$"""{"maxPasteChars":{{DysonComposerUploads.MaxInlinePasteChars}},"maxPasteBytes":{{DysonComposerUploads.MaxInlinePasteBytes}},"pasteFileName":"{{DysonComposerUploads.PastedTextMarkerName}}"}""",
             json);
     }
 
@@ -36,12 +36,16 @@ public class DysonComposerLongPasteTests
         Assert.Contains($"pasteOverflows(0, 0, {max}, {max})", js, StringComparison.Ordinal);
         Assert.Contains($"pasteOverflows(0, 0, {max + 1}, {max})", js, StringComparison.Ordinal);
         Assert.Contains("return max > 0 && boxLength - selectedLength + pasteLength > max;", js, StringComparison.Ordinal);
+        Assert.Contains($"pasteOverflowsBytes(\"\\u65e5\".repeat(11000), {DysonComposerUploads.MaxInlinePasteBytes})", js, StringComparison.Ordinal);
+        // The byte cap must stay under the 32 KB Blazor hub message limit.
+        Assert.True(DysonComposerUploads.MaxInlinePasteBytes < 32 * 1024);
     }
 
     [Fact]
     public void Marker_and_file_name()
     {
-        Assert.True(DysonComposerUploads.IsPastedTextMarker("pasted-text.txt"));
+        Assert.True(DysonComposerUploads.IsPastedTextMarker("__dyson-long-paste__.txt"));
+        Assert.False(DysonComposerUploads.IsPastedTextMarker("pasted-text.txt"));
         Assert.False(DysonComposerUploads.IsPastedTextMarker("notes.txt"));
         Assert.False(DysonComposerUploads.IsPastedTextMarker(null));
 

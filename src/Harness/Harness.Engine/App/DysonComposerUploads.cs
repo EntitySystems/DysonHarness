@@ -15,16 +15,23 @@ public static class DysonComposerUploads
     /// <summary>
     /// A text paste that would leave the composer longer than this (UTF-16 units) is saved as a
     /// <c>.txt</c> upload instead of being inserted. Same cap as a remote/mobile prompt; the local
-    /// composers had none, and a box this long already nears the 32 KB circuit message limit on oninput.
+    /// composers had none.
     /// </summary>
     public const int MaxInlinePasteChars = DysonRemoteSessionFacade.MaxPromptLength;
 
-    /// <summary>Name theme.js gives the long-paste <c>File</c>; the composer renames it with <see cref="PastedTextFileName"/>.</summary>
-    public const string PastedTextMarkerName = "pasted-text.txt";
+    /// <summary>
+    /// Second long-paste test: the box value as the UTF-8 JSON string <c>oninput</c> sends. The Blazor hub drops a
+    /// message over 32 KB (default <c>MaximumReceiveMessageSize</c>), and CJK text reaches that well under
+    /// <see cref="MaxInlinePasteChars"/>; 28 KB leaves room for the event envelope.
+    /// </summary>
+    public const int MaxInlinePasteBytes = 28 * 1024;
 
-    /// <summary>Third argument of <c>dysonComposer.attachFileCapture</c> (theme.js): the long-paste cap and marker name.</summary>
+    /// <summary>Name theme.js gives the long-paste <c>File</c>; the composer renames it with <see cref="PastedTextFileName"/>.</summary>
+    public const string PastedTextMarkerName = "__dyson-long-paste__.txt";
+
+    /// <summary>Third argument of <c>dysonComposer.attachFileCapture</c> (theme.js): the long-paste caps and marker name.</summary>
     public static object PasteCaptureOptions { get; } =
-        new { maxPasteChars = MaxInlinePasteChars, pasteFileName = PastedTextMarkerName };
+        new { maxPasteChars = MaxInlinePasteChars, maxPasteBytes = MaxInlinePasteBytes, pasteFileName = PastedTextMarkerName };
 
     /// <summary>True for the file theme.js built from a long text paste.</summary>
     public static bool IsPastedTextMarker(string? fileName) =>
