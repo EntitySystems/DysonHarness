@@ -1,0 +1,334 @@
+@namespace Harness.UI.Components.Extensions
+@using System.Globalization
+@using System.Text.Json
+@using System.Text.Json.Nodes
+@using Microsoft.AspNetCore.Components.Web
+
+<DysonTransition TItem="DysonExtensionView" Item="@(_open ? _view : null)" ExitMs="140" RestoreFocus="true" OnEntered="FocusDialogAsync" Context="ctx">
+    <div class="workdir-modal-backdrop dyson-fade-scale @ctx.StateClass"
+         @onclick="() => { if (!ctx.IsExiting) Close(); }"
+         @onkeydown="OnKeyDown">
+        <div class="workdir-settings-modal ext-cfg"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="ext-cfg-title"
+             tabindex="-1"
+             @ref="_dialogEl"
+             @onclick:stopPropagation="true">
+            <div class="workdir-modal__header">
+                <h3 id="ext-cfg-title">Configure @ctx.Item.Info.DisplayName</h3>
+                <button type="button" class="btn btn-ghost workdir-modal__close" aria-label="Close" @onclick="() => { if (!ctx.IsExiting) Close(); }">×</button>
+            </div>
+
+            <div class="workdir-settings-modal__body">
+                @if (!string.IsNullOrEmpty(_error))
+                {
+                    <p class="ext-cfg__error" role="alert">@_error</p>
+                }
+
+                @foreach (var descriptor in ctx.Item.Descriptors)
+                {
+                    var d = descriptor;
+                    var fieldId = $"ext-cfg-{d.Key}";
+                    var helpId = $"{fieldId}-help";
+                    var errId = $"{fieldId}-error";
+                    var hasError = _fieldErrors.TryGetValue(d.Key, out var fieldError);
+                    var describedBy = hasError ? $"{helpId} {errId}" : helpId;
+                    <div class="ext-cfg__field">
+                        @switch (d.Kind)
+                        {
+                            case DysonExtensionSettingKind.Bool:
+                                <label class="checkbox-row ext-cfg__check" for="@fieldId">
+                                    <input id="@fieldId"
+                                           type="checkbox"
+                                           checked="@_bools.GetValueOrDefault(d.Key)"
+                                           disabled="@_saving"
+                                           aria-describedby="@describedBy"
+                                           aria-invalid="@(hasError ? "true" : null)"
+                                           @onchange="e => SetBool(d.Key, e)" />
+                                    <span>@d.Label</span>
+                                </label>
+                                break;
+                            case DysonExtensionSettingKind.Int:
+                                <label class="ext-cfg__label" for="@fieldId">@d.Label</label>
+                                <input id="@fieldId"
+                                       type="number"
+                                       inputmode="numeric"
+                                       step="1"
+                                       min="@d.Min"
+                                       max="@d.Max"
+                                       class="ext-cfg__input ext-cfg__input--num"
+                                       value="@_texts.GetValueOrDefault(d.Key)"
+                                       disabled="@_saving"
+                                       aria-describedby="@describedBy"
+                                       aria-invalid="@(hasError ? "true" : null)"
+                                       @onchange="e => SetText(d.Key, e)" />
+                                break;
+                            case DysonExtensionSettingKind.Choice:
+                                <label class="ext-cfg__label" for="@fieldId">@d.Label</label>
+                                <select id="@fieldId"
+                                        class="ext-cfg__input"
+                                        value="@_texts.GetValueOrDefault(d.Key)"
+                                        disabled="@_saving"
+                                        aria-describedby="@describedBy"
+                                        aria-invalid="@(hasError ? "true" : null)"
+                                        @onchange="e => SetText(d.Key, e)">
+                                    @foreach (var choice in d.Choices ?? Array.Empty<string>())
+                                    {
+                                        <option value="@choice" selected="@(choice == _texts.GetValueOrDefault(d.Key))">@choice</option>
+                                    }
+                                </select>
+                                break;
+                            case DysonExtensionSettingKind.TextList:
+                                <label class="ext-cfg__label" for="@fieldId">@d.Label</label>
+                                <textarea id="@fieldId"
+                                          class="ext-cfg__input mono"
+                                          rows="3"
+                                          spellcheck="false"
+                                          disabled="@_saving"
+                                          aria-describedby="@describedBy"
+                                          aria-invalid="@(hasError ? "true" : null)"
+                                          value="@_texts.GetValueOrDefault(d.Key)"
+                                          @oninput="e => SetText(d.Key, e)"></textarea>
+                                break;
+                            default:
+                                <label class="ext-cfg__label" for="@fieldId">@d.Label</label>
+                                <input id="@fieldId"
+                                       type="text"
+                                       class="ext-cfg__input"
+                                       value="@_texts.GetValueOrDefault(d.Key)"
+                                       disabled="@_saving"
+                                       aria-describedby="@describedBy"
+                                       aria-invalid="@(hasError ? "true" : null)"
+                                       @onchange="e => SetText(d.Key, e)" />
+                                break;
+                        }
+                        <p id="@helpId" class="ext-cfg__help">@d.Description</p>
+                        @if (hasError)
+                        {
+                            <p id="@errId" class="ext-cfg__field-error" role="alert">@fieldError</p>
+                        }
+                        @if (d.Key == ToolsPresetKey && EditPresets.Contains(_texts.GetValueOrDefault(d.Key) ?? ""))
+                        {
+                            <p class="ext-cfg__warning" role="status">
+                                <span aria-hidden="true">⚠</span>
+                                The @_texts[d.Key] preset lets the model edit files through @ctx.Item.Info.DisplayName. Those edits bypass Dyson's file-change tracking, diffs and checkpoints.
+                            </p>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="ext-cfg__footer">
+                @{
+                    var (daemon, proxies) = ChangedScopes(ctx.Item);
+                }
+                @if ((daemon && ctx.Item.Enabled) || (proxies && ctx.Item.EnabledWorkdirCount > 0))
+                {
+                    <div class="ext-cfg__warning ext-cfg__warning--banner" role="status">
+                        <span aria-hidden="true">⚠</span>
+                        <div>
+                            @if (daemon && ctx.Item.Enabled)
+                            {
+                                <p>Saving restarts the @ctx.Item.Info.DisplayName service; open sessions keep their tools and queries pause briefly while it reloads.</p>
+                            }
+                            @if (proxies && ctx.Item.EnabledWorkdirCount > 0)
+                            {
+                                var n = ctx.Item.EnabledWorkdirCount;
+                                <p>Saving reconnects @ctx.Item.Info.DisplayName in @n work @(n == 1 ? "directory" : "directories"); open sessions get an updated tool list, so their next request runs without the prompt cache.</p>
+                            }
+                        </div>
+                    </div>
+                }
+                <div class="btn-row ext-cfg__buttons">
+                    <button type="button" class="btn btn-ghost" disabled="@_saving" @onclick="() => { if (!ctx.IsExiting) ResetToDefaults(ctx.Item); }">Reset to defaults</button>
+                    <span class="ext-cfg__spacer"></span>
+                    <button type="button" class="btn btn-ghost" @onclick="() => { if (!ctx.IsExiting) Close(); }">Cancel</button>
+                    <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="() => ctx.IsExiting ? Task.CompletedTask : SaveAsync(ctx.Item)">
+                        @(_saving ? "Saving…" : "Save")
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</DysonTransition>
+
+@code {
+    private const string ToolsPresetKey = "toolsPreset";
+
+    /// <summary>Gortex presets that include file-editing tools (plan 558 D10).</summary>
+    private static readonly HashSet<string> EditPresets = new(StringComparer.Ordinal) { "facade-v1", "agent", "core", "edit", "full" };
+
+    private bool _open;
+    private bool _saving;
+    private string? _error;
+    private DysonExtensionView? _view;
+    private ElementReference _dialogEl;
+
+    /// <summary>Int / Choice / Text / TextList (newline-joined) values as edited.</summary>
+    private Dictionary<string, string> _texts = new(StringComparer.Ordinal);
+    private Dictionary<string, bool> _bools = new(StringComparer.Ordinal);
+    private Dictionary<string, string> _initialTexts = new(StringComparer.Ordinal);
+    private Dictionary<string, bool> _initialBools = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
+
+
+    [Parameter, EditorRequired] public DysonExtensionService Service { get; set; } = default!;
+    [Parameter, EditorRequired] public DysonExtensionStores Stores { get; set; } = default!;
+
+    public Task OpenAsync(DysonExtensionView view)
+    {
+        _view = view;
+        _error = null;
+        _fieldErrors.Clear();
+        _saving = false;
+        Load(view.Descriptors, view.Settings);
+        _initialTexts = new Dictionary<string, string>(_texts, StringComparer.Ordinal);
+        _initialBools = new Dictionary<string, bool>(_bools, StringComparer.Ordinal);
+        _open = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private void Load(IReadOnlyList<DysonExtensionSettingDescriptor> descriptors, JsonObject? values)
+    {
+        _texts = new Dictionary<string, string>(StringComparer.Ordinal);
+        _bools = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var d in descriptors)
+        {
+            var node = values is not null && values.TryGetPropertyValue(d.Key, out var v) ? v : d.Default;
+            if (d.Kind == DysonExtensionSettingKind.Bool)
+                _bools[d.Key] = node?.GetValueKind() == JsonValueKind.True;
+            else
+                _texts[d.Key] = ToText(d.Kind, node);
+        }
+    }
+
+    private static string ToText(DysonExtensionSettingKind kind, JsonNode? node)
+    {
+        if (node is null)
+            return "";
+        if (kind == DysonExtensionSettingKind.TextList)
+        {
+            return node is JsonArray array
+                ? string.Join("\n", array.Select(i => i?.GetValueKind() == JsonValueKind.String ? i.GetValue<string>() : i?.ToJsonString() ?? ""))
+                : "";
+        }
+
+        return node.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : node.ToJsonString();
+    }
+
+    private void ResetToDefaults(DysonExtensionView view)
+    {
+        _fieldErrors.Clear();
+        _error = null;
+        Load(view.Descriptors, null);
+    }
+
+    private void SetText(string key, ChangeEventArgs e)
+    {
+        _texts[key] = e.Value?.ToString() ?? "";
+        _fieldErrors.Remove(key);
+    }
+
+    private void SetBool(string key, ChangeEventArgs e)
+    {
+        _bools[key] = e.Value is bool b ? b : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        _fieldErrors.Remove(key);
+    }
+
+    /// <summary>Which restart scopes the pending edits touch (drives the warning banner).</summary>
+    private (bool Daemon, bool Proxies) ChangedScopes(DysonExtensionView view)
+    {
+        bool daemon = false, proxies = false;
+        foreach (var d in view.Descriptors)
+        {
+            var changed = d.Kind == DysonExtensionSettingKind.Bool
+                ? _bools.GetValueOrDefault(d.Key) != _initialBools.GetValueOrDefault(d.Key)
+                : !string.Equals(Normalize(d, _texts.GetValueOrDefault(d.Key)), Normalize(d, _initialTexts.GetValueOrDefault(d.Key)), StringComparison.Ordinal);
+            if (!changed)
+                continue;
+            if (d.Restarts == DysonExtensionRestartScope.Daemon)
+                daemon = true;
+            else
+                proxies = true;
+        }
+
+        return (daemon, proxies);
+    }
+
+    private static string Normalize(DysonExtensionSettingDescriptor d, string? text) =>
+        d.Kind == DysonExtensionSettingKind.TextList
+            ? string.Join("\n", SplitLines(text))
+            : (text ?? "").Trim();
+
+    private static IEnumerable<string> SplitLines(string? text) =>
+        (text ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0);
+
+    private async Task SaveAsync(DysonExtensionView view)
+    {
+        _error = null;
+        _fieldErrors.Clear();
+        var settings = new JsonObject();
+        foreach (var d in view.Descriptors)
+        {
+            switch (d.Kind)
+            {
+                case DysonExtensionSettingKind.Bool:
+                    settings[d.Key] = _bools.GetValueOrDefault(d.Key);
+                    break;
+                case DysonExtensionSettingKind.Int:
+                    if (int.TryParse(_texts.GetValueOrDefault(d.Key)?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n))
+                        settings[d.Key] = n;
+                    else
+                        _fieldErrors[d.Key] = "Enter a whole number.";
+                    break;
+                case DysonExtensionSettingKind.TextList:
+                    settings[d.Key] = new JsonArray(SplitLines(_texts.GetValueOrDefault(d.Key)).Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
+                    break;
+                default:
+                    settings[d.Key] = _texts.GetValueOrDefault(d.Key) ?? "";
+                    break;
+            }
+        }
+
+        if (_fieldErrors.Count > 0)
+            return;
+
+        _saving = true;
+        try
+        {
+            var saved = await Service.SaveSettingsAsync(view.Info.Id, settings, Stores, CancellationToken.None);
+            if (saved.IsError)
+            {
+                // Engine errors name the key in quotes ('toolsPreset' must be …); show it under that field.
+                var key = view.Descriptors.FirstOrDefault(d => saved.Error.Contains($"'{d.Key}'", StringComparison.Ordinal))?.Key;
+                if (key is not null)
+                    _fieldErrors[key] = saved.Error;
+                else
+                    _error = saved.Error;
+                return;
+            }
+
+            _open = false;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private void Close() => _open = false;
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+            Close();
+    }
+
+    private async Task FocusDialogAsync()
+    {
+        try { await _dialogEl.FocusAsync(); }
+        catch { /* dialog may already be gone */ }
+    }
+}

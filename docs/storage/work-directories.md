@@ -43,6 +43,14 @@ Missing row ⇒ treat as `{ "mcpActive": true }` (opt-out via settings). Helpers
 
 `forkWorktree` (bool) is the per-workdir default for the composer **Worktree** checkbox. Missing key, null document, or non-boolean ⇒ **false** (opt-in only via explicit `true`). Helpers: `TryGetForkWorktree` / `WithForkWorktree`. `CreateDefault` stays `{ "mcpActive": true }` only — it does not write `forkWorktree`. The composer checkbox upserts this key on the **active** work directory (last value = default for **new** sessions on that workdir). New session create copies it into `sessions.WorktreeEnabled`. Do not store this default in `app_settings` (a git default must not leak onto a non-git workdir).
 
+`extensions` (object) holds per-workdir extension choices ([engine/extensions.md](../engine/extensions.md)), written by Settings → Extensions → **Work directories**:
+
+```json
+{ "mcpActive": true, "extensions": { "gortex": { "enabled": true, "includeMode": "Discover" } } }
+```
+
+Fail-closed: only JSON `true` enables, only the exact string `"Include"` includes (anything else is Discover). Missing key ⇒ disabled. Helpers: `DysonExtensionWorkdirConfig.TryGet` / `With` (Engine; keeps every other key). Cascade-deleted with the row.
+
 ### `IDysonWorkDirectoryConfigurationRepository`
 
 - `GetAsync(workDirectoryId)` — stored doc or default (does not materialize)
@@ -57,6 +65,7 @@ One JSON file per server: `{workRoot}/.dyson/mcp/{serverId}.json` (Cursor/Claude
 - **Include mode (per-server `includeMode`):** `"Include"` or `"Discover"` (exact, ordinal, case-sensitive). A missing key or JSON `null` means **Discover** — the default for every existing and new server, with no config rewrite or backfill (the new-server stub has no key). Only `"includeMode": "Include"` opts into automatic exposure: its tools are in every session catalog that mode, policy and server state permit. A **Discover** server still connects eagerly, but its tools stay out of a session's catalog until that session calls `DiscoverCustomMcp` (see [engine README](../engine/README.md)). Any other value (`"discover"`, `""`, `1`, `true`, an object…) is a parse error: `WriteAsync` rejects it, and on load the server is skipped and shows as `Error` (not connected, no tools); an invalid value never widens exposure. `includeMode` is independent of `disabled` (disabled means no tools in either mode). `DysonCustomMcpConfigLoader.SetIncludeModeAsync` writes `"includeMode": "Include"` for Include and removes the key for Discover, keeping every other key; the watcher-driven refresh re-applies it to all sessions. The modal shows an **Include mode** picker per server.
 - Engine: `DysonCustomMcpHost` (workdir refcount) + `DysonCustomMcpPromptUpdater` (FileSystemWatcher + debounce) merge `{serverId}__{toolName}` into session catalogs when active
 - UI: cog on each workdir row → `WorkDirectorySettingsModal` (toggle, add/edit/restart/delete servers)
+- **Extension rows:** servers an extension enables here (e.g. `gortex`) are not files; the host merges them from `DysonRuntimeExtensionMcpPipeline`. They have `ExtensionId` set, `ListCustomMcps` `source: "extension:{id}"` and an optional `note`. The modal shows them read-only ("Managed by Gortex · Settings → Extensions", plus **Restart**; no toggle, include picker, edit or delete). An extension id shadows a file server with the same id (that file server shows a reserved-id `Error`). `mcpActive` off turns extension servers off too. See [engine/extensions.md](../engine/extensions.md)
 
 ## `IDysonWorkDirectoryRepository`
 

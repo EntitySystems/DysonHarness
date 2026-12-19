@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Client;
 
@@ -16,9 +18,19 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     private readonly ConcurrentDictionary<DysonAgentSession, byte> _sessions = new();
     private readonly DysonCustomMcpToolMap _toolMap = new();
     private readonly List<DysonCustomMcpServerStatus> _statuses = [];
+    private readonly Dictionary<string, List<DateTimeOffset>> _restartAttempts = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly DysonRuntimeExtensionMcpPipeline? _extensions;
     private int _disposed;
 
-    public DysonCustomMcpHost(Guid workDirectoryId, string workRoot, bool mcpActive = true)
+    internal static readonly TimeSpan PrepareTimeout = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(10);
+
+    public DysonCustomMcpHost(
+        Guid workDirectoryId,
+        string workRoot,
+        bool mcpActive = true,
+        DysonRuntimeExtensionMcpPipeline? extensions = null)
     {
         if (workDirectoryId == Guid.Empty)
             throw new ArgumentException("Work directory id is required.", nameof(workDirectoryId));
@@ -27,6 +39,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         WorkDirectoryId = workDirectoryId;
         WorkRoot = Path.GetFullPath(workRoot);
         McpActive = mcpActive;
+        _extensions = extensions;
         PromptUpdater = new DysonCustomMcpPromptUpdater(this);
     }
 
@@ -58,8 +71,22 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
     public IReadOnlyList<DysonCustomMcpServerStatus> GetStatuses()
     {
+        DysonCustomMcpServerStatus[] rows;
         lock (_gate)
-            return _statuses.ToArray();
+            rows = _statuses.ToArray();
+
+        if (_extensions is null)
+            return rows;
+
+        // Notes are live (e.g. indexing progress), so they are read at query time, outside the gate.
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (rows[i].ExtensionId is { } ext
+                && _extensions.FindServer(ext, rows[i].ServerId)?.StatusNote is { } note)
+                rows[i] = rows[i].WithNote(note(WorkDirectoryId));
+        }
+
+        return rows;
     }
 
     /// <summary>
@@ -79,10 +106,19 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         return VoidResult<string>.Success;
     }
 
+    /// <summary>Forces a reconnect of <paramref name="serverId"/> (null = every server) and resets its crash backoff.</summary>
     public VoidResult<string> RequestRestart(string? serverId = null)
     {
         if (_disposed != 0)
             return new VoidResult<string>("Custom MCP host is disposed.");
+
+        lock (_gate)
+        {
+            if (serverId is null)
+                _restartAttempts.Clear();
+            else
+                _restartAttempts.Remove(serverId);
+        }
 
         PromptUpdater.NotifyRestartRequested(serverId);
         return VoidResult<string>.Success;
@@ -109,9 +145,15 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             client = slot.Client;
         }
 
-        return await DysonCustomMcpClientFactory
+        var result = await DysonCustomMcpClientFactory
             .CallToolAsync(client, remoteName, argumentsJson, cancellationToken)
             .ConfigureAwait(false);
+
+        // A JSON-RPC error response is an ordinary tool error; only a closed transport means the server died.
+        if (result.IsError && (result.Exception is IOException or ClientTransportClosedException || client.Completion.IsCompleted))
+            MarkCrashed(serverId, client);
+
+        return result;
     }
 
     /// <summary>
@@ -244,13 +286,20 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             return;
         }
 
-        // Disconnect servers that disappeared or need reconnect.
+        // McpActive is true here, so the master switch already keeps extension servers off when it is off.
+        var (configs, shadowed) = MergeConfigs(
+            loaded.Value,
+            _extensions?.GetServerConfigs(WorkDirectoryId, WorkRoot) ?? [],
+            skipErrors);
+        var restarts = PromptUpdater.TakePendingRestarts();
+
+        // Disconnect servers that disappeared.
         Dictionary<string, ServerSlot> previous;
         lock (_gate)
             previous = new Dictionary<string, ServerSlot>(_servers, StringComparer.Ordinal);
 
         var desiredIds = new HashSet<string>(
-            loaded.Value.Select(c => c.ServerId),
+            configs.Select(c => c.ServerId),
             StringComparer.Ordinal);
 
         foreach (var (id, slot) in previous)
@@ -259,7 +308,10 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             {
                 await DisposeClientAsync(slot).ConfigureAwait(false);
                 lock (_gate)
+                {
                     _servers.Remove(id);
+                    _restartAttempts.Remove(id);
+                }
             }
         }
 
@@ -282,7 +334,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         var newMap = new DysonCustomMcpToolMap();
         var catalogByServer = new Dictionary<string, List<DysonMcpTool>>(StringComparer.Ordinal);
 
-        foreach (var config in loaded.Value)
+        foreach (var config in configs)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -309,32 +361,55 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 continue;
             }
 
-            // Reconnect every refresh (ponytail: always reconnect; upgrade = fingerprint configs).
-            if (_servers.TryGetValue(config.ServerId, out var existing))
+            var fingerprint = Fingerprint(config);
+            var forced = restarts.All || restarts.Ids.Contains(config.ServerId);
+            previous.TryGetValue(config.ServerId, out var existing);
+
+            var kept = KeepSlot(existing, config, fingerprint, forced, newMap, reserved);
+            if (kept is not null)
+            {
+                lock (_gate)
+                    _servers[config.ServerId] = kept;
+                catalogByServer[config.ServerId] = kept.CatalogTools;
+                continue;
+            }
+
+            if (existing is not null)
             {
                 await DisposeClientAsync(existing).ConfigureAwait(false);
                 lock (_gate)
                     _servers.Remove(config.ServerId);
             }
 
-            var connected = await DysonCustomMcpClientFactory
-                .ConnectAsync(config, WorkRoot, cancellationToken)
-                .ConfigureAwait(false);
+            var prepared = await PrepareExtensionAsync(config, cancellationToken).ConfigureAwait(false);
+            var connected = prepared.IsError
+                ? Result<McpClient, string>.AsError(prepared.Error)
+                : await DysonCustomMcpClientFactory
+                    .ConnectAsync(config, WorkRoot, cancellationToken)
+                    .ConfigureAwait(false);
 
             if (connected.IsError)
             {
-                connectErrors[config.ServerId] = connected.Error;
+                // An extension slot that fails while coming back from a crash stays in the backoff cycle.
+                var retry = existing?.Crashed == true && config.ExtensionId is not null;
+                var error = connected.Error;
                 lock (_gate)
                 {
-                    _servers[config.ServerId] = new ServerSlot
+                    var slot = new ServerSlot
                     {
                         Config = config,
+                        Fingerprint = fingerprint,
                         Disabled = false,
-                        LastError = connected.Error,
+                        Crashed = retry,
+                        LastError = error,
                         CatalogTools = [],
                     };
+                    _servers[config.ServerId] = slot;
+                    if (retry)
+                        error = ScheduleCrashRestartLocked(slot, error);
                 }
 
+                connectErrors[config.ServerId] = error;
                 catalogByServer[config.ServerId] = [];
                 continue;
             }
@@ -352,6 +427,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                     _servers[config.ServerId] = new ServerSlot
                     {
                         Config = config,
+                        Fingerprint = fingerprint,
                         Disabled = false,
                         LastError = listed.Error,
                         CatalogTools = [],
@@ -392,12 +468,14 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 _servers[config.ServerId] = new ServerSlot
                 {
                     Config = config,
+                    Fingerprint = fingerprint,
                     Client = connected.Value,
                     Disabled = false,
                     CatalogTools = tools,
                 };
             }
 
+            WatchForExit(config.ServerId, connected.Value);
             catalogByServer[config.ServerId] = tools;
         }
 
@@ -408,11 +486,266 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             foreach (var (catalog, pair) in newMap.ByCatalog)
                 _toolMap.TryAdd(pair.ServerId, pair.RemoteName, catalog, reservedNames: null);
 
-            RebuildStatusesLocked(loaded.Value, connectErrors);
+            RebuildStatusesLocked(configs, connectErrors, shadowed);
         }
 
         ApplyToAllSessions();
         RaiseChanged();
+    }
+
+    /// <summary>
+    /// Pure merge of <c>.dyson/mcp</c> configs with the extension configs enabled in this work directory. An extension
+    /// server wins over a file server (or an unreadable file) with the same id; that id lands in <c>Shadowed</c> with
+    /// the reserved message and is removed from <paramref name="skipErrors"/>.
+    /// </summary>
+    internal static (IReadOnlyList<DysonCustomMcpServerConfig> Configs, IReadOnlyDictionary<string, string> Shadowed) MergeConfigs(
+        IReadOnlyList<DysonCustomMcpServerConfig> fileConfigs,
+        IReadOnlyList<DysonCustomMcpServerConfig> extensionConfigs,
+        IDictionary<string, string> skipErrors)
+    {
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        var merged = new List<DysonCustomMcpServerConfig>(fileConfigs.Count + extensionConfigs.Count);
+        var extensions = new List<DysonCustomMcpServerConfig>(extensionConfigs.Count);
+        foreach (var ext in extensionConfigs)
+        {
+            if (owners.TryAdd(ext.ServerId, ext.ExtensionId ?? "unknown"))
+                extensions.Add(ext);
+        }
+
+        var shadowed = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in fileConfigs)
+        {
+            if (owners.TryGetValue(file.ServerId, out var owner))
+                shadowed[file.ServerId] = ReservedMessage(file.ServerId, owner);
+            else
+                merged.Add(file);
+        }
+
+        foreach (var id in skipErrors.Keys.Where(owners.ContainsKey).ToArray())
+        {
+            shadowed[id] = ReservedMessage(id, owners[id]);
+            skipErrors.Remove(id);
+        }
+
+        merged.AddRange(extensions);
+        return (merged, shadowed);
+    }
+
+    private static string ReservedMessage(string serverId, string extensionId) =>
+        $"Server id '{serverId}' is reserved by the {extensionId} extension in this work directory.";
+
+    /// <summary>
+    /// SHA-256 over what launches the server (transport, command, args, env, cwd, url, headers, owner). Include mode,
+    /// Disabled and RawJson formatting are excluded, so they never restart a process.
+    /// </summary>
+    internal static string Fingerprint(DysonCustomMcpServerConfig config)
+    {
+        var sb = new StringBuilder();
+        void Add(string? value) => sb.Append(value?.Length ?? -1).Append(':').Append(value).Append('\n');
+
+        Add(config.Transport.ToString());
+        Add(config.ExtensionId);
+        Add(config.Command);
+        Add(config.Args.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var arg in config.Args)
+            Add(arg);
+        Add(config.Env.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var (key, value) in config.Env.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            Add(key);
+            Add(value);
+        }
+
+        Add(config.Cwd);
+        Add(config.Url);
+        Add(config.Headers.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var (key, value) in config.Headers.OrderBy(kv => kv.Key.ToLowerInvariant(), StringComparer.Ordinal))
+        {
+            Add(key.ToLowerInvariant());
+            Add(value);
+        }
+
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    /// <summary>Pure: a slot reconnects when forced, when it has no live client, or when its launch changed.</summary>
+    internal static bool NeedsReconnect(string? previousFingerprint, bool previousLive, string fingerprint, bool forced) =>
+        forced || !previousLive || !string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Pure crash backoff for extension slots: 2 s, 10 s, 60 s for the attempts inside the 10-minute window, then null
+    /// (stop). Attempts older than the window no longer count, so 10 quiet minutes reset it.
+    /// </summary>
+    internal static TimeSpan? NextRestartDelay(IReadOnlyList<DateTimeOffset> recentAttempts, DateTimeOffset now)
+    {
+        var count = recentAttempts.Count(a => now - a < RestartWindow);
+        return count switch
+        {
+            0 => TimeSpan.FromSeconds(2),
+            1 => TimeSpan.FromSeconds(10),
+            2 => TimeSpan.FromSeconds(60),
+            _ => null,
+        };
+    }
+
+    // A live slot with the same launch keeps its client and catalog (no tools/list); a crashed one stays in Error
+    // until a restart or a launch change. Returns null when the slot must (re)connect.
+    private ServerSlot? KeepSlot(
+        ServerSlot? existing,
+        DysonCustomMcpServerConfig config,
+        string fingerprint,
+        bool forced,
+        DysonCustomMcpToolMap newMap,
+        HashSet<string> reserved)
+    {
+        if (existing is null || existing.Disabled)
+            return null;
+
+        lock (_gate)
+        {
+            if (existing.Crashed && !forced && existing.Fingerprint == fingerprint)
+            {
+                return new ServerSlot
+                {
+                    Config = config,
+                    Fingerprint = fingerprint,
+                    Crashed = true,
+                    LastError = existing.LastError,
+                    CatalogTools = [],
+                };
+            }
+
+            var live = existing.ConnectedForTest
+                || (existing.Client is { } client && !client.Completion.IsCompleted);
+            if (NeedsReconnect(existing.Fingerprint, live, fingerprint, forced))
+                return null;
+
+            var tools = new List<DysonMcpTool>();
+            foreach (var tool in existing.CatalogTools)
+            {
+                if (!_toolMap.TryResolve(tool.Name, out _, out var remote)
+                    || !newMap.TryAdd(config.ServerId, remote, tool.Name, reserved))
+                    continue;
+
+                reserved.Add(tool.Name);
+                tools.Add(tool);
+            }
+
+            return new ServerSlot
+            {
+                Config = config,
+                Fingerprint = fingerprint,
+                Client = existing.Client,
+                ConnectedForTest = existing.ConnectedForTest,
+                CatalogTools = tools,
+            };
+        }
+    }
+
+    private async Task<VoidResult<string>> PrepareExtensionAsync(
+        DysonCustomMcpServerConfig config,
+        CancellationToken cancellationToken)
+    {
+        if (config.ExtensionId is null
+            || _extensions?.FindServer(config.ExtensionId, config.ServerId)?.PrepareAsync is not { } prepare)
+            return VoidResult<string>.Success;
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        cts.CancelAfter(PrepareTimeout);
+        try
+        {
+            return await prepare(WorkDirectoryId, WorkRoot, cts.Token).WaitAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new VoidResult<string>(
+                $"Preparing MCP server '{config.ServerId}' timed out after {PrepareTimeout.TotalSeconds:0} s.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Extension code is a trust boundary: a throw becomes the slot error.
+            return new VoidResult<string>($"Preparing MCP server '{config.ServerId}' failed: {ex.Message}");
+        }
+    }
+
+    private void WatchForExit(string serverId, McpClient client) =>
+        _ = client.Completion.ContinueWith(
+            _ => MarkCrashed(serverId, client),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    /// <summary>
+    /// The client of <paramref name="serverId"/> died (process exited / transport closed). No-op when that client is no
+    /// longer the slot's (refresh or dispose already replaced it). The slot goes to Error and a refresh strips its
+    /// tools; extension slots then restart with <see cref="NextRestartDelay"/>, file slots wait for a manual restart.
+    /// </summary>
+    private void MarkCrashed(string serverId, McpClient client)
+    {
+        lock (_gate)
+        {
+            if (_disposed != 0
+                || !_servers.TryGetValue(serverId, out var slot)
+                || !ReferenceEquals(slot.Client, client))
+                return;
+
+            slot.Client = null;
+            slot.Crashed = true;
+            slot.LastError = slot.Config.ExtensionId is null
+                ? "Process exited."
+                : ScheduleCrashRestartLocked(slot, "Process exited.");
+        }
+
+        _ = DisposeQuietlyAsync(client);
+        PromptUpdater.EnqueueRefresh();
+    }
+
+    // Records a restart attempt and schedules it per NextRestartDelay; returns the slot error to show.
+    private string ScheduleCrashRestartLocked(ServerSlot slot, string error)
+    {
+        var serverId = slot.Config.ServerId;
+        var now = DateTimeOffset.UtcNow;
+        if (!_restartAttempts.TryGetValue(serverId, out var attempts))
+            _restartAttempts[serverId] = attempts = [];
+        attempts.RemoveAll(a => now - a >= RestartWindow);
+
+        if (NextRestartDelay(attempts, now) is not { } delay)
+        {
+            slot.LastError = $"{error} Stopped after repeated crashes; use Restart.";
+            return slot.LastError;
+        }
+
+        attempts.Add(now);
+        _ = RestartAfterAsync(serverId, delay, _lifetime.Token);
+        return error;
+    }
+
+    private async Task RestartAfterAsync(string serverId, TimeSpan delay, CancellationToken lifetime)
+    {
+        try
+        {
+            await Task.Delay(delay, lifetime).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        // Not RequestRestart: that resets the backoff, which only a user restart should do.
+        if (_disposed == 0)
+            PromptUpdater.NotifyRestartRequested(serverId);
+    }
+
+    private static async Task DisposeQuietlyAsync(McpClient client)
+    {
+        try
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort dispose of a dead client.
+        }
     }
 
     // StripOwnTools reads the current map, so names of removed servers/tools must leave pipelines before the
@@ -467,6 +800,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             _servers[config.ServerId] = new ServerSlot
             {
                 Config = config,
+                Fingerprint = Fingerprint(config),
                 Disabled = config.Disabled,
                 ConnectedForTest = connected && !config.Disabled,
                 LastError = lastError,
@@ -480,7 +814,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
     private void RebuildStatusesLocked(
         IReadOnlyList<DysonCustomMcpServerConfig> loaded,
-        Dictionary<string, string> connectErrors)
+        Dictionary<string, string> connectErrors,
+        IReadOnlyDictionary<string, string>? shadowed = null)
     {
         _statuses.Clear();
 
@@ -507,6 +842,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 IncludeMode = config.IncludeMode,
                 ToolCount = slot?.CatalogTools.Count ?? 0,
                 LastError = err,
+                ExtensionId = config.ExtensionId,
             });
         }
 
@@ -515,6 +851,17 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             if (_statuses.Any(s => s.ServerId == id))
                 continue;
 
+            _statuses.Add(new DysonCustomMcpServerStatus
+            {
+                ServerId = id,
+                State = DysonCustomMcpServerConnectionState.Error,
+                LastError = err,
+            });
+        }
+
+        // Shadowed file servers come last, so id lookups (FirstOrDefault) find the extension row.
+        foreach (var (id, err) in shadowed ?? new Dictionary<string, string>())
+        {
             _statuses.Add(new DysonCustomMcpServerStatus
             {
                 ServerId = id,
@@ -537,29 +884,32 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             await DisposeClientAsync(slot).ConfigureAwait(false);
     }
 
-    private static async Task DisposeClientAsync(ServerSlot slot)
+    private async Task DisposeClientAsync(ServerSlot slot)
     {
-        if (slot.Client is null)
-            return;
-        try
+        // Detach first, so the exit watcher sees an intentional dispose, not a crash.
+        McpClient? client;
+        lock (_gate)
         {
-            await slot.Client.DisposeAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            // Best-effort dispose.
+            client = slot.Client;
+            slot.Client = null;
         }
 
-        slot.Client = null;
+        if (client is not null)
+            await DisposeQuietlyAsync(client).ConfigureAwait(false);
     }
 
-    private void RaiseChanged() => Changed?.Invoke();
+    private void RaiseChanged()
+    {
+        Changed?.Invoke();
+        _extensions?.OnHostChanged(WorkDirectoryId);
+    }
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        _lifetime.Cancel();
         await PromptUpdater.DisposeAsync().ConfigureAwait(false);
         await DisconnectAllAsync().ConfigureAwait(false);
         _sessions.Clear();
@@ -569,11 +919,13 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     private sealed class ServerSlot
     {
         public DysonCustomMcpServerConfig Config { get; init; } = null!;
+        public string? Fingerprint { get; init; }
         public McpClient? Client { get; set; }
         public bool ConnectedForTest { get; init; }
         public bool IsConnected => Client is not null || ConnectedForTest;
         public bool Disabled { get; init; }
-        public string? LastError { get; init; }
+        public bool Crashed { get; set; }
+        public string? LastError { get; set; }
         public List<DysonMcpTool> CatalogTools { get; init; } = [];
     }
 }
@@ -582,6 +934,12 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 public static class DysonCustomMcpHostRegistry
 {
     private static readonly ConcurrentDictionary<Guid, Entry> Entries = new();
+
+    /// <summary>
+    /// Set once at startup (Local mode); hosts created by <see cref="Retain"/> merge its extension servers.
+    /// ponytail: process-wide, like the registry itself.
+    /// </summary>
+    public static DysonRuntimeExtensionMcpPipeline? ExtensionPipeline { get; set; }
 
     public static DysonCustomMcpHost Retain(Guid workDirectoryId, string workRoot, bool mcpActive = true)
     {
@@ -606,6 +964,16 @@ public static class DysonCustomMcpHostRegistry
             await removed.Host.DisposeAsync().ConfigureAwait(false);
     }
 
+    /// <summary>App shutdown: disposes every host (so every stdio child exits) and empties the registry.</summary>
+    public static async Task DisposeAllAsync()
+    {
+        foreach (var id in Entries.Keys.ToArray())
+        {
+            if (Entries.TryRemove(id, out var entry))
+                await entry.Host.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     public static bool TryGet(Guid workDirectoryId, out DysonCustomMcpHost? host)
     {
         if (Entries.TryGetValue(workDirectoryId, out var entry))
@@ -620,7 +988,7 @@ public static class DysonCustomMcpHostRegistry
 
     private sealed class Entry(Guid workDirectoryId, string workRoot, bool mcpActive)
     {
-        public DysonCustomMcpHost Host { get; } = new(workDirectoryId, workRoot, mcpActive);
+        public DysonCustomMcpHost Host { get; } = new(workDirectoryId, workRoot, mcpActive, ExtensionPipeline);
         public int RefCount;
     }
 }

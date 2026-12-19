@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 
 namespace DysonHarness;
@@ -170,10 +171,25 @@ public static class DysonCustomMcpClientFactory
 
             return Result<string, string>.AsValue(text.Length == 0 ? "(empty tool result)" : text);
         }
+        catch (McpProtocolException ex)
+        {
+            // A JSON-RPC error response (e.g. -32000 repo_not_tracked): an ordinary tool error, not a dead server.
+            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {FormatProtocolError(ex)}");
+        }
         catch (Exception ex)
         {
-            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {ex.Message}");
+            // The exception rides along so the host can tell a dead transport (IOException) from other failures.
+            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {ex.Message}", ex);
         }
+    }
+
+    /// <summary>Server message plus the JSON-RPC code and, when the error data carries one, its <c>error_code</c>.</summary>
+    internal static string FormatProtocolError(McpProtocolException ex)
+    {
+        var errorCode = ex.Data.Contains("error_code") ? ex.Data["error_code"]?.ToString() : null;
+        return string.IsNullOrEmpty(errorCode)
+            ? $"{ex.Message} (code {(int)ex.ErrorCode})"
+            : $"{ex.Message} (code {(int)ex.ErrorCode}, error_code: {errorCode})";
     }
 
     private static string FormatCallResult(ModelContextProtocol.Protocol.CallToolResult result)

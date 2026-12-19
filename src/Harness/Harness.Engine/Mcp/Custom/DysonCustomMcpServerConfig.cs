@@ -32,6 +32,9 @@ public sealed class DysonCustomMcpServerConfig
 
     public DysonCustomMcpIncludeMode IncludeMode { get; init; } = DysonCustomMcpIncludeMode.Discover;
 
+    /// <summary>Owning extension id for servers from <see cref="DysonRuntimeExtensionMcpPipeline"/>; null for <c>.dyson/mcp</c> files.</summary>
+    public string? ExtensionId { get; init; }
+
     /// <summary>Raw JSON text as stored on disk (before expansion), for the settings editor.</summary>
     public string RawJson { get; init; } = "{}";
 

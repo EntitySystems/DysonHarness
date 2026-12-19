@@ -295,7 +295,8 @@ code, .mono {
   .turn-block__spinner,
   .subagent-card__spinner,
   .agent-status-badge[data-cue="running"] .agent-status-badge__glyph,
-  .composer-stop__spinner {
+  .composer-stop__spinner,
+  .ext-spinner {
     animation: turn-block-spin 0.9s linear infinite !important;
   }
 

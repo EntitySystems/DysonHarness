@@ -6,6 +6,7 @@
 @inject IDysonWorkDirectoryConfigurationRepository WorkDirConfigs
 @inject ConfirmDialogService Confirm
 @inject DysonUiHost Host
+@inject IJSRuntime Js
 
 <DysonTransition TItem="DysonWorkDirectoryEntity" Item="@(_open ? WorkDirectory : null)" ExitMs="140" RestoreFocus="true" OnEntered="FocusBackdropAsync" Context="ctx">
     <div class="workdir-modal-backdrop dyson-fade-scale @ctx.StateClass"
@@ -182,6 +183,32 @@
                                     {
                                         <div class="workdir-settings-server__error">@status.LastError</div>
                                     }
+                                    @if (status.ExtensionId is not null)
+                                    {
+                                        @* Extension rows are owned by Settings → Extensions: no toggle, picker, edit or delete (plan 558 §9). *@
+                                        var extensionName = ExtensionDisplayName(status.ExtensionId);
+                                        if (!string.IsNullOrWhiteSpace(status.Note))
+                                        {
+                                            <p class="workdir-settings-server__note">@status.Note</p>
+                                        }
+                                        <div class="workdir-settings-server__actions btn-row">
+                                            <span class="workdir-settings-server__managed">
+                                                Managed by @extensionName ·
+                                                <a href="/settings/extensions"
+                                                   @onclick="() => ctx.IsExiting ? Task.CompletedTask : OpenExtensionsAsync()"
+                                                   @onclick:preventDefault="true">Settings → Extensions</a>
+                                            </span>
+                                            <button type="button"
+                                                    class="btn btn-ghost btn-sm"
+                                                    disabled="@(Busy || !_mcpActive)"
+                                                    aria-label="Restart @extensionName"
+                                                    @onclick="() => { if (!ctx.IsExiting) RestartAsync(status.ServerId); }">
+                                                Restart
+                                            </button>
+                                        </div>
+                                    }
+                                    else
+                                    {
                                     <div class="workdir-settings-server__actions btn-row">
                                         <label class="workdir-settings-toggle workdir-settings-toggle--compact">
                                             <input type="checkbox"
@@ -219,6 +246,7 @@
                                             Delete
                                         </button>
                                     </div>
+                                    }
                                 </div>
                             }
                         </div>
@@ -528,6 +556,16 @@
     {
         _host?.RequestRestart(serverId);
     }
+
+    private async Task OpenExtensionsAsync()
+    {
+        await CloseAsync();
+        await DysonCircuitJs.NavigateAsync(Js, "/settings/extensions");
+    }
+
+    /// <summary>"gortex" → "Gortex"; the extension id is lowercase by contract.</summary>
+    private static string ExtensionDisplayName(string id) =>
+        id.Length == 0 ? id : char.ToUpperInvariant(id[0]) + id[1..];
 
     private void BeginAdd()
     {

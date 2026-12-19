@@ -25,6 +25,7 @@
             <NavLink class="settings-shell__link" href="/settings/plugins" Match="NavLinkMatch.All">Plugins</NavLink>
             @if (Hosting.Value.Mode != DysonHostingMode.Cloud)
             {
+                <NavLink class="settings-shell__link" href="/settings/extensions" Match="NavLinkMatch.All">Extensions</NavLink>
                 <NavLink class="settings-shell__link" href="/settings/remote-access" Match="NavLinkMatch.All">Remote access</NavLink>
             }
             <NavLink class="settings-shell__link" href="/settings/agent-modes" Match="NavLinkMatch.Prefix">Agent modes</NavLink>
