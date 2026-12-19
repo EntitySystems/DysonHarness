@@ -250,6 +250,10 @@
                     </span>
                 </div>
                 <div class="composer__hint">
+                    @if (_pasteNote is not null)
+                    {
+                        <span class="list-item__meta composer__paste-note" role="status">@_pasteNote</span>
+                    }
                     <span class="list-item__meta">Ctrl+Enter to send · paste/drop files or images · /help for commands@(ContextLimitLocked ? " · hold Ctrl+M to talk" : "")</span>
                 </div>
             </div>
@@ -267,6 +271,8 @@
     private ComposerHelpModal? _helpModal;
     private bool _textareaBound;
     private bool _imageCaptureBound;
+    /// <summary>"Long paste saved as …" in the footer hint; cleared on submit.</summary>
+    private string? _pasteNote;
     private bool _dragOver;
     private DotNetObjectReference<Composer>? _dotNetRef;
     private int _fileInputKey;
@@ -398,7 +404,7 @@
         if (!_imageCaptureBound)
         {
             _dotNetRef ??= DotNetObjectReference.Create(this);
-            if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _dotNetRef) is null)
+            if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _dotNetRef, DysonComposerUploads.PasteCaptureOptions) is null)
                 _imageCaptureBound = true;
         }
     }
@@ -784,24 +790,40 @@
         var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
         foreach (var file in e.GetMultipleFiles(maxCount))
         {
+            // A long text paste arrives here as a .txt from theme.js; it is saved like any other upload.
+            var pasted = DysonComposerUploads.IsPastedTextMarker(file.Name);
+            var name = pasted ? DysonComposerUploads.PastedTextFileName(DateTime.Now) : file.Name;
             try
             {
                 await using var stream = file.OpenReadStream(DysonComposerUploads.MaxRawBytes);
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
                 var bytes = ms.ToArray();
-                if (DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name))
-                    await Host.QueuePendingImageFromBytesAsync(file.Name, bytes);
+                if (!pasted && DysonComposerUploads.LooksLikeImage(file.ContentType, name))
+                    await Host.QueuePendingImageFromBytesAsync(name, bytes);
                 else
-                    await Host.QueuePendingFileFromBytesAsync(file.Name, bytes);
+                    NotePastedTextSaved(pasted, await Host.QueuePendingFileFromBytesAsync(name, bytes));
             }
             catch (Exception ex)
             {
-                Host.ReportError($"Could not read file: {ex.Message}");
+                Host.ReportError(pasted
+                    ? DysonComposerUploads.PastedTextSaveFailed(ex.Message)
+                    : $"Could not read file: {ex.Message}");
             }
         }
 
         _fileInputKey++;
+    }
+
+    /// <summary>Long-paste note or error; a normal upload already reported its own error through the host.</summary>
+    private void NotePastedTextSaved(bool pasted, Result<string, string> queued)
+    {
+        if (!pasted)
+            return;
+        if (queued.IsError)
+            Host.ReportError(DysonComposerUploads.PastedTextSaveFailed(queued.Error));
+        else
+            _pasteNote = DysonComposerUploads.PastedTextSavedNote(Path.GetFileName(queued.Value));
     }
 
     [JSInvokable]
@@ -838,6 +860,7 @@
         }
 
         _text = "";
+        _pasteNote = null;
         _slashOpen = false;
         _suggestions = [];
         _highlight = 0;
