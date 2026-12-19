@@ -74,6 +74,8 @@ public sealed class DysonExtensionService : IAsyncDisposable
         public DysonExtensionInstallState InstallState { get; set; } = DysonExtensionInstallState.NotInstalled;
         public CancellationTokenSource? InstallCts { get; set; }
         public Task? InstallJob { get; set; }
+        /// <summary>True from StartInstall until just before the job's final Changed (the Task is still running then).</summary>
+        public bool Installing { get; set; }
         public DysonExtensionInstallProgress? Progress { get; set; }
         public string? InstallError { get; set; }
         public bool Enabled { get; set; }
@@ -111,7 +113,7 @@ public sealed class DysonExtensionService : IAsyncDisposable
                 views.Add(new DysonExtensionView(
                     e.Extension.GetInfo(),
                     e.InstallState,
-                    e.InstallJob is { IsCompleted: false },
+                    e.Installing,
                     e.Progress,
                     e.InstallError,
                     e.Enabled,
@@ -176,10 +178,11 @@ public sealed class DysonExtensionService : IAsyncDisposable
 
         lock (e)
         {
-            if (e.InstallJob is { IsCompleted: false })
+            if (e.Installing || e.InstallJob is { IsCompleted: false })
                 return VoidResult<string>.AsError($"{info.DisplayName} is already installing.");
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
             e.InstallCts = cts;
+            e.Installing = true;
             e.InstallError = null;
             e.Progress = new DysonExtensionInstallProgress(DysonExtensionInstallStep.Preparing, null);
             e.InstallJob = Task.Run(() => RunInstallAsync(e, cts), CancellationToken.None);
@@ -250,6 +253,7 @@ public sealed class DysonExtensionService : IAsyncDisposable
             e.InstallError = error;
             e.Progress = null;
             e.InstallCts = null;
+            e.Installing = false;
         }
 
         cts.Dispose();
@@ -501,6 +505,29 @@ public sealed class DysonExtensionService : IAsyncDisposable
             rows.Any(r => r.Enabling),
             rows.Any(r => r.NewIncludeMode == DysonCustomMcpIncludeMode.Discover && !r.Disabling));
     }
+
+    /// <summary>
+    /// A work directory row is being deleted: disables every extension that is live-enabled there (processes stop,
+    /// tools leave sessions). Runs inside each extension's gate on the pool; the DB row needs not exist any more.
+    /// Returns one aggregated error naming the failed extensions.
+    /// </summary>
+    public Task<VoidResult<string>> OnWorkdirDeletedAsync(Guid workDirectoryId, CancellationToken ct) => Task.Run(async () =>
+    {
+        var failures = new List<string>();
+        foreach (var id in _entries.Keys)
+        {
+            if (!_pipeline.IsEnabled(id, workDirectoryId))
+                continue;
+            var result = await WithGateAsync(id, ct, e => _pipeline.IsEnabled(id, workDirectoryId)
+                    ? e.Extension.DisableForWorkdirAsync(workDirectoryId, ct)
+                    : Task.FromResult(VoidResult<string>.Success))
+                .ConfigureAwait(false);
+            if (result.IsError)
+                failures.Add($"{id}: {result.Error}");
+        }
+
+        return failures.Count == 0 ? VoidResult<string>.Success : VoidResult<string>.AsError(string.Join(" ", failures));
+    }, CancellationToken.None);
 
     /// <summary>Restart button: reconnects the extension's servers in one work directory.</summary>
     public VoidResult<string> RestartWorkdir(string id, Guid workDirectoryId) =>

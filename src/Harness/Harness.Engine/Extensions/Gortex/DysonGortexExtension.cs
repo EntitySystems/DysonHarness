@@ -156,8 +156,9 @@ public sealed class DysonGortexExtension : IDysonExtension
 
     public async Task<VoidResult<string>> DisableForWorkdirAsync(Guid workDirectoryId, CancellationToken ct)
     {
-        var root = _daemon.RemoveWorkdir(workDirectoryId);
+        // Pipeline first: once it is off there, a concurrent host prepare can no longer re-add it to the daemon.
         var disabled = await _pipeline.DisableForWorkdirAsync(ExtensionId, workDirectoryId, ct).ConfigureAwait(false);
+        var root = _daemon.RemoveWorkdir(workDirectoryId);
         var untrack = root is null ? VoidResult<string>.Success : await _daemon.UntrackAsync(root, ct).ConfigureAwait(false);
         if (_daemon.WorkdirCount == 0)
             await _daemon.StopAsync().ConfigureAwait(false);
@@ -177,6 +178,17 @@ public sealed class DysonGortexExtension : IDysonExtension
     private Task<VoidResult<string>> PrepareAsync(Guid workDirectoryId, string workRoot, CancellationToken ct) =>
         Task.Run(async () =>
         {
+            // A prepare racing a disable must not re-add the folder to the daemon (bug M3).
+            if (!_pipeline.IsEnabled(ExtensionId, workDirectoryId))
+                return VoidResult<string>.AsError("Gortex is not enabled for this work directory.");
+            var binary = ResolveBinaryPath();
+            if (binary is not null)
+            {
+                var safe = DysonGortexSettings.CheckLaunchPath(Path.GetFullPath(binary));
+                if (safe.IsError)
+                    return safe; // never connect the cmd.exe-launched proxy (security M1)
+            }
+
             _daemon.SetWorkdir(workDirectoryId, workRoot);
             var started = await _daemon.EnsureStartedAsync(ct).ConfigureAwait(false);
             if (started.IsSuccess)

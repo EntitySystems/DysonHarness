@@ -82,8 +82,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         for (var i = 0; i < rows.Length; i++)
         {
             if (rows[i].ExtensionId is { } ext
-                && _extensions.FindServer(ext, rows[i].ServerId)?.StatusNote is { } note)
-                rows[i] = rows[i].WithNote(note(WorkDirectoryId));
+                && _extensions.FindServer(ext, rows[i].ServerId)?.StatusNote is { } note
+                && note(WorkDirectoryId) is { } live)
+                rows[i] = rows[i].WithNote(rows[i].Note is { } shadow ? $"{live} {shadow}" : live);
         }
 
         return rows;
@@ -138,12 +139,31 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             return Result<string, string>.AsError($"Unknown custom MCP tool '{catalogName}'.");
 
         McpClient? client;
+        string? extensionId;
         lock (_gate)
         {
-            if (!_servers.TryGetValue(serverId, out var slot) || slot.Client is null)
+            if (!_servers.TryGetValue(serverId, out var slot))
                 return Result<string, string>.AsError($"MCP server '{serverId}' is not connected.");
             client = slot.Client;
+            extensionId = slot.Config.ExtensionId;
         }
+
+        // Extension servers share one daemon across work directories: every call is checked here, before the client,
+        // so a rejected call never reaches the server (plan 558 F1).
+        IReadOnlyCollection<string> otherRoots = [];
+        if (extensionId is not null)
+        {
+            otherRoots = OtherEnabledRoots(extensionId);
+            var guarded = await Task.Run(
+                () => DysonExtensionToolCallGuard.CheckArguments(remoteName, argumentsJson, WorkRoot, otherRoots),
+                cancellationToken).ConfigureAwait(false);
+            if (guarded.IsError)
+                return guarded;
+            argumentsJson = guarded.Value;
+        }
+
+        if (client is null)
+            return Result<string, string>.AsError($"MCP server '{serverId}' is not connected.");
 
         var result = await DysonCustomMcpClientFactory
             .CallToolAsync(client, remoteName, argumentsJson, cancellationToken)
@@ -153,8 +173,22 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         if (result.IsError && (result.Exception is IOException or ClientTransportClosedException || client.Completion.IsCompleted))
             MarkCrashed(serverId, client);
 
-        return result;
+        return extensionId is null || otherRoots.Count == 0 ? result : RedactOtherRoots(result, otherRoots);
     }
+
+    /// <summary>Roots of the other work directories the extension is enabled in (its shared server can see them).</summary>
+    private IReadOnlyCollection<string> OtherEnabledRoots(string extensionId) =>
+        _extensions?.GetEnabledWorkdirs(extensionId)
+            .Where(w => w.WorkDirectoryId != WorkDirectoryId)
+            .Select(w => w.WorkRoot)
+            .ToArray() ?? [];
+
+    private Result<string, string> RedactOtherRoots(Result<string, string> result, IReadOnlyCollection<string> otherRoots) =>
+        result.IsError
+            ? Result<string, string>.AsError(
+                DysonExtensionToolCallGuard.RedactOtherRoots(result.Error, WorkRoot, otherRoots), result.Exception)
+            : Result<string, string>.AsValue(
+                DysonExtensionToolCallGuard.RedactOtherRoots(result.Value, WorkRoot, otherRoots));
 
     /// <summary>
     /// Tools of one server for <c>DiscoverCustomMcp</c>: errors for unknown, disabled, not-connected servers and
@@ -818,6 +852,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         IReadOnlyDictionary<string, string>? shadowed = null)
     {
         _statuses.Clear();
+        shadowed ??= new Dictionary<string, string>();
 
         foreach (var config in loaded)
         {
@@ -843,6 +878,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 ToolCount = slot?.CatalogTools.Count ?? 0,
                 LastError = err,
                 ExtensionId = config.ExtensionId,
+                // One row per id: a shadowed .dyson/mcp file server shows up as a note on the extension row.
+                Note = config.ExtensionId is not null ? shadowed.GetValueOrDefault(config.ServerId) : null,
             });
         }
 
@@ -851,17 +888,6 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             if (_statuses.Any(s => s.ServerId == id))
                 continue;
 
-            _statuses.Add(new DysonCustomMcpServerStatus
-            {
-                ServerId = id,
-                State = DysonCustomMcpServerConnectionState.Error,
-                LastError = err,
-            });
-        }
-
-        // Shadowed file servers come last, so id lookups (FirstOrDefault) find the extension row.
-        foreach (var (id, err) in shadowed ?? new Dictionary<string, string>())
-        {
             _statuses.Add(new DysonCustomMcpServerStatus
             {
                 ServerId = id,
@@ -965,13 +991,17 @@ public static class DysonCustomMcpHostRegistry
     }
 
     /// <summary>App shutdown: disposes every host (so every stdio child exits) and empties the registry.</summary>
-    public static async Task DisposeAllAsync()
+    public static Task DisposeAllAsync()
     {
+        var hosts = new List<DysonCustomMcpHost>();
         foreach (var id in Entries.Keys.ToArray())
         {
             if (Entries.TryRemove(id, out var entry))
-                await entry.Host.DisposeAsync().ConfigureAwait(false);
+                hosts.Add(entry.Host);
         }
+
+        // Concurrently: each dispose waits for its stdio children to exit.
+        return Task.WhenAll(hosts.Select(h => h.DisposeAsync().AsTask()));
     }
 
     public static bool TryGet(Guid workDirectoryId, out DysonCustomMcpHost? host)

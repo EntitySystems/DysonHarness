@@ -170,8 +170,9 @@ public static class DysonExtensionInstaller
         {
             return Result<string, string>.AsError(DysonVerifiedDownload.CancelledMessage);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            // Any other failure (beforeSwap is caller code, the swap can throw anything) is an Error, never a faulted task.
             return Result<string, string>.AsError($"Install failed: {ex.Message}", ex);
         }
         finally

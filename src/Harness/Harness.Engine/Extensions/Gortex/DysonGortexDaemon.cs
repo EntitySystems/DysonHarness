@@ -15,7 +15,19 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
     public static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan StopCommandTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(1);
+    // Shutdown budget (host caps service disposal at 5 s): lock 0.25 + stop 1.25 (+1 kill) + exit 1 + kill 1 = 4.5 s.
+    private static readonly TimeSpan DisposeLockWait = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DisposeStopCommandTimeout = TimeSpan.FromSeconds(1.25);
+    private static readonly TimeSpan DisposeExitWait = TimeSpan.FromSeconds(1);
+    /// <summary>Total budget for one work directory's track, retries included.</summary>
     private static readonly TimeSpan TrackTimeout = TimeSpan.FromSeconds(660);
+    private const string TrackWaitTimeoutArg = "600s";
+    private static readonly TimeSpan TrackRetryCap = TimeSpan.FromSeconds(15);
+    /// <summary><c>gortex track</c> exit code while the daemon is still resolving graph admission ("retry shortly").</summary>
+    internal const int TrackRetryExitCode = 75;
+    internal const string NoWorkdirsMessage = "No work directory is enabled for Gortex.";
+    internal const string StoppedMessage = "The Gortex daemon was stopped.";
     private static readonly TimeSpan UntrackTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan CrashWindow = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan[] CrashDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60)];
@@ -33,6 +45,8 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
     private Process? _process;
     private string? _runningSha;
     private bool _stopping;
+    /// <summary>Bumped by every intentional stop; queued restarts (crash, settings) from an older generation are dropped.</summary>
+    private int _stopGeneration;
     private DysonExtensionDaemonState _state = DysonExtensionDaemonState.Stopped;
     private string? _error;
 
@@ -77,15 +91,17 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
     public void ApplyOptions(DysonGortexOptions options)
     {
         bool restart;
+        int generation;
         lock (_lock)
         {
             _options = options;
+            generation = Volatile.Read(ref _stopGeneration);
             restart = _state == DysonExtensionDaemonState.Running
                 && _runningSha != DysonGortexSettings.DaemonConfigSha(options, Xdg);
         }
 
         if (restart)
-            _ = Task.Run(() => RestartAsync(_life.Token));
+            _ = Task.Run(() => RestartAsync(generation, _life.Token));
     }
 
     /// <summary>Records an enabled work directory (no process work). Idempotent.</summary>
@@ -140,28 +156,42 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
                 return Task.FromResult(VoidResult<string>.Success);
         }
 
-        return Task.Run(async () =>
-        {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _life.Token);
-            try
-            {
-                await _lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return VoidResult<string>.AsError("Gortex daemon start was cancelled.");
-            }
-
-            try
-            {
-                return await StartCoreAsync(linked.Token).ConfigureAwait(false);
-            }
-            finally
-            {
-                _lifecycle.Release();
-            }
-        }, CancellationToken.None);
+        return StartGuardedAsync(null, ct);
     }
+
+    /// <summary>Generation of the last intentional stop (test seam for queued restarts).</summary>
+    internal int StopGeneration => Volatile.Read(ref _stopGeneration);
+
+    /// <summary>
+    /// Start that only runs when no intentional stop happened since <paramref name="generation"/> was read
+    /// (checked under the lifecycle lock, so a stop that queued first always wins). Used by queued restarts.
+    /// </summary>
+    internal Task<VoidResult<string>> StartIfCurrentAsync(int generation, CancellationToken ct) =>
+        StartGuardedAsync(generation, ct);
+
+    private Task<VoidResult<string>> StartGuardedAsync(int? generation, CancellationToken ct) => Task.Run(async () =>
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _life.Token);
+        try
+        {
+            await _lifecycle.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return VoidResult<string>.AsError("Gortex daemon start was cancelled.");
+        }
+
+        try
+        {
+            if (generation is { } g && g != Volatile.Read(ref _stopGeneration))
+                return VoidResult<string>.AsError(StoppedMessage);
+            return await StartCoreAsync(linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lifecycle.Release();
+        }
+    }, CancellationToken.None);
 
     /// <summary>Starts <c>gortex track</c> for one work directory unless it is tracking or ready, or the daemon is down.</summary>
     public void KickTrack(Guid workDirectoryId)
@@ -190,28 +220,51 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         return Task.Run(() => RunCliAsync(["untrack", root], UntrackTimeout, ct), CancellationToken.None);
     }
 
-    /// <summary><c>gortex daemon stop</c> (10 s), wait 5 s, then kill the process tree.</summary>
-    public Task StopAsync() => Task.Run(async () =>
+    /// <summary>
+    /// Intentional stop: <c>gortex daemon stop</c> (10 s), wait 5 s, then kill the process tree. Queued crash or
+    /// settings restarts from before this call never start the daemon again.
+    /// </summary>
+    public Task StopAsync()
     {
-        await _lifecycle.WaitAsync().ConfigureAwait(false);
-        try
+        Interlocked.Increment(ref _stopGeneration);
+        return Task.Run(async () =>
         {
-            await StopCoreAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            _lifecycle.Release();
-        }
-    }, CancellationToken.None);
-
-    public async ValueTask DisposeAsync()
-    {
-        if (!_life.IsCancellationRequested)
-            _life.Cancel();
-        await StopAsync().ConfigureAwait(false);
+            await _lifecycle.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await StopCoreAsync(StopCommandTimeout, ExitWait).ConfigureAwait(false);
+            }
+            finally
+            {
+                _lifecycle.Release();
+            }
+        }, CancellationToken.None);
     }
 
-    private async Task RestartAsync(CancellationToken ct)
+    /// <summary>App shutdown: the short path (1.25 s stop command, 1 s exit wait, then kill) stays under the 5 s host cap.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        Interlocked.Increment(ref _stopGeneration);
+        if (!_life.IsCancellationRequested)
+            _life.Cancel();
+        await Task.Run(async () =>
+        {
+            // ponytail: a start holding the lock is cancelled by _life; if it has not let go in 250 ms we stop
+            // without the lock rather than blow the shutdown budget. Upgrade: a cancellable socket wait.
+            var locked = await _lifecycle.WaitAsync(DisposeLockWait).ConfigureAwait(false);
+            try
+            {
+                await StopCoreAsync(DisposeStopCommandTimeout, DisposeExitWait).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (locked)
+                    _lifecycle.Release();
+            }
+        }, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task RestartAsync(int generation, CancellationToken ct)
     {
         try
         {
@@ -224,7 +277,9 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
 
         try
         {
-            await StopCoreAsync().ConfigureAwait(false);
+            if (generation != Volatile.Read(ref _stopGeneration))
+                return; // stopped on purpose after this restart was queued
+            await StopCoreAsync(StopCommandTimeout, ExitWait).ConfigureAwait(false);
             await StartCoreAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -245,6 +300,8 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         {
             if (_state == DysonExtensionDaemonState.Running && _process is { HasExited: false })
                 return VoidResult<string>.Success;
+            if (_workdirs.Count == 0)
+                return VoidResult<string>.AsError(NoWorkdirsMessage); // nothing to serve; stay Stopped
             options = _options;
             repos = _workdirs.Values.Select(w => w.Root).Distinct(StringComparer.Ordinal).ToList();
         }
@@ -252,6 +309,9 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         var binary = _binaryPath();
         if (binary is null || !File.Exists(binary))
             return Fail("Gortex is not installed.");
+        var safePath = DysonGortexSettings.CheckLaunchPath(Path.GetFullPath(binary));
+        if (safePath.IsError)
+            return Fail(safePath.Error);
 
         Process process;
         try
@@ -311,7 +371,7 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
 
             if (deadline.Elapsed >= ReadyTimeout || ct.IsCancellationRequested)
             {
-                await KillAsync(process).ConfigureAwait(false);
+                await KillAsync(process, KillWait).ConfigureAwait(false);
                 lock (_lock)
                     _process = null;
                 return Fail(ct.IsCancellationRequested
@@ -334,7 +394,7 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         return VoidResult<string>.Success;
     }
 
-    private async Task StopCoreAsync()
+    private async Task StopCoreAsync(TimeSpan stopCommandTimeout, TimeSpan exitWait)
     {
         Process? process;
         lock (_lock)
@@ -353,15 +413,15 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         {
             if (!process.HasExited)
             {
-                await RunCliAsync(["daemon", "stop"], StopCommandTimeout, CancellationToken.None).ConfigureAwait(false);
-                using var wait = new CancellationTokenSource(ExitWait);
+                await RunCliAsync(["daemon", "stop"], stopCommandTimeout, CancellationToken.None).ConfigureAwait(false);
+                using var wait = new CancellationTokenSource(exitWait);
                 try
                 {
                     await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    await KillAsync(process).ConfigureAwait(false);
+                    await KillAsync(process, KillWait).ConfigureAwait(false);
                 }
             }
 
@@ -381,10 +441,12 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
     private void OnExited(object? sender, EventArgs e)
     {
         TimeSpan? delay = null;
+        int generation;
         lock (_lock)
         {
             if (!ReferenceEquals(sender, _process) || _stopping)
                 return;
+            generation = Volatile.Read(ref _stopGeneration);
             var wasRunning = _state == DysonExtensionDaemonState.Running;
             _process = null;
             _runningSha = null;
@@ -414,7 +476,7 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
                 try
                 {
                     await Task.Delay(d, _life.Token).ConfigureAwait(false);
-                    await EnsureStartedAsync(_life.Token).ConfigureAwait(false);
+                    await StartIfCurrentAsync(generation, _life.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -443,8 +505,7 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         var root = w.Root;
         _ = Task.Run(async () =>
         {
-            var result = await RunCliAsync(["track", "--loading-wait", "600s", root], TrackTimeout, cts.Token)
-                .ConfigureAwait(false);
+            var result = await TrackWithRetryAsync(root, cts.Token).ConfigureAwait(false);
             bool current;
             lock (_lock)
             {
@@ -464,12 +525,85 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         }, CancellationToken.None);
     }
 
+    internal enum TrackOutcome { Ready, Retry, Fail }
+
+    /// <summary>
+    /// Pure: what a <c>gortex track</c> exit means. 0 = indexed and queryable; 75 = the daemon is still resolving
+    /// graph admission (repo_loading / identity_pending), retry shortly; anything else, or null (timed out,
+    /// cancelled, could not run) = a real failure.
+    /// </summary>
+    internal static TrackOutcome ClassifyTrackExit(int? exitCode) => exitCode switch
+    {
+        0 => TrackOutcome.Ready,
+        TrackRetryExitCode => TrackOutcome.Retry,
+        _ => TrackOutcome.Fail,
+    };
+
+    /// <summary>Pure retry backoff after the n-th (0-based) exit-75 attempt: 1 s, 2 s, 4 s, 8 s, then 15 s.</summary>
+    internal static TimeSpan TrackRetryDelay(int attempt)
+    {
+        var seconds = Math.Pow(2, Math.Clamp(attempt, 0, 10));
+        return seconds >= TrackRetryCap.TotalSeconds ? TrackRetryCap : TimeSpan.FromSeconds(seconds);
+    }
+
+    /// <summary>
+    /// <c>gortex track --wait --wait-timeout 600s &lt;root&gt;</c>, retried on exit 75 with backoff while the daemon
+    /// runs and the work directory stays enabled (the token is cancelled on remove/stop), 11 minutes in total.
+    /// The state stays Tracking throughout; only a non-75 failure or the overall timeout is an error.
+    /// </summary>
+    private async Task<VoidResult<string>> TrackWithRetryAsync(string root, CancellationToken ct)
+    {
+        var elapsed = Stopwatch.StartNew();
+        for (var attempt = 0; ; attempt++)
+        {
+            var remaining = TrackTimeout - elapsed.Elapsed;
+            var (exitCode, result) = await RunCliCoreAsync(
+                    ["track", "--wait", "--wait-timeout", TrackWaitTimeoutArg, root],
+                    remaining > TimeSpan.FromSeconds(1) ? remaining : TimeSpan.FromSeconds(1), ct)
+                .ConfigureAwait(false);
+            switch (ClassifyTrackExit(exitCode))
+            {
+                case TrackOutcome.Ready:
+                    return VoidResult<string>.Success;
+                case TrackOutcome.Fail:
+                    return result.IsError ? result : VoidResult<string>.AsError("gortex track failed.");
+            }
+
+            var delay = TrackRetryDelay(attempt);
+            if (elapsed.Elapsed + delay >= TrackTimeout)
+            {
+                return VoidResult<string>.AsError(
+                    $"Gortex did not accept the folder for indexing within {TrackTimeout.TotalMinutes:0} minutes. {result.Error}".TrimEnd());
+            }
+
+            try
+            {
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return VoidResult<string>.AsError("gortex track was cancelled.");
+            }
+
+            lock (_lock)
+            {
+                if (_state != DysonExtensionDaemonState.Running)
+                    return VoidResult<string>.AsError(StoppedMessage);
+            }
+        }
+    }
+
     /// <summary>Runs a short-lived <c>gortex</c> CLI child with the daemon env (argument list, no shell).</summary>
-    private async Task<VoidResult<string>> RunCliAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    private async Task<VoidResult<string>> RunCliAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct) =>
+        (await RunCliCoreAsync(args, timeout, ct).ConfigureAwait(false)).Result;
+
+    /// <summary>Like <see cref="RunCliAsync"/> plus the exit code (null when it timed out, was cancelled or could not run).</summary>
+    private async Task<(int? ExitCode, VoidResult<string> Result)> RunCliCoreAsync(
+        IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
     {
         var binary = _binaryPath();
         if (binary is null || !File.Exists(binary))
-            return VoidResult<string>.AsError("Gortex is not installed.");
+            return (null, VoidResult<string>.AsError("Gortex is not installed."));
 
         DysonGortexOptions options;
         lock (_lock)
@@ -493,22 +627,23 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
-                await KillAsync(process).ConfigureAwait(false);
-                return VoidResult<string>.AsError(ct.IsCancellationRequested
+                await KillAsync(process, KillWait).ConfigureAwait(false);
+                return (null, VoidResult<string>.AsError(ct.IsCancellationRequested
                     ? $"gortex {args[0]} was cancelled."
-                    : $"gortex {args[0]} timed out after {timeout.TotalSeconds:0} s.");
+                    : $"gortex {args[0]} timed out after {timeout.TotalSeconds:0} s."));
             }
 
             if (process.ExitCode == 0)
-                return VoidResult<string>.Success;
+                return (0, VoidResult<string>.Success);
             var output = ((await stderr.ConfigureAwait(false)) + "\n" + (await stdout.ConfigureAwait(false))).Trim();
             if (output.Length > 500)
                 output = output[^500..];
-            return VoidResult<string>.AsError($"gortex {args[0]} failed (exit {process.ExitCode}): {output}".TrimEnd(' ', ':'));
+            return (process.ExitCode,
+                VoidResult<string>.AsError($"gortex {args[0]} failed (exit {process.ExitCode}): {output}".TrimEnd(' ', ':')));
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or InvalidOperationException)
         {
-            return VoidResult<string>.AsError($"gortex {args[0]} could not run: {ex.Message}");
+            return (null, VoidResult<string>.AsError($"gortex {args[0]} could not run: {ex.Message}"));
         }
     }
 
@@ -538,14 +673,14 @@ public sealed class DysonGortexDaemon : IAsyncDisposable
         return psi;
     }
 
-    private static async Task KillAsync(Process process)
+    private static async Task KillAsync(Process process, TimeSpan wait)
     {
         try
         {
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
-            using var wait = new CancellationTokenSource(ExitWait);
-            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+            using var waitCts = new CancellationTokenSource(wait);
+            await process.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or OperationCanceledException)
         {

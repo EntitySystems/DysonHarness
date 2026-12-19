@@ -108,7 +108,7 @@
                         {
                             <p id="@errId" class="ext-cfg__field-error" role="alert">@fieldError</p>
                         }
-                        @if (d.Key == ToolsPresetKey && EditPresets.Contains(_texts.GetValueOrDefault(d.Key) ?? ""))
+                        @if (d.Key == ToolsPresetKey && CanEdit())
                         {
                             <p class="ext-cfg__warning" role="status">
                                 <span aria-hidden="true">⚠</span>
@@ -156,8 +156,28 @@
 @code {
     private const string ToolsPresetKey = "toolsPreset";
 
-    /// <summary>Gortex presets that include file-editing tools (plan 558 D10).</summary>
-    private static readonly HashSet<string> EditPresets = new(StringComparer.Ordinal) { "facade-v1", "agent", "core", "edit", "full" };
+    private const string ToolsDenyKey = "toolsDeny";
+
+    /// <summary>
+    /// Gortex presets that can edit regardless of the default Denied tools (tools/list, v0.64.14): facade-v1 ignores
+    /// the deny list; core also has edit_symbol, rename_symbol and batch_edit; edit and full have many more.
+    /// </summary>
+    private static readonly HashSet<string> EditPresets = new(StringComparer.Ordinal) { "facade-v1", "core", "edit", "full" };
+
+    /// <summary>Presets whose only edit tools are edit_file / write_file (tools/list, v0.64.14).</summary>
+    private static readonly HashSet<string> FileToolPresets = new(StringComparer.Ordinal) { "agent" };
+
+    /// <summary>True when the pending tool set can edit files outside Dyson's file-change tracking.</summary>
+    private bool CanEdit()
+    {
+        var preset = _texts.GetValueOrDefault(ToolsPresetKey) ?? "";
+        if (EditPresets.Contains(preset))
+            return true;
+        if (!FileToolPresets.Contains(preset))
+            return false;
+        var denied = SplitLines(_texts.GetValueOrDefault(ToolsDenyKey)).ToHashSet(StringComparer.Ordinal);
+        return !denied.Contains("edit_file") || !denied.Contains("write_file");
+    }
 
     private bool _open;
     private bool _saving;

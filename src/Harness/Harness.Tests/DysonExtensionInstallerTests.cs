@@ -283,6 +283,76 @@ public class DysonExtensionInstallerTests
         Assert.False(state.UpdateAvailable);
     }
 
+    // Fix F2 item 11: a throwing beforeSwap is an Error result, never a faulted task; staging is cleaned.
+    [Fact]
+    public async Task Install_turns_a_throwing_beforeSwap_into_an_error()
+    {
+        using var dir = new TempDir();
+        var archive = MakeZip(dir.Path, ("gortex.exe", "mz"u8.ToArray()));
+        var bytes = File.ReadAllBytes(archive);
+        var pin = new DysonExtensionAssetPin("test", "g.zip", Sha(bytes), bytes.Length, "gortex.exe", DysonExtensionPlatformSupport.Supported);
+        var root = Path.Combine(dir.Path, "ext", "gortex");
+        using var http = new HttpClient(new StubHttpHandler(_ => Ok(bytes)));
+
+        var result = await DysonExtensionInstaller.InstallAsync(http, pin, Prefix, root, "v9.9.9", null,
+            _ => throw new NotSupportedException("boom"), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("boom", result.Error);
+        Assert.False(Directory.Exists(Path.Combine(root, "v9.9.9")));
+        Assert.Empty(Directory.EnumerateDirectories(root, "staging-*"));
+    }
+
+    // Fix F2 item 7 (security L1): DeleteTree removes a link inside the tree without touching its target.
+    [Fact]
+    public void DeleteTree_does_not_follow_junctions_or_symlinks()
+    {
+        using var dir = new TempDir();
+        var outside = Directory.CreateDirectory(Path.Combine(dir.Path, "outside")).FullName;
+        var keep = Path.Combine(outside, "keep.txt");
+        File.WriteAllText(keep, "x");
+        File.SetAttributes(keep, FileAttributes.ReadOnly);
+        var tree = Directory.CreateDirectory(Path.Combine(dir.Path, "tree", "sub")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(tree, "sub", "ro.txt"), "y");
+        File.SetAttributes(Path.Combine(tree, "sub", "ro.txt"), FileAttributes.ReadOnly);
+        var link = Path.Combine(tree, "sub", "link");
+        if (!TryCreateDirectoryLink(link, outside))
+            return; // no junction/symlink support here: nothing to prove
+
+        var deleted = DysonSpeechInstaller.DeleteTree(tree);
+
+        Assert.True(deleted.IsSuccess, deleted.IsError ? deleted.Error : "");
+        Assert.False(Directory.Exists(tree));
+        Assert.True(File.Exists(keep));
+        Assert.True(File.GetAttributes(keep).HasFlag(FileAttributes.ReadOnly)); // the target was not even touched
+        File.SetAttributes(keep, FileAttributes.Normal);
+
+        // A root that is itself a link: only the link goes.
+        var rootLink = Path.Combine(dir.Path, "rootlink");
+        Assert.True(TryCreateDirectoryLink(rootLink, outside));
+        Assert.True(DysonSpeechInstaller.DeleteTree(rootLink).IsSuccess);
+        Assert.False(Directory.Exists(rootLink));
+        Assert.True(File.Exists(keep));
+    }
+
+    /// <summary>A junction on Windows (no admin needed), a symlink elsewhere.</summary>
+    private static bool TryCreateDirectoryLink(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return true;
+        }
+
+        var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (var a in new[] { "/c", "mklink", "/J", link, target })
+            psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        p.StandardOutput.ReadToEnd();
+        p.WaitForExit(10_000);
+        return p.ExitCode == 0 && new DirectoryInfo(link).LinkTarget is not null;
+    }
+
     // 5. Install state
     [Fact]
     public void Install_state_reflects_stamp_and_binary()

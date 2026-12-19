@@ -51,14 +51,25 @@ public static partial class DysonGortexSettings
     public const string Exclude = "exclude";
     public const string AllowModelDownloads = "allowModelDownloads";
 
+    public const string DefaultToolsPreset = "agent";
+
+    /// <summary>
+    /// Default <c>toolsDeny</c>: Gortex's raw file tools, so the default <c>agent</c> preset cannot write files behind
+    /// Dyson's file-change tracking and file reads go through Dyson. User-editable in Configure.
+    /// </summary>
+    public static IReadOnlyList<string> DefaultToolsDeny { get; } = ["edit_file", "write_file", "read_file"];
+
+    /// <summary>Characters cmd.exe treats specially; the MCP SDK runs stdio servers as <c>cmd.exe /c</c> on Windows.</summary>
+    private static readonly char[] UnsafeWindowsPathChars = ['&', '|', '<', '>', '^', '%', '!', '"', '(', ')'];
+
     private const int MaxListItems = 200;
     private const int MaxTextLength = 512;
 
     public static IReadOnlyList<DysonExtensionSettingDescriptor> Descriptors { get; } =
     [
         new(ToolsPreset, "Tool preset",
-            "Which Gortex tools sessions see. readonly is search and navigation only; facade-v1, edit and full can edit files outside Dyson's file-change tracking.",
-            DysonExtensionSettingKind.Choice, "readonly",
+            "Which Gortex tools sessions see. agent (default) is search, navigation and change analysis; its file tools are blocked by Denied tools. readonly is search and navigation only; facade-v1, core, edit and full can edit files outside Dyson's file-change tracking.",
+            DysonExtensionSettingKind.Choice, DefaultToolsPreset,
             Choices: ["readonly", "facade-v1", "agent", "core", "nav", "localization", "edit", "full"],
             Restarts: DysonExtensionRestartScope.Proxies),
         new(ToolsMode, "Tool mode", "hide removes tools outside the preset; defer lists them as deferred.",
@@ -66,8 +77,9 @@ public static partial class DysonGortexSettings
             Restarts: DysonExtensionRestartScope.Proxies),
         new(ToolsAllow, "Allowed tools", "Extra tool names to allow (one per line). Ignored by facade-v1.",
             DysonExtensionSettingKind.TextList, new JsonArray()),
-        new(ToolsDeny, "Denied tools", "Tool names to hide (one per line). Ignored by facade-v1.",
-            DysonExtensionSettingKind.TextList, new JsonArray()),
+        new(ToolsDeny, "Denied tools",
+            "Tool names to hide and refuse (one per line). The default blocks edit_file, write_file and read_file so sessions use Dyson's own file tools; remove a name to allow it. Ignored by facade-v1.",
+            DysonExtensionSettingKind.TextList, new JsonArray([.. DefaultToolsDeny.Select(t => (JsonNode?)JsonValue.Create(t))])),
         new(SemanticSearch, "Semantic search", "Use Gortex's embedded embedding model for semantic search.",
             DysonExtensionSettingKind.Bool, true),
         new(LspSweep, "LSP sweep", "When Gortex runs language servers over the index.",
@@ -218,6 +230,22 @@ public static partial class DysonGortexSettings
 
     private static IReadOnlyList<string> List(JsonObject obj, string key) =>
         (obj[key] as JsonArray)?.Select(n => n!.GetValue<string>()).ToArray() ?? [];
+
+    /// <summary>
+    /// Security M1: on Windows the MCP SDK starts stdio servers through <c>cmd.exe /c</c> without escaping, so a binary
+    /// path with a cmd metacharacter (from the profile path or <c>DYSON_DATA_ROOT</c>) could run something else.
+    /// Pure; refuses such paths on Windows (<paramref name="isWindows"/> defaults to the current OS).
+    /// </summary>
+    public static VoidResult<string> CheckLaunchPath(string absoluteBinaryPath, bool? isWindows = null)
+    {
+        if (!(isWindows ?? OperatingSystem.IsWindows()))
+            return VoidResult<string>.Success;
+        var bad = absoluteBinaryPath.IndexOfAny(UnsafeWindowsPathChars);
+        return bad < 0
+            ? VoidResult<string>.Success
+            : VoidResult<string>.AsError(
+                $"Gortex cannot run from a path containing '{absoluteBinaryPath[bad]}'; move Dyson's data folder ({absoluteBinaryPath}).");
+    }
 
     /// <summary>
     /// Launch of the per-work-directory <c>gortex mcp --proxy</c> child: absolute binary, argument list, cwd = work root,

@@ -484,10 +484,6 @@ public static class DysonUiWebHost
 
     private static int _processExceptionHooksRegistered;
 
-    /// <summary>
-    /// Subscribe process-wide exception events once so a second <see cref="Create"/>
-    /// (tests / UI restart) does not double-log.
-    /// </summary>
     /// <summary>Shutdown helper: run one async dispose, wait at most 5 s, swallow shutdown races.</summary>
     private static void StopWithCap(Func<ValueTask> stop)
     {
@@ -501,6 +497,10 @@ public static class DysonUiWebHost
         }
     }
 
+    /// <summary>
+    /// Subscribe process-wide exception events once so a second <see cref="Create"/>
+    /// (tests / UI restart) does not double-log.
+    /// </summary>
     private static void RegisterProcessExceptionHooksOnce(ILoggerFactory loggerFactory)
     {
         if (Interlocked.Exchange(ref _processExceptionHooksRegistered, 1) != 0)

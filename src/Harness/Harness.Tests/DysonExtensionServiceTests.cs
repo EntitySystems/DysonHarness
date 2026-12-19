@@ -5,6 +5,7 @@ using DysonHarness;
 namespace Harness.Tests;
 
 /// <summary>Plan 558 tests 17–21: workdir config helpers, apply, init, impact, orphan sweep ownership.</summary>
+[Collection("DysonCustomMcpHostRegistry")]
 public class DysonExtensionServiceTests
 {
     // 17. Workdir config helpers
@@ -174,6 +175,54 @@ public class DysonExtensionServiceTests
         Assert.Null(stored.Value);
     }
 
+    // Fix F2 item 2: the final Changed of an install job already reports Installing == false.
+    [Fact]
+    public async Task Install_final_changed_reports_not_installing()
+    {
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        var fake = new FakeExtension { Installed = false };
+        await using var service = new DysonExtensionService([fake], pipeline);
+        var finished = new TaskCompletionSource<DysonExtensionView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.Changed += () =>
+        {
+            var view = service.GetExtensions().Single();
+            if (view.InstallProgress is null)
+                finished.TrySetResult(view);
+        };
+
+        Assert.True(service.StartInstall("fake").IsSuccess);
+        var last = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(last.Installing);
+        Assert.Null(last.InstallError);
+    }
+
+    // Fix F2 item 5 (bug M2): deleting a work directory disables its live extensions even without the DB row.
+    [Fact]
+    public async Task OnWorkdirDeleted_disables_enabled_extensions_and_ignores_others()
+    {
+        using var db = new Db();
+        var gone = await db.AddWorkdirAsync("gone");
+        var other = await db.AddWorkdirAsync("other");
+        await db.Stores.WorkDirectoryConfigs.UpsertAsync(gone,
+            DysonExtensionWorkdirConfig.With(null, "fake", true, DysonCustomMcpIncludeMode.Discover));
+        await db.Stores.Settings.SetSettingAsync(DysonAppSettingKeys.ExtensionEnabled("fake"), "true");
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        var fake = new FakeExtension { Installed = true, Pipeline = pipeline };
+        await using var service = new DysonExtensionService([fake], pipeline);
+        await service.InitializeAsync(db.Stores, CancellationToken.None);
+        Assert.True(pipeline.IsEnabled("fake", gone));
+
+        Assert.True((await db.Stores.WorkDirectories.DeleteAsync(gone)).IsSuccess);
+        var result = await service.OnWorkdirDeletedAsync(gone, CancellationToken.None);
+        var unrelated = await service.OnWorkdirDeletedAsync(other, CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.IsError ? result.Error : "");
+        Assert.True(unrelated.IsSuccess);
+        Assert.Equal(new[] { gone }, fake.Disabled);
+        Assert.False(pipeline.IsEnabled("fake", gone));
+    }
+
     // 20. DescribeImpact
     [Fact]
     public void DescribeImpact_counts_sessions_only_for_exposure_changes()
@@ -227,6 +276,8 @@ public class DysonExtensionServiceTests
     private sealed class FakeExtension : IDysonExtension
     {
         public bool Installed { get; set; }
+        /// <summary>When set, Configure registers a (never started) server and enable/disable go through the pipeline.</summary>
+        public DysonRuntimeExtensionMcpPipeline? Pipeline { get; init; }
         public int ConfigureCalls { get; private set; }
         public List<(DysonExtensionWorkdir Workdir, bool StartNow)> Enabled { get; } = [];
         public List<Guid> Disabled { get; } = [];
@@ -259,19 +310,25 @@ public class DysonExtensionServiceTests
                 return VoidResult<string>.AsError(v.Error);
             ConfigureCalls++;
             _settings = v.Value;
-            return VoidResult<string>.Success;
+            return Pipeline?.RegisterMcp("fake", new DysonExtensionMcpServer("fake", root => new DysonMcpClientConnectionOptions
+            {
+                ServerId = "fake",
+                Transport = DysonCustomMcpTransportKind.Stdio,
+                Command = "never-started.exe",
+                Cwd = root,
+            })) ?? VoidResult<string>.Success;
         }
 
         public Task<VoidResult<string>> EnableForWorkdirAsync(DysonExtensionWorkdir workdir, bool startNow, CancellationToken ct)
         {
             Enabled.Add((workdir, startNow));
-            return Task.FromResult(VoidResult<string>.Success);
+            return Pipeline?.EnableForWorkdirAsync("fake", workdir, startNow, ct) ?? Task.FromResult(VoidResult<string>.Success);
         }
 
         public Task<VoidResult<string>> DisableForWorkdirAsync(Guid workDirectoryId, CancellationToken ct)
         {
             Disabled.Add(workDirectoryId);
-            return Task.FromResult(VoidResult<string>.Success);
+            return Pipeline?.DisableForWorkdirAsync("fake", workDirectoryId, ct) ?? Task.FromResult(VoidResult<string>.Success);
         }
 
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;

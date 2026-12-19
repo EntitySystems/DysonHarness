@@ -23,7 +23,7 @@ public class DysonGortexExtensionTests
         Assert.Equal("gortex", launch.ServerId);
         Assert.True(Path.IsPathFullyQualified(launch.Command!));
         Assert.StartsWith(Path.Combine(dir.Path, "extensions", "gortex"), launch.Command!);
-        Assert.Equal(new[] { "mcp", "--proxy", "--tools", "readonly", "--tools-mode", "hide" }, launch.Args);
+        Assert.Equal(new[] { "mcp", "--proxy", "--tools", "agent", "--tools-mode", "hide" }, launch.Args);
         Assert.Equal(workRoot, launch.Cwd);
 
         var xdg = Path.Combine(dir.Path, "extensions", "gortex", "xdg");
@@ -95,7 +95,8 @@ public class DysonGortexExtensionTests
 
         var op = JsonNode.Parse(DysonGortexSettings.BuildOperatorYaml(options))!;
         Assert.Equal("search_symbols", op["mcp"]!["tools"]!["allow"]![0]!.GetValue<string>());
-        Assert.Empty(op["mcp"]!["tools"]!["deny"]!.AsArray());
+        Assert.Equal(new[] { "edit_file", "write_file", "read_file" },
+            op["mcp"]!["tools"]!["deny"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
         Assert.False(op["semantic"]!["enabled"]!.GetValue<bool>());
     }
 
@@ -103,12 +104,12 @@ public class DysonGortexExtensionTests
     public void Daemon_start_info_uses_argument_list_no_shell_and_curated_env()
     {
         var binary = Path.Combine(Path.GetTempPath(), "g dir", "gortex");
-        var psi = DysonGortexDaemon.BuildStartInfo(binary, ["track", "--loading-wait", "600s", "/a b/\"c\""], "/x",
+        var psi = DysonGortexDaemon.BuildStartInfo(binary, ["track", "--wait", "--wait-timeout", "600s", "/a b/\"c\""], "/x",
             new Dictionary<string, string> { ["GORTEX_AUTOSTART"] = "0" });
 
         Assert.False(psi.UseShellExecute);
         Assert.Equal(Path.GetFullPath(binary), psi.FileName);
-        Assert.Equal(new[] { "track", "--loading-wait", "600s", "/a b/\"c\"" }, psi.ArgumentList);
+        Assert.Equal(new[] { "track", "--wait", "--wait-timeout", "600s", "/a b/\"c\"" }, psi.ArgumentList);
         Assert.Equal("0", psi.Environment["GORTEX_AUTOSTART"]);
         Assert.DoesNotContain(psi.Environment.Keys, k => k.StartsWith("GORTEX_ALLOW_LOCAL", StringComparison.OrdinalIgnoreCase));
         Assert.True(psi.RedirectStandardInput && psi.RedirectStandardOutput && psi.RedirectStandardError);
@@ -150,6 +151,104 @@ public class DysonGortexExtensionTests
         Assert.Null(DysonGortexDaemon.NextRestartDelay([now.AddMinutes(-3), now.AddMinutes(-2), now.AddMinutes(-1)], now));
         Assert.Equal(TimeSpan.FromSeconds(2),
             DysonGortexDaemon.NextRestartDelay([now.AddMinutes(-13), now.AddMinutes(-12), now.AddMinutes(-11)], now));
+    }
+
+    // Fix F2 item 1: track exit 75 = retry (state stays Tracking), only other failures are errors.
+    [Fact]
+    public void Track_exit_75_retries_with_capped_backoff_and_other_exits_fail()
+    {
+        Assert.Equal(DysonGortexDaemon.TrackOutcome.Ready, DysonGortexDaemon.ClassifyTrackExit(0));
+        Assert.Equal(DysonGortexDaemon.TrackOutcome.Retry, DysonGortexDaemon.ClassifyTrackExit(75));
+        Assert.Equal(DysonGortexDaemon.TrackOutcome.Fail, DysonGortexDaemon.ClassifyTrackExit(1));
+        Assert.Equal(DysonGortexDaemon.TrackOutcome.Fail, DysonGortexDaemon.ClassifyTrackExit(4));
+        Assert.Equal(DysonGortexDaemon.TrackOutcome.Fail, DysonGortexDaemon.ClassifyTrackExit(null)); // timeout / cancel
+
+        Assert.Equal(new[] { 1, 2, 4, 8, 15, 15 },
+            Enumerable.Range(0, 6).Select(i => (int)DysonGortexDaemon.TrackRetryDelay(i).TotalSeconds).ToArray());
+        Assert.Equal(TimeSpan.FromSeconds(15), DysonGortexDaemon.TrackRetryDelay(int.MaxValue));
+    }
+
+    // Fix F2 item 3 (bug M1): an intentional stop wins over queued restarts; no work directory → no start.
+    [Fact]
+    public async Task Daemon_does_not_start_without_workdirs_or_after_an_intentional_stop()
+    {
+        using var dir = new TempDir();
+        await using var daemon = new DysonGortexDaemon(Path.Combine(dir.Path, "gortex"), () => null);
+
+        var empty = await daemon.EnsureStartedAsync(CancellationToken.None);
+        Assert.Equal(DysonGortexDaemon.NoWorkdirsMessage, empty.Error);
+        Assert.Equal(DysonExtensionDaemonState.Stopped, daemon.GetStatus().DaemonState);
+
+        daemon.SetWorkdir(Guid.NewGuid(), dir.Path);
+        var generation = daemon.StopGeneration; // what a crash restart / ApplyOptions restart captures
+        await daemon.StopAsync();
+        var queued = await daemon.StartIfCurrentAsync(generation, CancellationToken.None);
+
+        Assert.Equal(DysonGortexDaemon.StoppedMessage, queued.Error);
+        Assert.Equal(DysonExtensionDaemonState.Stopped, daemon.GetStatus().DaemonState);
+        Assert.False(Directory.Exists(Path.Combine(dir.Path, "gortex", "xdg")));
+    }
+
+    // Fix F2 item 4 (bug M3): a host prepare for a work directory the pipeline does not have enabled is refused.
+    [Fact]
+    public async Task Prepare_refuses_a_workdir_that_is_not_enabled_and_does_not_re_add_it()
+    {
+        using var dir = new TempDir();
+        await using var pipeline = new DysonRuntimeExtensionMcpPipeline();
+        await using var ext = new DysonGortexExtension(pipeline, new HttpClient(), dir.Path);
+        Assert.True(ext.Configure(null).IsSuccess);
+        var prepare = pipeline.FindServer("gortex", "gortex")!.PrepareAsync!;
+        var wd = Guid.NewGuid();
+
+        var result = await prepare(wd, dir.Path, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Empty(ext.GetRuntimeStatus().Workdirs);
+    }
+
+    // Fix F2 item 6 (security M1): cmd.exe metacharacters in the binary path are refused on Windows only.
+    [Theory]
+    [InlineData('&')]
+    [InlineData('|')]
+    [InlineData('<')]
+    [InlineData('>')]
+    [InlineData('^')]
+    [InlineData('%')]
+    [InlineData('!')]
+    [InlineData('"')]
+    [InlineData('(')]
+    [InlineData(')')]
+    public void CheckLaunchPath_refuses_cmd_metacharacters_on_windows(char c)
+    {
+        var path = $@"C:\Users\a{c}b\AppData\Local\DysonDev\extensions\gortex\v0.64.14\gortex.exe";
+
+        var refused = DysonGortexSettings.CheckLaunchPath(path, isWindows: true);
+
+        Assert.True(refused.IsError);
+        Assert.Contains($"'{c}'", refused.Error);
+        Assert.Contains("move Dyson's data folder", refused.Error);
+        Assert.True(DysonGortexSettings.CheckLaunchPath(path, isWindows: false).IsSuccess);
+        Assert.True(DysonGortexSettings.CheckLaunchPath(
+            @"C:\Users\Jane Doe\AppData\Local\DysonDev\extensions\gortex\v0.64.14\gortex.exe", isWindows: true).IsSuccess);
+    }
+
+    // Fix F2 item 9: default preset agent with Gortex's raw file tools denied (user-editable).
+    [Fact]
+    public void Defaults_are_agent_preset_with_file_tools_denied()
+    {
+        var options = DysonGortexSettings.DefaultOptions();
+        Assert.Equal("agent", options.ToolsPreset);
+        Assert.Equal(new[] { "edit_file", "write_file", "read_file" }, options.ToolsDeny);
+
+        var op = JsonNode.Parse(DysonGortexSettings.BuildOperatorYaml(options))!;
+        Assert.Equal(new[] { "edit_file", "write_file", "read_file" },
+            op["mcp"]!["tools"]!["deny"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+
+        // The user can unblock them: an explicit empty list wins over the default.
+        var unblocked = DysonGortexSettings.ToOptions(DysonGortexSettings.Validate(
+            new JsonObject { ["toolsDeny"] = new JsonArray("edit_file") }).Value);
+        Assert.Equal(new[] { "edit_file" }, unblocked.ToolsDeny);
+        Assert.Contains("readonly", DysonGortexSettings.Descriptors.Single(d => d.Key == "toolsPreset").Choices!);
     }
 
     // 15. Validation
