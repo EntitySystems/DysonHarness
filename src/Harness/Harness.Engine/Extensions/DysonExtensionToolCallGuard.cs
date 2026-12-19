@@ -249,7 +249,7 @@ internal static class DysonExtensionToolCallGuard
             || text.Contains("..", StringComparison.Ordinal)
             || text.IndexOfAny(['/', '\\']) >= 0
             || IsRooted(text)
-            || (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':'));
+            || HasDrivePrefix(text));
 
     /// <summary>
     /// For a key in a nested object whose schema lists no properties: true when the key is non-ASCII, or is not exactly
@@ -532,15 +532,18 @@ internal static class DysonExtensionToolCallGuard
     {
         if (path[0] == '~' || path.Contains('\0'))
             return false;
-        // UNC shares and \\?\ / \\.\ device paths, in either slash form.
-        if (path.Length >= 2 && path[0] is '/' or '\\' && path[1] is '/' or '\\')
+        // UNC shares and \\?\ / \\.\ device paths, in either slash form; \x is root-relative on Windows.
+        if (path[0] == '\\' || path.Length >= 2 && path[0] == '/' && path[1] == '/')
             return false;
 
         try
         {
-            // Drive- or root-relative (C:x, \x on Windows) resolve against a cwd the server picks.
+            // The daemon may run on Windows: '\' separates (and '..' traverses) on every host, so fold it to '/' before resolving.
+            path = path.Replace('\\', '/');
+            // Drive- or root-relative (C:x) resolve against a cwd the server picks. Off Windows even "C:/x" is not
+            // fully qualified, so a drive prefix that is not natively absolute fails closed on every OS.
             var absolute = Path.IsPathFullyQualified(path);
-            if (Path.IsPathRooted(path) && !absolute)
+            if ((Path.IsPathRooted(path) || HasDrivePrefix(path)) && !absolute)
                 return false;
 
             var full = Path.GetFullPath(absolute ? path : Path.Combine(context.LexicalRoot, path));
@@ -570,11 +573,14 @@ internal static class DysonExtensionToolCallGuard
         }
     }
 
+    private static bool HasDrivePrefix(string path) =>
+        path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
+
     private static bool IsRooted(string path)
     {
         try
         {
-            return Path.IsPathRooted(path);
+            return Path.IsPathRooted(path) || path[0] == '\\' || HasDrivePrefix(path);
         }
         catch (ArgumentException)
         {
@@ -604,7 +610,7 @@ internal static class DysonExtensionToolCallGuard
     {
         try
         {
-            return DysonOpenFolder.IsUnder(ownRoot, Path.GetFullPath(match.Replace("\\\\", "\\")), IgnoreCase);
+            return DysonOpenFolder.IsUnder(ownRoot, Path.GetFullPath(match.Replace("\\\\", "\\").Replace('\\', '/')), IgnoreCase);
         }
         catch (Exception ex) when (IsPathException(ex))
         {

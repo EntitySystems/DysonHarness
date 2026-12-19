@@ -139,6 +139,26 @@ public sealed class DysonExtensionToolCallGuardTests : IDisposable
         AssertRejected(Check(new { path = "//server/share/x" }), "path");
     }
 
+    /// <summary>Windows-style forms must be rejected on every host OS, not only where the BCL treats them as paths.</summary>
+    [Fact]
+    public void WindowsStylePaths_AreRejectedOnEveryOs()
+    {
+        foreach (var bad in new[]
+                 {
+                     @"..\x", @"sub\..\..\x", @"sub/..\..\x", @"sub\../../x", @"..\..\Windows",
+                     "C:x", "C:x/y", @"C:\x", "C:/x", "c:", @"D:..\x", @"\x", @"\\server\share", @"//server/share",
+                     @"\\?\C:\x", @"\\.\pipe\x", @"\/server\share", @"/\server\share", "~", @"~\x",
+                 })
+        {
+            AssertRejected(Check(new { path = bad }), "path");
+            AssertRejected(Check(new { query = bad }), "query");
+        }
+
+        // Backslash is a separator everywhere, so a clean relative path in either style stays inside.
+        Assert.True(Check(new { path = @"sub\a.go" }).IsSuccess);
+        Assert.True(Check(new { path = @"sub/../a.go" }).IsSuccess);
+    }
+
     [Fact]
     public void HomePaths_AreRejected()
     {
