@@ -1,3 +1,5 @@
+using ModelContextProtocol.Authentication;
+
 namespace DysonHarness;
 
 /// <summary>
@@ -17,4 +19,13 @@ public sealed record DysonMcpClientConnectionOptions
     public IReadOnlyDictionary<string, string> Headers { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     public bool DisableAutoRedirect { get; init; }
+
+    /// <summary>SDK OAuth options for http/sse servers; null = no OAuth (plugin MCP always passes null).</summary>
+    public ClientOAuthOptions? OAuth { get; init; }
+
+    /// <summary>Overrides the 30 s initialize timeout (interactive sign-in waits for the user).</summary>
+    public TimeSpan? InitializationTimeout { get; init; }
+
+    /// <summary>Test seam: replaces the transport's HTTP handler so tests run without sockets. Not disposed with the client.</summary>
+    internal HttpMessageHandler? HttpHandlerOverride { get; init; }
 }

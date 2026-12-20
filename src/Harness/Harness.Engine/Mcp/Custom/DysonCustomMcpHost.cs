@@ -21,6 +21,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     private readonly Dictionary<string, List<DateTimeOffset>> _restartAttempts = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DysonRuntimeExtensionMcpPipeline? _extensions;
+    private readonly DysonMcpOAuthService? _oauth;
+    private readonly Dictionary<string, DysonMcpAuthUi> _authUi = new(StringComparer.Ordinal);
     private int _disposed;
 
     internal static readonly TimeSpan PrepareTimeout = TimeSpan.FromSeconds(60);
@@ -30,7 +32,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         Guid workDirectoryId,
         string workRoot,
         bool mcpActive = true,
-        DysonRuntimeExtensionMcpPipeline? extensions = null)
+        DysonRuntimeExtensionMcpPipeline? extensions = null,
+        DysonMcpOAuthService? oauth = null)
     {
         if (workDirectoryId == Guid.Empty)
             throw new ArgumentException("Work directory id is required.", nameof(workDirectoryId));
@@ -40,6 +43,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         WorkRoot = Path.GetFullPath(workRoot);
         McpActive = mcpActive;
         _extensions = extensions;
+        _oauth = oauth;
         PromptUpdater = new DysonCustomMcpPromptUpdater(this);
     }
 
@@ -73,7 +77,19 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     {
         DysonCustomMcpServerStatus[] rows;
         lock (_gate)
+        {
             rows = _statuses.ToArray();
+            // Live sign-in overlay (authorizing / sign-in error / needs a pasted client id); a connected row is clean.
+            if (_authUi.Count > 0)
+            {
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    if (_authUi.TryGetValue(rows[i].ServerId, out var ui)
+                        && (ui.Authorizing || rows[i].State != DysonCustomMcpServerConnectionState.Connected))
+                        rows[i] = rows[i].WithAuthUi(ui);
+                }
+            }
+        }
 
         if (_extensions is null)
             return rows;
@@ -107,6 +123,39 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         return VoidResult<string>.Success;
     }
 
+    /// <summary>Sets (or clears, with null) the live sign-in overlay of one server and raises <see cref="Changed"/>.</summary>
+    internal void SetAuthUi(string serverId, DysonMcpAuthUi? ui, bool raise = true)
+    {
+        lock (_gate)
+        {
+            if (ui is null)
+                _authUi.Remove(serverId);
+            else
+                _authUi[serverId] = ui;
+        }
+
+        if (raise && _disposed == 0)
+            RaiseChanged();
+    }
+
+    // The silent handler of a live client fired (a refresh failed, or the token was revoked): the next call says so
+    // and the refresh below reconnects the slot, which then lands in NeedsAuthorization.
+    private void OnLiveClientNeedsAuth(string serverId)
+    {
+        lock (_gate)
+        {
+            if (_servers.TryGetValue(serverId, out var slot) && slot.Client is not null)
+                slot.NeedsAuth = true;
+        }
+
+        PromptUpdater.EnqueueRefresh();
+    }
+
+    internal const string SignInHint = "Ask the user to open Work directory settings → MCP servers → Sign in.";
+
+    internal static string NeedsSignInMessage(string serverId) =>
+        $"MCP server '{serverId}' needs sign-in. {SignInHint}";
+
     /// <summary>Forces a reconnect of <paramref name="serverId"/> (null = every server) and resets its crash backoff.</summary>
     public VoidResult<string> RequestRestart(string? serverId = null)
     {
@@ -136,7 +185,21 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             return Result<string, string>.AsError("Custom MCP is disabled for this work directory.");
 
         if (!_toolMap.TryResolve(catalogName, out var serverId, out var remoteName))
+        {
+            // A server that lost its sign-in dropped its tools from the map; tell the agent why instead of "unknown tool".
+            var split = catalogName.IndexOf("__", StringComparison.Ordinal);
+            if (split > 0)
+            {
+                var prefix = catalogName[..split];
+                lock (_gate)
+                {
+                    if (_servers.TryGetValue(prefix, out var needy) && needy.NeedsAuth)
+                        return Result<string, string>.AsError(NeedsSignInMessage(prefix));
+                }
+            }
+
             return Result<string, string>.AsError($"Unknown custom MCP tool '{catalogName}'.");
+        }
 
         McpClient? client;
         string? extensionId;
@@ -145,6 +208,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         {
             if (!_servers.TryGetValue(serverId, out var slot))
                 return Result<string, string>.AsError($"MCP server '{serverId}' is not connected.");
+            if (slot.NeedsAuth)
+                return Result<string, string>.AsError(NeedsSignInMessage(serverId));
             client = slot.Client;
             extensionId = slot.Config.ExtensionId;
             // The schema from tools/list is the guard's key allowlist; none found = the guard fails closed.
@@ -171,6 +236,16 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         var result = await DysonCustomMcpClientFactory
             .CallToolAsync(client, remoteName, argumentsJson, cancellationToken)
             .ConfigureAwait(false);
+
+        if (result.IsError)
+        {
+            // The call is what made the SDK ask for a new sign-in (refresh failed / revoked): say that, not the SDK text.
+            lock (_gate)
+            {
+                if (_servers.TryGetValue(serverId, out var after) && after.NeedsAuth)
+                    return Result<string, string>.AsError(NeedsSignInMessage(serverId));
+            }
+        }
 
         // A JSON-RPC error response is an ordinary tool error; only a closed transport means the server died.
         if (result.IsError && (result.Exception is IOException or ClientTransportClosedException || client.Completion.IsCompleted))
@@ -216,7 +291,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             if (status.State != DysonCustomMcpServerConnectionState.Connected
                 || !_servers.TryGetValue(serverId, out var slot))
                 return Result<IReadOnlyList<DysonMcpTool>, string>.AsError(
-                    $"MCP server '{serverId}' is not connected (state: {status.State}).");
+                    status.State == DysonCustomMcpServerConnectionState.NeedsAuthorization
+                        ? $"MCP server '{serverId}' is not connected (state: {status.State}). {SignInHint}"
+                        : $"MCP server '{serverId}' is not connected (state: {status.State}).");
 
             return Result<IReadOnlyList<DysonMcpTool>, string>.AsValue(slot.CatalogTools.ToArray());
         }
@@ -419,11 +496,54 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             }
 
             var prepared = await PrepareExtensionAsync(config, cancellationToken).ConfigureAwait(false);
-            var connected = prepared.IsError
-                ? Result<McpClient, string>.AsError(prepared.Error)
-                : await DysonCustomMcpClientFactory
+            Result<McpClient, string> connected;
+            DateTime? authorizedUntil = null;
+            if (prepared.IsError)
+            {
+                connected = Result<McpClient, string>.AsError(prepared.Error);
+            }
+            else if (config.OAuth is not null && config.ExtensionId is null && _oauth is not null)
+            {
+                // Silent: never opens a browser and never registers a client; a needed sign-in becomes NeedsAuthorization.
+                var silent = await _oauth
+                    .ConnectSilentAsync(WorkDirectoryId, config, WorkRoot, () => OnLiveClientNeedsAuth(config.ServerId), cancellationToken)
+                    .ConfigureAwait(false);
+                authorizedUntil = silent.AuthorizedUntilUtc;
+                lock (_gate)
+                {
+                    if (silent.NeedsClientId)
+                        _authUi[config.ServerId] = new DysonMcpAuthUi(false, null, silent.Error, true);
+                    else if (_authUi.TryGetValue(config.ServerId, out var current) && !current.Authorizing)
+                        _authUi.Remove(config.ServerId); // a running sign-in keeps its overlay
+                }
+
+                if (silent.NeedsAuthorization)
+                {
+                    lock (_gate)
+                    {
+                        _servers[config.ServerId] = new ServerSlot
+                        {
+                            Config = config,
+                            Fingerprint = fingerprint,
+                            NeedsAuth = true,
+                            CatalogTools = [],
+                        };
+                    }
+
+                    catalogByServer[config.ServerId] = [];
+                    continue;
+                }
+
+                connected = silent.Client is { } silentClient
+                    ? Result<McpClient, string>.AsValue(silentClient)
+                    : Result<McpClient, string>.AsError(silent.Error ?? $"Failed to connect MCP server '{config.ServerId}'.");
+            }
+            else
+            {
+                connected = await DysonCustomMcpClientFactory
                     .ConnectAsync(config, WorkRoot, cancellationToken)
                     .ConfigureAwait(false);
+            }
 
             if (connected.IsError)
             {
@@ -509,6 +629,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                     Client = connected.Value,
                     Disabled = false,
                     CatalogTools = tools,
+                    AuthorizedUntilUtc = authorizedUntil,
                 };
             }
 
@@ -595,6 +716,12 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 
         Add(config.Cwd);
         Add(config.Url);
+        // OAuth settings reconnect the server (a pasted client id, trimmed scopes, a new callback port).
+        Add(config.OAuth is null ? "oauth:off" : "oauth:on");
+        Add(config.OAuth?.ClientId);
+        Add(config.OAuth?.CallbackPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Add(config.OAuth?.ClientMetadataUrl);
+        Add(string.Join(' ', config.OAuth?.Scopes ?? []));
         Add(config.Headers.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         foreach (var (key, value) in config.Headers.OrderBy(kv => kv.Key.ToLowerInvariant(), StringComparer.Ordinal))
         {
@@ -652,8 +779,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 };
             }
 
-            var live = existing.ConnectedForTest
-                || (existing.Client is { } client && !client.Completion.IsCompleted);
+            var live = !existing.NeedsAuth
+                && (existing.ConnectedForTest
+                    || (existing.Client is { } client && !client.Completion.IsCompleted));
             if (NeedsReconnect(existing.Fingerprint, live, fingerprint, forced))
                 return null;
 
@@ -674,6 +802,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 Fingerprint = fingerprint,
                 Client = existing.Client,
                 ConnectedForTest = existing.ConnectedForTest,
+                AuthorizedUntilUtc = existing.AuthorizedUntilUtc,
                 CatalogTools = tools,
             };
         }
@@ -864,6 +993,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             DysonCustomMcpServerConnectionState state;
             if (config.Disabled)
                 state = DysonCustomMcpServerConnectionState.Disabled;
+            else if (slot?.NeedsAuth == true && string.IsNullOrEmpty(err))
+                state = DysonCustomMcpServerConnectionState.NeedsAuthorization;
             else if (!string.IsNullOrEmpty(err))
                 state = DysonCustomMcpServerConnectionState.Error;
             else if (slot?.IsConnected == true)
@@ -883,6 +1014,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 ExtensionId = config.ExtensionId,
                 // One row per id: a shadowed .dyson/mcp file server shows up as a note on the extension row.
                 Note = config.ExtensionId is not null ? shadowed.GetValueOrDefault(config.ServerId) : null,
+                Auth = AuthKindOf(config),
+                AuthorizedUntilUtc = state == DysonCustomMcpServerConnectionState.Connected ? slot?.AuthorizedUntilUtc : null,
             });
         }
 
@@ -899,6 +1032,13 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             });
         }
     }
+
+    private static DysonCustomMcpAuthKind AuthKindOf(DysonCustomMcpServerConfig config) =>
+        config.Transport == DysonCustomMcpTransportKind.Stdio
+            ? DysonCustomMcpAuthKind.None
+            : config.OAuth is not null
+                ? DysonCustomMcpAuthKind.OAuth
+                : config.Headers.Count > 0 ? DysonCustomMcpAuthKind.Header : DysonCustomMcpAuthKind.None;
 
     private async Task DisconnectAllAsync()
     {
@@ -954,6 +1094,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         public bool IsConnected => Client is not null || ConnectedForTest;
         public bool Disabled { get; init; }
         public bool Crashed { get; set; }
+        /// <summary>The silent connect needed the user to sign in (no client, no tools).</summary>
+        public bool NeedsAuth { get; set; }
+        public DateTime? AuthorizedUntilUtc { get; init; }
         public string? LastError { get; set; }
         public List<DysonMcpTool> CatalogTools { get; init; } = [];
     }
@@ -969,6 +1112,12 @@ public static class DysonCustomMcpHostRegistry
     /// ponytail: process-wide, like the registry itself.
     /// </summary>
     public static DysonRuntimeExtensionMcpPipeline? ExtensionPipeline { get; set; }
+
+    /// <summary>
+    /// Set once at startup (Local mode); hosts created by <see cref="Retain"/> use it for OAuth http servers. Null = OAuth off.
+    /// ponytail: process-wide so every Retain caller reaches the host without a signature change.
+    /// </summary>
+    public static DysonMcpOAuthService? OAuth { get; set; }
 
     public static DysonCustomMcpHost Retain(Guid workDirectoryId, string workRoot, bool mcpActive = true)
     {
@@ -1021,7 +1170,7 @@ public static class DysonCustomMcpHostRegistry
 
     private sealed class Entry(Guid workDirectoryId, string workRoot, bool mcpActive)
     {
-        public DysonCustomMcpHost Host { get; } = new(workDirectoryId, workRoot, mcpActive, ExtensionPipeline);
+        public DysonCustomMcpHost Host { get; } = new(workDirectoryId, workRoot, mcpActive, ExtensionPipeline, OAuth);
         public int RefCount;
     }
 }

@@ -7,7 +7,16 @@ public enum DysonCustomMcpServerConnectionState
     Connected = 2,
     Disabled = 3,
     Error = 4,
+
+    /// <summary>OAuth server that needs the user to sign in (first sign-in, refresh failure or step-up). Never an ordinary error.</summary>
+    NeedsAuthorization = 5,
+
+    /// <summary>A sign-in is in flight (browser opened, waiting for the redirect or a pasted URL).</summary>
+    Authorizing = 6,
 }
+
+/// <summary>Live sign-in overlay a host keeps per server (not persisted).</summary>
+internal sealed record DysonMcpAuthUi(bool Authorizing, string? PendingUri, string? Error, bool NeedsClientId);
 
 /// <summary>UI / host status row for one custom MCP server.</summary>
 public sealed class DysonCustomMcpServerStatus
@@ -26,7 +35,42 @@ public sealed class DysonCustomMcpServerStatus
     /// <summary>Extension-provided status note (e.g. "still indexing"); null when none.</summary>
     public string? Note { get; init; }
 
-    internal DysonCustomMcpServerStatus WithNote(string? note) => new()
+    /// <summary>How the server authenticates: none, OAuth (default for http servers) or an explicit header.</summary>
+    public DysonCustomMcpAuthKind Auth { get; init; }
+
+    /// <summary>Expiry of the stored OAuth access token (it refreshes by itself); null when not signed in.</summary>
+    public DateTime? AuthorizedUntilUtc { get; init; }
+
+    /// <summary>Authorization URL of the sign-in in flight (state <see cref="DysonCustomMcpServerConnectionState.Authorizing"/>). Not secret: it holds the PKCE challenge and state, never the verifier.</summary>
+    public string? PendingAuthorizationUri { get; init; }
+
+    /// <summary>
+    /// True when sign-in is impossible until the user pastes a pre-registered client id: the authorization server supports
+    /// neither client metadata documents nor dynamic registration. <see cref="LastError"/> then carries the explanation.
+    /// </summary>
+    public bool NeedsClientId { get; init; }
+
+    internal DysonCustomMcpServerStatus WithNote(string? note) => Copy(note: note, setNote: true);
+
+    /// <summary>Overlays the live sign-in state (authorizing / last sign-in error / needs a pasted client id).</summary>
+    internal DysonCustomMcpServerStatus WithAuthUi(DysonMcpAuthUi ui) => new()
+    {
+        ServerId = ServerId,
+        Transport = Transport,
+        State = ui.Authorizing ? DysonCustomMcpServerConnectionState.Authorizing : State,
+        Disabled = Disabled,
+        IncludeMode = IncludeMode,
+        ToolCount = ToolCount,
+        LastError = ui.Error ?? (ui.Authorizing ? null : LastError),
+        ExtensionId = ExtensionId,
+        Note = Note,
+        Auth = Auth,
+        AuthorizedUntilUtc = AuthorizedUntilUtc,
+        PendingAuthorizationUri = ui.Authorizing ? ui.PendingUri : null,
+        NeedsClientId = ui.NeedsClientId,
+    };
+
+    private DysonCustomMcpServerStatus Copy(string? note, bool setNote) => new()
     {
         ServerId = ServerId,
         Transport = Transport,
@@ -36,6 +80,10 @@ public sealed class DysonCustomMcpServerStatus
         ToolCount = ToolCount,
         LastError = LastError,
         ExtensionId = ExtensionId,
-        Note = note,
+        Note = setNote ? note : Note,
+        Auth = Auth,
+        AuthorizedUntilUtc = AuthorizedUntilUtc,
+        PendingAuthorizationUri = PendingAuthorizationUri,
+        NeedsClientId = NeedsClientId,
     };
 }

@@ -135,6 +135,10 @@ public static class DysonUiWebHost
         builder.Services.AddScoped<IDysonPluginPackageService, DysonPluginPackageService>();
         builder.Services.AddScoped<DysonPluginLifecycleService>();
         builder.Services.AddScoped(sp => DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current));
+        builder.Services.AddSingleton(sp => new DysonMcpOAuthService(
+            sp.GetRequiredService<IDysonMcpOAuthCredentialRepository>(),
+            DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current),
+            hostingMode));
         builder.Services.AddScoped<DysonPluginVariableService>();
         builder.Services.AddScoped<DysonPluginHookSecurityService>();
         builder.Services.AddSingleton<DysonPluginMcpResolver>();
@@ -391,6 +395,8 @@ public static class DysonUiWebHost
             DysonQwenSpeech.StopBridge();
             DysonChatterboxSpeech.StopBridge();
         });
+
+        DysonCustomMcpHostRegistry.OAuth = app.Services.GetRequiredService<DysonMcpOAuthService>();
 
         if (app.Services.GetService<DysonRuntimeExtensionMcpPipeline>() is { } extensionPipeline)
         {
