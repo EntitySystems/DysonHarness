@@ -10,13 +10,14 @@
 @* Folder modal (app modal pattern: DysonTransition + confirm-dialog, same shell as A2uiImageModal). Owned by A2uiSurfaceView, outside the
    node tree, so a surface revision does not close or reload it. Navigation state lives here; every listing is DysonA2uiDirectoryView.LoadAsync
    (Engine: lexical + real-path containment on every step, off the circuit). The modal only ever navigates to an entry, parent or breadcrumb
-   path taken from a previous listing, never to typed text. A file click closes the modal, then dispatches open_file: like A2uiImageModal. *@
+   path taken from a previous listing, never to typed text. A file click dispatches open_file: and keeps the modal open (folder, sort and
+   scroll stay): the file viewer stacks above it (z-index in the .razor.css), so Esc / outside click close the viewer first. *@
 <DysonTransition Item="Item" ExitMs="140" RestoreFocus="true" OnEntered="OnEnteredAsync" Context="ctx">
     @{
         var item = ctx.Item!;
         var header = item.HasTitle ? item.Title : _listing?.Name ?? "Folder";
     }
-    <div class="confirm-dialog-backdrop dyson-fade-scale @ctx.StateClass"
+    <div class="confirm-dialog-backdrop a2ui-dir-modal-backdrop dyson-fade-scale @ctx.StateClass"
          role="presentation"
          tabindex="-1"
          @ref="_backdropEl"
@@ -108,6 +109,8 @@
                             {
                                 var index = i;
                                 var entry = _sorted[i];
+                                @* A busy file row is aria-disabled, not disabled: disabling the focused row drops focus to body before the
+                                   viewer captures it, so closing the viewer could not return focus here. View.OpenAsync ignores clicks while busy. *@
                                 <tr @key="entry.RelativePath">
                                     <td>
                                         <button type="button"
@@ -115,7 +118,8 @@
                                                 @ref="_rows[entry.RelativePath]"
                                                 title="@entry.Name"
                                                 aria-label="@A2uiDirectoryFormat.Label(entry)"
-                                                disabled="@(entry.Blocked || (!entry.IsDirectory && View.OpenBusy))"
+                                                disabled="@entry.Blocked"
+                                                aria-disabled="@(!entry.IsDirectory && View.OpenBusy ? "true" : null)"
                                                 @onkeydown="args => OnRowKeyDownAsync(args, index)"
                                                 @onclick="() => OpenEntryAsync(entry)">
                                             <svg class="a2ui-dir-modal__icon @(entry.IsDirectory ? "a2ui-dir-modal__icon--folder" : null)" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
@@ -283,13 +287,18 @@
     {
         if (entry.Blocked)
             return Task.CompletedTask;
-        return entry.IsDirectory ? NavigateAsync(entry.RelativePath) : OpenInViewerAsync(entry.OpenFunc);
+        return entry.IsDirectory ? NavigateAsync(entry.RelativePath) : OpenInViewerAsync(entry);
     }
 
-    private async Task OpenInViewerAsync(string func)
+    // The modal stays open under the viewer. Focus the row first: WebKit (macOS host) does not focus a clicked button, and the viewer's
+    // DysonTransition captures the focused element to restore it on close.
+    private async Task OpenInViewerAsync(DysonA2uiDirectoryEntry entry)
     {
-        await CloseAsync();
-        await View.OpenAsync(func);
+        if (View.OpenBusy)
+            return;
+        if (_rows.TryGetValue(entry.RelativePath, out var row))
+            await FocusAsync(row);
+        await View.OpenAsync(entry.OpenFunc);
     }
 
     private Task CloseAsync() => OnClose.InvokeAsync();
