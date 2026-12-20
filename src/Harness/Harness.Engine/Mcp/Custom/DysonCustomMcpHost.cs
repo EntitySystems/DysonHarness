@@ -540,8 +540,9 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             }
             else
             {
+                // The service's HTTP handler is a test seam (null in production = real sockets, as before).
                 connected = await DysonCustomMcpClientFactory
-                    .ConnectAsync(config, WorkRoot, cancellationToken)
+                    .ConnectAsync(config, WorkRoot, null, _oauth?.HttpHandler?.Invoke(), null, cancellationToken)
                     .ConfigureAwait(false);
             }
 
