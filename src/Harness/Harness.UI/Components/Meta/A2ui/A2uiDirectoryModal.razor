@@ -79,7 +79,8 @@
                 <button type="button" class="btn btn-ghost" @ref="_refreshBtn" @onclick="RefreshAsync">Refresh</button>
                 <button type="button"
                         class="btn btn-ghost"
-                        disabled="@(_listing is null || View.OpenBusy)"
+                        disabled="@(_listing is null)"
+                        aria-disabled="@(View.OpenBusy ? "true" : null)"
                         @onclick="() => View.OpenAsync(_listing!.OpenFolderFunc)">@FileTreePanel.OpenInFileManagerLabel</button>
             </div>
             @if (_error is not null)
@@ -291,7 +292,8 @@
     }
 
     // The modal stays open under the viewer. Focus the row first: WebKit (macOS host) does not focus a clicked button, and the viewer's
-    // DysonTransition captures the focused element to restore it on close.
+    // DysonTransition captures the focused element to restore it on close. No viewer afterwards (error text on the surface, OS handoff,
+    // remote Files card): close, as before, so that feedback behind the modal is visible.
     private async Task OpenInViewerAsync(DysonA2uiDirectoryEntry entry)
     {
         if (View.OpenBusy)
@@ -299,6 +301,8 @@
         if (_rows.TryGetValue(entry.RelativePath, out var row))
             await FocusAsync(row);
         await View.OpenAsync(entry.OpenFunc);
+        if (Host.FileViewer is null && Item is not null)
+            await CloseAsync();
     }
 
     private Task CloseAsync() => OnClose.InvokeAsync();
