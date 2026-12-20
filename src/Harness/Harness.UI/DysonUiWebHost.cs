@@ -252,6 +252,8 @@ public static class DysonUiWebHost
         builder.Services.AddSingleton<DysonFilePreviewStore>();
         builder.Services.AddScoped<ThemeService>();
         builder.Services.AddScoped<ConfirmDialogService>();
+        // Per circuit, outside MainLayout: the layout instance is replaced on / <-> /settings/*, dismissals must survive that.
+        builder.Services.AddScoped<DysonMcpSignInPromptState>();
         builder.Services.AddScoped<FileStorageConnectService>();
         builder.Services.AddSingleton<DysonFileTreeService>();
         builder.Services.AddSingleton<DysonGitChangesService>();

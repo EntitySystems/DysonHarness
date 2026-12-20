@@ -1,0 +1,95 @@
+/* Docked, non-blocking: no backdrop, top-right under the shell header so the composer and Send stay reachable.
+   Below the modal layer (1000) so Work directory settings and confirms cover it. */
+.mcp-signin-prompt {
+  position: fixed;
+  top: calc(var(--sp-8) * 2);
+  right: var(--sp-4);
+  z-index: 900;
+  width: min(24rem, calc(100vw - var(--sp-4) * 2));
+  max-height: calc(100vh - var(--sp-8) * 3);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  animation: dyson-msg-in var(--motion-base) var(--ease);
+}
+
+.mcp-signin-prompt__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.mcp-signin-prompt__title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
+}
+
+.mcp-signin-prompt__desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+  color: var(--text-dim);
+}
+
+.mcp-signin-prompt__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.mcp-signin-prompt__row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+
+.mcp-signin-prompt__row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.mcp-signin-prompt__id {
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
+}
+
+.mcp-signin-prompt__badge {
+  font-size: var(--fs-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 1px var(--sp-1);
+}
+
+.mcp-signin-prompt__error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--danger);
+  word-break: break-word;
+}
+
+.mcp-signin-prompt__footer {
+  display: flex;
+  justify-content: flex-end;
+}

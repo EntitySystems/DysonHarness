@@ -1,0 +1,228 @@
+@namespace Harness.UI.Components.Dialogs
+@using DysonHarness
+@using Harness.UI.Components.Sessions
+@using Microsoft.AspNetCore.Components.Web
+@implements IAsyncDisposable
+@inject DysonUiHost Host
+@inject DysonMcpOAuthService OAuth
+@inject DysonMcpSignInPromptState PromptState
+@inject IDysonWorkDirectoryRepository WorkDirs
+@inject IDysonWorkDirectoryConfigurationRepository WorkDirConfigs
+
+@*
+    Plan 546 §4.1: docked, non-blocking "Sign in to MCP servers" prompt for the focused local work directory.
+    No backdrop, never takes focus, never opens a browser by itself (only the Sign in click inside McpServerSignIn).
+    Not mounted in cloud mode (§12, D7).
+*@
+@if (!OAuth.IsCloud)
+{
+    @* Always in the DOM so screen readers pick up the change; polite, announced once per appearance. *@
+    <div class="sr-only" role="status" aria-live="polite">@_announcement</div>
+
+    @if (_rows.Count > 0 && _workDirectoryId is { } workDirectoryId)
+    {
+        <div class="mcp-signin-prompt"
+             role="dialog"
+             aria-modal="false"
+             aria-labelledby="mcp-signin-prompt-title"
+             aria-describedby="mcp-signin-prompt-desc"
+             @onkeydown="OnKeyDown">
+            <div class="mcp-signin-prompt__header">
+                <h3 id="mcp-signin-prompt-title" class="mcp-signin-prompt__title">Sign in to MCP servers</h3>
+            </div>
+            <p id="mcp-signin-prompt-desc" class="mcp-signin-prompt__desc">
+                @(_rows.Count == 1 ? "This server needs" : "These servers need") you to sign in before their tools work.
+                Nothing opens until you click Sign in.
+            </p>
+            <ul class="mcp-signin-prompt__list" aria-label="Servers that need sign-in">
+                @foreach (var row in _rows)
+                {
+                    <li class="mcp-signin-prompt__row" @key="row.ServerId">
+                        <div class="mcp-signin-prompt__row-main">
+                            <span class="mcp-signin-prompt__id mono">@row.ServerId</span>
+                            <span class="mcp-signin-prompt__badge" aria-label="Transport @TransportLabel(row.Transport)">@TransportLabel(row.Transport)</span>
+                        </div>
+                        @if (!string.IsNullOrEmpty(row.LastError))
+                        {
+                            <p class="mcp-signin-prompt__error">@row.LastError</p>
+                        }
+                        <McpServerSignIn WorkDirectoryId="@workDirectoryId" Status="@row" />
+                    </li>
+                }
+            </ul>
+            <div class="mcp-signin-prompt__footer">
+                <button type="button" class="btn btn-ghost btn-sm" @onclick="Dismiss">Not now</button>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    // ponytail: viewing a work directory now retains its MCP host (stdio/http servers connect on visit, D14), same as any
+    // session there would; released on switch and circuit end. Ceiling: one host per visited work directory per circuit.
+    private DysonWorkDirectoryFocus? _focus;
+    private DysonCustomMcpHost? _host;
+    private Action? _hostChanged;
+    private Guid? _retainedId;
+    private Guid? _workDirectoryId;
+    private bool _started;
+    private bool _disposed;
+    private int _generation;
+    private IReadOnlyList<DysonCustomMcpServerStatus> _rows = [];
+    private readonly HashSet<string> _listed = new(StringComparer.Ordinal);
+    private string _announcement = "";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || OAuth.IsCloud)
+            return;
+
+        // Idempotent: the page attaches the same runtime; this covers settings pages and direct URL entry.
+        await Host.EnsureRuntimeAttachedAsync();
+        if (_disposed || Host.Focus is not { } focus)
+            return;
+
+        _focus = focus;
+        focus.ActiveChanged += OnActiveChanged;
+        await SwitchToAsync(focus.ActiveId);
+    }
+
+    // Raised by SetActive from whichever circuit moved the focus: always hop onto this circuit.
+    private void OnActiveChanged(Guid? id) => _ = InvokeAsync(() => SwitchToAsync(id));
+
+    private async Task SwitchToAsync(Guid? id)
+    {
+        if (_disposed || (_started && id == _workDirectoryId))
+            return;
+
+        _started = true;
+        var generation = ++_generation;
+
+        // Clear first: no row of the previous work directory survives the switch, not even for a frame.
+        DetachHost();
+        _workDirectoryId = id;
+        _rows = [];
+        _listed.Clear();
+        _announcement = "";
+        PromptState.BeginVisit(id);
+        StateHasChanged();
+
+        var previous = _retainedId;
+        _retainedId = null;
+        if (previous is { } old)
+            await Task.Run(() => DysonCustomMcpHostRegistry.ReleaseAsync(old));
+
+        if (id is not { } workDirectoryId || generation != _generation)
+            return;
+
+        var host = await Task.Run(() => RetainAsync(workDirectoryId));
+        if (host is null)
+            return;
+
+        if (generation != _generation || _disposed)
+        {
+            // A newer switch (or dispose) won while we were retaining: give this one back.
+            _ = Task.Run(() => DysonCustomMcpHostRegistry.ReleaseAsync(workDirectoryId));
+            return;
+        }
+
+        _host = host;
+        _retainedId = workDirectoryId;
+        _hostChanged = () => OnHostChanged(host, generation);
+        host.Changed += _hostChanged;
+        Recompute();
+    }
+
+    /// <summary>Thread pool: DB reads, Retain, file watcher start, refresh enqueue (same steps as WorkDirectorySettingsModal).</summary>
+    private async Task<DysonCustomMcpHost?> RetainAsync(Guid workDirectoryId)
+    {
+        var workDirectory = await WorkDirs.GetAsync(workDirectoryId).ConfigureAwait(false);
+        if (workDirectory.IsError)
+            return null;
+
+        var config = await WorkDirConfigs.GetAsync(workDirectoryId).ConfigureAwait(false);
+        var mcpActive = config.IsError || DysonWorkDirectoryConfig.TryGetMcpActive(config.Value);
+        var host = DysonCustomMcpHostRegistry.Retain(workDirectoryId, workDirectory.Value.AbsolutePath, mcpActive);
+        host.PromptUpdater.StartWatcher();
+        host.PromptUpdater.EnqueueRefresh();
+        return host;
+    }
+
+    private void OnHostChanged(DysonCustomMcpHost host, int generation) =>
+        _ = InvokeAsync(() =>
+        {
+            // Drop late refreshes of a work directory we already left.
+            if (_disposed || generation != _generation || !ReferenceEquals(host, _host) || host.WorkDirectoryId != _workDirectoryId)
+                return;
+            Recompute();
+        });
+
+    private void Recompute()
+    {
+        if (_host is not { } host || _workDirectoryId is not { } id)
+            return;
+
+        var statuses = host.GetStatuses();
+        var candidates = PromptState.Candidates(id, host.McpActive, statuses);
+        var candidateIds = candidates.Select(c => c.ServerId).ToHashSet(StringComparer.Ordinal);
+        // A row the prompt already listed keeps its waiting / paste-back panel while it authorizes; it leaves once connected.
+        var rows = statuses
+            .Where(s => candidateIds.Contains(s.ServerId)
+                || (s.State == DysonCustomMcpServerConnectionState.Authorizing && _listed.Contains(s.ServerId) && host.McpActive && !s.Disabled))
+            .ToList();
+
+        var wasEmpty = _rows.Count == 0;
+        _rows = rows;
+        foreach (var row in rows)
+            _listed.Add(row.ServerId);
+        _announcement = rows.Count == 0 ? "" : wasEmpty ? "MCP sign-in needed" : _announcement;
+        StateHasChanged();
+    }
+
+    private void Dismiss()
+    {
+        PromptState.Dismiss(_rows.Select(r => r.ServerId));
+        _listed.Clear();
+        _rows = [];
+        _announcement = "";
+    }
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            Dismiss();
+    }
+
+    private void DetachHost()
+    {
+        if (_host is { } host && _hostChanged is { } handler)
+            host.Changed -= handler;
+        _host = null;
+        _hostChanged = null;
+    }
+
+    private static string TransportLabel(DysonCustomMcpTransportKind kind) => kind switch
+    {
+        DysonCustomMcpTransportKind.Stdio => "stdio",
+        DysonCustomMcpTransportKind.HttpSse => "sse",
+        DysonCustomMcpTransportKind.HttpStreamable => "http",
+        _ => "auto",
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _generation++;
+        if (_focus is { } focus)
+            focus.ActiveChanged -= OnActiveChanged;
+        DetachHost();
+        if (_retainedId is { } id)
+        {
+            _retainedId = null;
+            await Task.Run(() => DysonCustomMcpHostRegistry.ReleaseAsync(id));
+        }
+    }
+}

@@ -1,0 +1,78 @@
+.mcp-signin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.mcp-signin__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-softer);
+}
+
+.mcp-signin__panel:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.mcp-signin__lead {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.mcp-signin__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+}
+
+.mcp-signin__paste {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.mcp-signin__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  min-height: 30px;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--sp-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.mcp-signin__input:focus-visible {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: var(--focus-ring);
+}
+
+.mcp-signin__hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+}
+
+.mcp-signin__message {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--danger);
+  word-break: break-word;
+}
+
+.mcp-signin__message.is-info {
+  color: var(--text-dim);
+}
