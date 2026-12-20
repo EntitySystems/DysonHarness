@@ -27,6 +27,8 @@ public static class DysonLocalDbServiceCollectionExtensions
         // Singleton: used from IHttpClientFactory handlers, which have no circuit/subject scope.
         services.AddSingleton<IDysonXaiCredentialStore, DysonXaiCredentialStore>();
         services.AddSingleton<IDysonOpenAiCodexCredentialStore, DysonOpenAiCodexCredentialStore>();
+        // Singleton: process-wide MCP hosts (outlive any circuit) read/write tokens; subject is an explicit argument.
+        services.AddSingleton<IDysonMcpOAuthCredentialRepository, DysonMcpOAuthCredentialRepository>();
 
         services.AddScoped<IDysonSessionRepository, DysonSessionRepository>();
         services.AddScoped<IDysonWorkDirectoryRepository, DysonWorkDirectoryRepository>();
