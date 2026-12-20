@@ -5,6 +5,27 @@
   min-width: 0;
 }
 
+.mcp-signin__hosts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh);
+  color: var(--text-dim);
+  min-width: 0;
+}
+
+.mcp-signin__host {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.mcp-signin__hosts-sep {
+  color: var(--text-dim);
+}
+
 .mcp-signin__panel {
   display: flex;
   flex-direction: column;

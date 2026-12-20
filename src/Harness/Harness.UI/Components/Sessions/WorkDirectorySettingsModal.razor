@@ -173,7 +173,7 @@
                         <div class="workdir-settings-servers">
                             @foreach (var status in _statuses)
                             {
-                                <div class="workdir-settings-server">
+                                <div class="workdir-settings-server" @key="status.ServerId">
                                     <div class="workdir-settings-server__main">
                                         <span class="workdir-settings-server__id mono">@status.ServerId</span>
                                         <span class="workdir-settings-server__badge">@TransportLabel(status.Transport)</span>
@@ -197,7 +197,7 @@
                                         <McpServerSignIn WorkDirectoryId="@WorkDirectory.Id"
                                                          Status="@status"
                                                          ShowClientIdField="true"
-                                                         ShowSignOut="@(status.AuthorizedUntilUtc is not null)" />
+                                                         ShowSignOut="@status.HasCredential" />
                                     }
                                     @if (status.ExtensionId is not null)
                                     {

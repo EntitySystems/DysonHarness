@@ -14,6 +14,18 @@
 @if (Visible)
 {
     <div class="mcp-signin">
+        @if (EndpointHost is { } endpointHost)
+        {
+            @* SR M3: name both hosts before any click, so a look-alike sign-in page is visible up front. *@
+            <p class="mcp-signin__hosts" aria-label="@HostsAriaLabel(endpointHost)" title="@HostsAriaLabel(endpointHost)">
+                <span aria-hidden="true">Server <span class="mono mcp-signin__host">@endpointHost</span></span>
+                @if (AuthorizationHost is { } authHost)
+                {
+                    <span aria-hidden="true" class="mcp-signin__hosts-sep">·</span>
+                    <span aria-hidden="true">Sign-in at <span class="mono mcp-signin__host">@authHost</span></span>
+                }
+            </p>
+        }
         @if (Status.State == DysonCustomMcpServerConnectionState.Authorizing)
         {
             <div class="mcp-signin__panel" tabindex="-1" role="group" aria-label="Signing in to @Status.ServerId" @ref="_panelEl">
@@ -168,6 +180,17 @@
 
     private string? PendingUri =>
         string.IsNullOrWhiteSpace(Status.PendingAuthorizationUri) ? null : Status.PendingAuthorizationUri;
+
+    private string? EndpointHost =>
+        string.IsNullOrWhiteSpace(Status.EndpointHost) ? null : Status.EndpointHost;
+
+    private string? AuthorizationHost =>
+        string.IsNullOrWhiteSpace(Status.AuthorizationServerHost) ? null : Status.AuthorizationServerHost;
+
+    private string HostsAriaLabel(string endpointHost) =>
+        AuthorizationHost is { } authHost
+            ? $"Server host {endpointHost}. Sign-in at {authHost}."
+            : $"Server host {endpointHost}.";
 
     protected override void OnParametersSet()
     {

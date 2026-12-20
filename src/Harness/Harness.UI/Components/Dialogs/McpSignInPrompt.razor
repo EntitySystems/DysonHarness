@@ -2,12 +2,14 @@
 @using DysonHarness
 @using Harness.UI.Components.Sessions
 @using Microsoft.AspNetCore.Components.Web
+@using Microsoft.Extensions.Logging
 @implements IAsyncDisposable
 @inject DysonUiHost Host
 @inject DysonMcpOAuthService OAuth
 @inject DysonMcpSignInPromptState PromptState
 @inject IDysonWorkDirectoryRepository WorkDirs
 @inject IDysonWorkDirectoryConfigurationRepository WorkDirConfigs
+@inject ILogger<McpSignInPrompt> Logger
 
 @*
     Plan 546 §4.1: docked, non-blocking "Sign in to MCP servers" prompt for the focused local work directory.
@@ -58,9 +60,15 @@
 }
 
 @code {
-    // ponytail: viewing a work directory now retains its MCP host (stdio/http servers connect on visit, D14), same as any
-    // session there would; released on switch and circuit end. Ceiling: one host per visited work directory per circuit.
+    // ponytail: viewing a work directory retains its MCP host (its servers connect on visit, D14) only when .dyson/mcp has at
+    // least one enabled OAuth-eligible remote server (http/sse/auto, OAuth not off, no Authorization header), so viewing a
+    // cloned repo never starts its stdio commands. Released on switch and circuit end; one host per visited dir per circuit.
+    // Ceiling: eligibility is checked once per visit. A dir that had one keeps following config edits through the watcher; a
+    // dir that gains its first eligible server mid-visit is only picked up on the next visit (upgrade: a .dyson/mcp watcher).
     private DysonWorkDirectoryFocus? _focus;
+    private bool _subscribing;
+    private int _attachAttempts;
+    private const int MaxAttachAttempts = 10;
     private DysonCustomMcpHost? _host;
     private Action? _hostChanged;
     private Guid? _retainedId;
@@ -74,21 +82,65 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || OAuth.IsCloud)
+        // Not firstRender only: when the runtime is not attached yet (Focus null), a later render tries again instead of
+        // never subscribing. A parameterless child is not re-rendered by its layout, so it asks for that render itself.
+        if (_focus is not null || _subscribing || _disposed || OAuth.IsCloud)
             return;
 
-        // Idempotent: the page attaches the same runtime; this covers settings pages and direct URL entry.
-        await Host.EnsureRuntimeAttachedAsync();
-        if (_disposed || Host.Focus is not { } focus)
-            return;
+        _subscribing = true;
+        try
+        {
+            // Idempotent: the page attaches the same runtime; this covers settings pages and direct URL entry.
+            await Host.EnsureRuntimeAttachedAsync();
+            if (_disposed)
+                return;
+            if (Host.Focus is not { } focus)
+            {
+                if (++_attachAttempts < MaxAttachAttempts)
+                    _ = RetryAttachLaterAsync();
+                return;
+            }
 
-        _focus = focus;
-        focus.ActiveChanged += OnActiveChanged;
-        await SwitchToAsync(focus.ActiveId);
+            _focus = focus;
+            focus.ActiveChanged += OnActiveChanged;
+            await SwitchSafeAsync(focus.ActiveId);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "MCP sign-in prompt failed to attach to the work directory focus.");
+        }
+        finally
+        {
+            _subscribing = false;
+        }
+    }
+
+    // ponytail: fixed 1 s retry, at most MaxAttachAttempts; past that the prompt waits for the next circuit.
+    private async Task RetryAttachLaterAsync()
+    {
+        // Off the circuit until InvokeAsync hops back; a disposed component stops here.
+        await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+        if (_disposed || _focus is not null)
+            return;
+        try { await InvokeAsync(StateHasChanged); }
+        catch (ObjectDisposedException) { /* circuit gone */ }
     }
 
     // Raised by SetActive from whichever circuit moved the focus: always hop onto this circuit.
-    private void OnActiveChanged(Guid? id) => _ = InvokeAsync(() => SwitchToAsync(id));
+    private void OnActiveChanged(Guid? id) => _ = InvokeAsync(() => SwitchSafeAsync(id));
+
+    /// <summary>A failed switch (DB, registry, config read) only loses the prompt; it never reaches the renderer.</summary>
+    private async Task SwitchSafeAsync(Guid? id)
+    {
+        try
+        {
+            await SwitchToAsync(id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "MCP sign-in prompt failed to switch to work directory {WorkDirectoryId}.", id);
+        }
+    }
 
     private async Task SwitchToAsync(Guid? id)
     {
@@ -133,11 +185,19 @@
         Recompute();
     }
 
-    /// <summary>Thread pool: DB reads, Retain, file watcher start, refresh enqueue (same steps as WorkDirectorySettingsModal).</summary>
+    /// <summary>
+    /// Thread pool: DB reads, .dyson/mcp read, Retain, file watcher start, refresh enqueue (same steps as
+    /// WorkDirectorySettingsModal). Null when the dir has no server the prompt could ever list (BR M6 / D14).
+    /// </summary>
     private async Task<DysonCustomMcpHost?> RetainAsync(Guid workDirectoryId)
     {
         var workDirectory = await WorkDirs.GetAsync(workDirectoryId).ConfigureAwait(false);
         if (workDirectory.IsError)
+            return null;
+
+        // The loader leaves OAuth null for stdio, "oauth": false and an explicit Authorization header.
+        var configs = DysonCustomMcpConfigLoader.LoadAll(workDirectory.Value.AbsolutePath);
+        if (configs.IsError || !configs.Value.Any(c => !c.Disabled && c.OAuth is not null))
             return null;
 
         var config = await WorkDirConfigs.GetAsync(workDirectoryId).ConfigureAwait(false);
