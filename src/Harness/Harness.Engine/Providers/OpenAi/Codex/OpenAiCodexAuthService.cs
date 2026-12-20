@@ -73,6 +73,7 @@ public sealed class OpenAiCodexAuthService(
         var verifier = OpenAiCodexPkce.CreateVerifier();
         var state = OpenAiCodexPkce.CreateState();
         var url = OpenAiCodexClientProfile.BuildAuthorizeUrl(state, OpenAiCodexPkce.Challenge(verifier));
+        callback.ExpectedState = state;
         lock (_pendingLock)
             _pending = new PendingLogin(state, verifier, credentialId, callback);
 

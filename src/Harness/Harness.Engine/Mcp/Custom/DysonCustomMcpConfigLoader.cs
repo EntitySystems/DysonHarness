@@ -13,6 +13,10 @@ public static partial class DysonCustomMcpConfigLoader
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex ServerIdRegex();
 
+    /// <summary>True for localhost, 127.0.0.0/8 and ::1 (the only hosts OAuth may use over plain http).</summary>
+    public static bool IsLoopbackEndpoint(Uri uri) =>
+        uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+
     public static string GetDirectory(string workRoot) =>
         Path.Combine(workRoot, ".dyson", "mcp");
 
@@ -170,7 +174,6 @@ public static partial class DysonCustomMcpConfigLoader
         }
 
         DysonMcpOAuthConfig? oauth = null;
-        var warnings = new List<string>();
         if (transport.Value is not DysonCustomMcpTransportKind.Stdio)
         {
             var hasAuthHeader = expandedHeaders.Keys.Any(k => string.Equals(k, "Authorization", StringComparison.OrdinalIgnoreCase));
@@ -178,17 +181,16 @@ public static partial class DysonCustomMcpConfigLoader
             if (parsedOAuth.IsError)
                 return Result<DysonCustomMcpServerConfig, string>.AsError(parsedOAuth.Error);
             // An explicit Authorization header turns OAuth off: a 401 is then a plain error.
-            oauth = hasAuthHeader ? null : parsedOAuth.Value;
-
-            var trimmedUrl = expandedUrl!.Trim();
-            if (trimmedUrl.EndsWith('/') || trimmedUrl.Contains('#', StringComparison.Ordinal))
-                warnings.Add("url has a trailing slash or fragment; OAuth compares it exactly with the server's resource.");
+            // So does a plain-http, non-loopback endpoint (tokens and the authorization server choice would travel in clear
+            // text): OAuth needs an https endpoint, or http on localhost; a 401 there is an ordinary error (plan 546 SR M2).
+            var plainHttpRemote = Uri.TryCreate(expandedUrl!.Trim(), UriKind.Absolute, out var parsedUrl)
+                && parsedUrl.Scheme == Uri.UriSchemeHttp && !IsLoopbackEndpoint(parsedUrl);
+            oauth = hasAuthHeader || plainHttpRemote ? null : parsedOAuth.Value;
         }
 
         return Result<DysonCustomMcpServerConfig, string>.AsValue(new DysonCustomMcpServerConfig
         {
             OAuth = oauth,
-            Warnings = warnings,
             ServerId = serverId.Trim(),
             Transport = transport.Value,
             Disabled = disabled,

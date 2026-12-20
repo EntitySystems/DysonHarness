@@ -131,6 +131,28 @@ public sealed class DysonMcpOAuthCredentialRepository(DysonDbAccessor accessor) 
         }, cancellationToken);
     }
 
+    public Task<Result<int, string>> CountByAuthorizationServerAsync(
+        string subjectId, string authorizationServer, CancellationToken cancellationToken = default)
+    {
+        if (!ValidClientScope(subjectId, authorizationServer))
+            return Task.FromResult(Result<int, string>.AsError("MCP OAuth credential scope is invalid."));
+        var plain = authorizationServer.TrimEnd('/');
+        string[] keys = [plain, plain + "/"];
+        return _accessor.RunAsync(async (db, ct) =>
+        {
+            try
+            {
+                var count = await db.McpOAuthCredentials.AsNoTracking()
+                    .CountAsync(x => x.SubjectId == subjectId && keys.Contains(x.AuthorizationServer), ct).ConfigureAwait(false);
+                return Result<int, string>.AsValue(count);
+            }
+            catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+            {
+                return Result<int, string>.AsError("Failed to count MCP OAuth credentials.");
+            }
+        }, cancellationToken);
+    }
+
     public Task<Result<DysonMcpOAuthClientEntity?, string>> GetClientAsync(
         string subjectId, string issuer, CancellationToken cancellationToken = default)
     {

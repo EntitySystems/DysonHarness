@@ -39,6 +39,13 @@ public class OpenAiCodexCallback : IAsyncDisposable
 
     public bool IsBound => _inner.IsBound;
 
+    /// <summary>The login state a redirect must carry; a request with another state gets a 400 and the wait goes on. Null = no check.</summary>
+    public string? ExpectedState
+    {
+        get => _inner.ExpectedState;
+        set => _inner.ExpectedState = value;
+    }
+
     /// <summary>Test seam. Production is the real bind; tests replace start and wait without a socket.</summary>
     internal Func<Result<bool, string>>? StartOverride { get; set; }
 
@@ -71,6 +78,9 @@ public class OpenAiCodexCallback : IAsyncDisposable
     private async Task<OpenAiCodexCallbackResult> WaitCoreAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         var r = await _inner.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+        // Codex keeps its original contract: a cancelled caller token throws (the UI treats that as "user cancelled").
+        if (r.Error == "cancelled")
+            cancellationToken.ThrowIfCancellationRequested();
         return new OpenAiCodexCallbackResult(r.Ok, r.Code, r.State, r.Error);
     }
 

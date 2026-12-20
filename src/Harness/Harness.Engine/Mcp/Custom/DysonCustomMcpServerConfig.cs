@@ -69,9 +69,6 @@ public sealed class DysonCustomMcpServerConfig
     /// </summary>
     public DysonMcpOAuthConfig? OAuth { get; init; }
 
-    /// <summary>Non-fatal parse notes (for example a url the SDK would reject against the server's resource).</summary>
-    public IReadOnlyList<string> Warnings { get; init; } = [];
-
     // HTTP
     public string? Url { get; init; }
     public IReadOnlyDictionary<string, string> Headers { get; init; } =

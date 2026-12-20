@@ -50,6 +50,15 @@ public sealed class DysonCustomMcpServerStatus
     /// </summary>
     public bool NeedsClientId { get; init; }
 
+    /// <summary>A stored OAuth credential exists for this server (sign out keys on this, not on <see cref="AuthorizedUntilUtc"/>).</summary>
+    public bool HasCredential { get; init; }
+
+    /// <summary>Host of the MCP url (what the user is about to trust with a sign-in); null for stdio.</summary>
+    public string? EndpointHost { get; init; }
+
+    /// <summary>Host of the authorization server (from the stored credential or the last pre-flight); null when unknown.</summary>
+    public string? AuthorizationServerHost { get; init; }
+
     internal DysonCustomMcpServerStatus WithNote(string? note) => Copy(note: note, setNote: true);
 
     /// <summary>Overlays the live sign-in state (authorizing / last sign-in error / needs a pasted client id).</summary>
@@ -68,6 +77,9 @@ public sealed class DysonCustomMcpServerStatus
         AuthorizedUntilUtc = AuthorizedUntilUtc,
         PendingAuthorizationUri = ui.Authorizing ? ui.PendingUri : null,
         NeedsClientId = ui.NeedsClientId,
+        HasCredential = HasCredential,
+        EndpointHost = EndpointHost,
+        AuthorizationServerHost = AuthorizationServerHost,
     };
 
     private DysonCustomMcpServerStatus Copy(string? note, bool setNote) => new()
@@ -85,5 +97,8 @@ public sealed class DysonCustomMcpServerStatus
         AuthorizedUntilUtc = AuthorizedUntilUtc,
         PendingAuthorizationUri = PendingAuthorizationUri,
         NeedsClientId = NeedsClientId,
+        HasCredential = HasCredential,
+        EndpointHost = EndpointHost,
+        AuthorizationServerHost = AuthorizationServerHost,
     };
 }

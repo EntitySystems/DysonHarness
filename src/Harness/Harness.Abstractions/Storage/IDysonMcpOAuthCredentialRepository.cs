@@ -43,6 +43,12 @@ public interface IDysonMcpOAuthCredentialRepository
         string serverId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Number of credentials of the subject whose authorization server is <paramref name="authorizationServer"/> (with or without a trailing slash).</summary>
+    Task<Result<int, string>> CountByAuthorizationServerAsync(
+        string subjectId,
+        string authorizationServer,
+        CancellationToken cancellationToken = default);
+
     Task<Result<DysonMcpOAuthClientEntity?, string>> GetClientAsync(
         string subjectId,
         string issuer,

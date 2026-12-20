@@ -33,7 +33,9 @@ internal sealed record DysonMcpSilentConnect(
     string? Error,
     bool NeedsAuthorization,
     bool NeedsClientId,
-    DateTime? AuthorizedUntilUtc);
+    DateTime? AuthorizedUntilUtc,
+    bool HasCredential = false,
+    string? AuthorizationServerHost = null);
 
 /// <summary>What the pre-flight learned about a server's authorization server (own DTO: the SDK's is internal).</summary>
 internal sealed record DysonMcpOAuthPreflight(
@@ -87,9 +89,12 @@ public sealed class DysonMcpOAuthService
     // ---- silent (every refresh / reconnect) ---------------------------------------------------------------------
 
     /// <summary>
-    /// Connects without the user. The handler never opens anything and never registers a client: a cold connect with no
-    /// stored client first runs the pre-flight and answers <c>NeedsAuthorization</c> itself when only DCR would do.
-    /// <c>NeedsAuthorization</c> is otherwise reported only when the SDK actually invoked the silent handler.
+    /// Connects without the user, straight through the SDK. The handler never opens anything, and the SDK never registers a
+    /// client: it runs DCR before the handler only when it has no client id, so silent mode always supplies one
+    /// (cached token's, <c>oauth.clientId</c>, the stored DCR client of the pinned issuer, else a sentinel the handler never uses).
+    /// <c>NeedsAuthorization</c> is reported only when the SDK actually invoked the silent handler; only then does the
+    /// pre-flight run, to tell "sign in" from "no client possible" and "no PKCE S256".
+    /// OAuth needs an https MCP endpoint, or a loopback http one; the config loader turns OAuth off for other http urls.
     /// </summary>
     internal async Task<DysonMcpSilentConnect> ConnectSilentAsync(
         Guid workDirectoryId,
@@ -114,62 +119,45 @@ public sealed class DysonMcpOAuthService
         }
 
         var oauth = config.OAuth!;
-        if (!Uri.TryCreate(config.Url, UriKind.Absolute, out var endpoint))
-            return new DysonMcpSilentConnect(null, "MCP server url is invalid.", false, false, null);
+        var checkedEndpoint = CheckEndpoint(config.Url);
+        if (checkedEndpoint.IsError)
+            return new DysonMcpSilentConnect(null, checkedEndpoint.Error, false, false, null);
+        var endpoint = checkedEndpoint.Value;
+        var endpointLoopback = DysonCustomMcpConfigLoader.IsLoopbackEndpoint(endpoint);
 
         var cache = NewCache(workDirectoryId, config.ServerId, ResourceOf(endpoint));
         var stored = await cache.LoadAsync(cancellationToken).ConfigureAwait(false);
         var credential = stored.IsSuccess ? stored.Value : null;
+        var hasCredential = credential is not null;
 
-        string? clientId = null;
-        string? clientSecret = null;
-        Uri? cimd = null;
-        if (credential is not null)
+        // The SDK ignores a cached token's client id when options.ClientId is set, so the cached id is passed explicitly.
+        var pinned = credential is null ? null : Normalize(credential.Tokens.AuthorizationServer ?? credential.AuthorizationServer);
+        var clientId = credential?.Tokens.ClientId;
+        var clientSecret = credential?.Tokens.ClientSecret;
+        if (string.IsNullOrWhiteSpace(clientId))
         {
-            clientId = credential.Tokens.ClientId ?? oauth.ClientId;
-            clientSecret = credential.Tokens.ClientSecret;
-        }
-        else if (!string.IsNullOrWhiteSpace(oauth.ClientId))
-        {
+            clientSecret = null;
             clientId = oauth.ClientId;
         }
-        else
-        {
-            // ponytail: cold silent connects pre-flight (up to 3 small GETs per refresh while the server waits for sign-in).
-            // Ceiling: one extra round trip per refresh. Upgrade path: an SDK hook that supplies a client per AS.
-            var pre = await PreflightAsync(endpoint, cancellationToken).ConfigureAwait(false);
-            if (pre.IsError)
-                return new DysonMcpSilentConnect(null, pre.Error, false, false, null);
-            if (pre.Value.AuthRequired)
-            {
-                if (!pre.Value.S256)
-                    return new DysonMcpSilentConnect(null, "The authorization server does not advertise PKCE S256, so sign-in is refused.", false, false, null);
 
-                if (pre.Value.Cimd)
-                {
-                    cimd = new Uri(oauth.ClientMetadataUrl ?? DysonMcpOAuthDefaults.ClientMetadataUrl);
-                }
-                else if (pre.Value.RegistrationEndpoint is not null)
-                {
-                    var client = await _clients.GetAsync(pre.Value.Issuer ?? "", cancellationToken).ConfigureAwait(false);
-                    if (client.IsSuccess && client.Value is { } known && !IsExpired(known))
-                    {
-                        clientId = known.ClientId;
-                        clientSecret = known.ClientSecret;
-                    }
-                    else
-                    {
-                        // First sign-in on a DCR server: registering is a click, not a refresh side effect.
-                        return new DysonMcpSilentConnect(null, null, true, false, null);
-                    }
-                }
-                else
-                {
-                    return new DysonMcpSilentConnect(null, NoClientMessage(config.ServerId), true, true, null);
-                }
+        if (string.IsNullOrWhiteSpace(clientId) && !string.IsNullOrEmpty(pinned))
+        {
+            var known = await GetClientAsync(pinned, cancellationToken).ConfigureAwait(false);
+            if (known is not null && !IsExpired(known))
+            {
+                clientId = known.ClientId;
+                clientSecret = known.ClientSecret;
             }
         }
 
+        // Any client id keeps the SDK from registering one; the silent handler below never lets a sign-in start.
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            clientId = SilentClientId;
+            clientSecret = null;
+        }
+
+        var asHost = HostOf(pinned);
         var needsAuthorization = false;
         var live = false;
         var options = new ClientOAuthOptions
@@ -177,8 +165,8 @@ public sealed class DysonMcpOAuthService
             RedirectUri = new Uri("http://127.0.0.1" + DysonMcpOAuthDefaults.CallbackPath),
             ClientId = clientId,
             ClientSecret = clientSecret,
-            ClientMetadataDocumentUri = cimd,
             TokenCache = cache,
+            AuthServerSelector = servers => SelectIssuer(servers, pinned, endpointLoopback),
             AuthorizationCallbackHandler = (_, _) =>
             {
                 needsAuthorization = true;
@@ -194,10 +182,92 @@ public sealed class DysonMcpOAuthService
             .ConfigureAwait(false);
         live = true;
         if (connected.IsError)
-            return new DysonMcpSilentConnect(null, needsAuthorization ? null : connected.Error, needsAuthorization, false, null);
+        {
+            if (!needsAuthorization)
+                return new DysonMcpSilentConnect(null, SanitizeMessage(connected.Error), false, false, null, hasCredential, asHost);
+
+            if (credential is null && string.IsNullOrWhiteSpace(oauth.ClientId))
+            {
+                // ponytail: only a cold server that asked for sign-in pays for this (up to 4 small requests per refresh while it
+                // waits). Ceiling: one extra round trip per refresh. Upgrade path: an SDK hook that supplies a client per AS.
+                // A pre-flight failure here is not an error: the server did ask for authorization.
+                var pre = await PreflightAsync(config, cancellationToken).ConfigureAwait(false);
+                if (pre.IsSuccess && pre.Value.AuthRequired)
+                {
+                    asHost = HostOf(pre.Value.Issuer);
+                    if (!pre.Value.S256)
+                        return new DysonMcpSilentConnect(null, NoS256Message, false, false, null, hasCredential, asHost);
+                    if (!pre.Value.Cimd && pre.Value.RegistrationEndpoint is null)
+                        return new DysonMcpSilentConnect(null, NoClientMessage(config.ServerId), true, true, null, hasCredential, asHost);
+                }
+            }
+
+            return new DysonMcpSilentConnect(null, null, true, false, null, hasCredential, asHost);
+        }
 
         var after = await cache.LoadAsync(cancellationToken).ConfigureAwait(false);
-        return new DysonMcpSilentConnect(connected.Value, null, false, false, after.IsSuccess ? after.Value?.ExpiresUtc : null);
+        return new DysonMcpSilentConnect(
+            connected.Value, null, false, false, after.IsSuccess ? after.Value?.ExpiresUtc : null, after.IsSuccess ? after.Value is not null : hasCredential, asHost);
+    }
+
+    internal const string SilentClientId = "dyson-silent-no-client";
+
+    private const string NoS256Message = "The authorization server does not advertise PKCE S256, so sign-in is refused.";
+
+    /// <summary>The SDK's issuer choice, pinned: only <paramref name="pinned"/> (null = first acceptable, silent cold connect only), https, else null (fail closed).</summary>
+    private static Uri? SelectIssuer(IReadOnlyList<Uri> servers, string? pinned, bool endpointLoopback)
+    {
+        foreach (var server in servers)
+        {
+            if (UrlAllowed(server, endpointLoopback) && (pinned is null || string.Equals(Normalize(server.AbsoluteUri), pinned, StringComparison.Ordinal)))
+                return server;
+        }
+
+        return null;
+    }
+
+    private static string Normalize(string? issuer) => (issuer ?? "").TrimEnd('/');
+
+    private static string? HostOf(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : null;
+
+    /// <summary>DCR client of an issuer; the issuer is keyed with or without a trailing slash depending on who wrote it.</summary>
+    private async Task<DysonMcpOAuthClientRegistration?> GetClientAsync(string issuer, CancellationToken cancellationToken)
+    {
+        var plain = Normalize(issuer);
+        foreach (var key in new[] { plain, plain + "/" })
+        {
+            var found = await _clients.GetAsync(key, cancellationToken).ConfigureAwait(false);
+            if (found.IsSuccess && found.Value is not null)
+                return found.Value;
+        }
+
+        return null;
+    }
+
+    /// <summary>Url must pass the shared SSRF check and be an https MCP endpoint (or loopback http). Other http endpoints get no OAuth.</summary>
+    private static Result<Uri, string> CheckEndpoint(string? url)
+    {
+        var valid = SearchHttp.ValidateUrlAllowingLocal(url ?? "");
+        if (valid.IsError || !Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var endpoint))
+            return Result<Uri, string>.AsError("MCP server url is invalid.");
+        if (endpoint.Scheme != Uri.UriSchemeHttps && !DysonCustomMcpConfigLoader.IsLoopbackEndpoint(endpoint))
+            return Result<Uri, string>.AsError("OAuth sign-in needs an https MCP url (or http on localhost).");
+        return Result<Uri, string>.AsValue(endpoint);
+    }
+
+    /// <summary>Strips response bodies and caps the length: SDK messages can carry the server's reply text.</summary>
+    internal static string SanitizeMessage(string? message)
+    {
+        var text = (message ?? "").Trim();
+        if (text.Contains("S256", StringComparison.Ordinal) || text.Contains("PKCE", StringComparison.OrdinalIgnoreCase))
+            return NoS256Message; // the SDK's own PKCE refusal: its long text would be cut before the useful part
+        var cut = text.IndexOfAny(['\r', '\n', '{', '<']);
+        if (cut >= 0)
+            text = text[..cut].TrimEnd(' ', ':', '-');
+        if (text.Length > 200)
+            text = text[..200];
+        return text.Length == 0 ? "Sign-in failed." : text;
     }
 
     // ---- interactive --------------------------------------------------------------------------------------------
@@ -225,10 +295,13 @@ public sealed class DysonMcpOAuthService
         var config = loaded.Value;
         if (config.OAuth is null || config.Transport == DysonCustomMcpTransportKind.Stdio)
             return VoidResult<string>.AsError($"MCP server '{serverId}' does not use OAuth sign-in.");
-        if (!Uri.TryCreate(config.Url, UriKind.Absolute, out var endpoint))
-            return VoidResult<string>.AsError("MCP server url is invalid.");
+        var checkedEndpoint = CheckEndpoint(config.Url);
+        if (checkedEndpoint.IsError)
+            return VoidResult<string>.AsError(checkedEndpoint.Error);
+        var endpoint = checkedEndpoint.Value;
+        var endpointLoopback = DysonCustomMcpConfigLoader.IsLoopbackEndpoint(endpoint);
 
-        var pending = new Pending(host.WorkDirectoryId, config.ServerId);
+        var pending = new Pending(host.WorkDirectoryId, config.ServerId) { EndpointLoopback = endpointLoopback };
         if (!_pending.TryAdd((host.WorkDirectoryId, config.ServerId), pending))
             return VoidResult<string>.AsError($"A sign-in for '{config.ServerId}' is already in progress.");
 
@@ -238,7 +311,7 @@ public sealed class DysonMcpOAuthService
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pending.Cts.Token);
-            var pre = await PreflightAsync(endpoint, linked.Token).ConfigureAwait(false);
+            var pre = await PreflightAsync(config, linked.Token).ConfigureAwait(false);
             if (pre.IsError)
             {
                 failure = pre.Error;
@@ -253,9 +326,11 @@ public sealed class DysonMcpOAuthService
 
             if (!pre.Value.S256)
             {
-                failure = "The authorization server does not advertise PKCE S256, so sign-in is refused.";
+                failure = NoS256Message;
                 return VoidResult<string>.AsError(failure);
             }
+
+            var pinnedIssuer = Normalize(pre.Value.Issuer);
 
             var cache = NewCache(host.WorkDirectoryId, config.ServerId, ResourceOf(endpoint));
             // A fresh sign-in replaces any stale credential (its refresh token is what failed or is being replaced).
@@ -285,6 +360,7 @@ public sealed class DysonMcpOAuthService
                     ClientSecret = run.ClientSecret,
                     ClientMetadataDocumentUri = run.Cimd,
                     TokenCache = cache,
+                    AuthServerSelector = servers => SelectIssuer(servers, pinnedIssuer, endpointLoopback),
                     AuthorizationCallbackHandler = (ctx, ct) => InteractiveHandlerAsync(host, pending, ctx, ct),
                 };
                 if (run.Registration is { } reg)
@@ -314,7 +390,7 @@ public sealed class DysonMcpOAuthService
                 }
                 catch (OperationCanceledException)
                 {
-                    error = pending.Reason ?? "Sign-in cancelled.";
+                    error = pending.Reason ?? CancelledText;
                 }
                 finally
                 {
@@ -326,18 +402,31 @@ public sealed class DysonMcpOAuthService
                 if (client is not null)
                 {
                     await client.DisposeAsync().ConfigureAwait(false);
-                    await cache.SetEndpointsAsync(pre.Value.RevocationEndpoint, run.Registration is null ? null : run.Port, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    var endpoints = await cache.SetEndpointsAsync(
+                        pre.Value.RevocationEndpoint, run.Registration is null || run.Port <= 0 ? null : run.Port, CancellationToken.None).ConfigureAwait(false);
+                    if (cache.LastPersistError is not null || endpoints.IsError)
+                    {
+                        // The tokens would be lost at the next restart (or could not be revoked later): say so now, not then.
+                        failure = "Signed in, but the credential could not be saved: " + SanitizeMessage(cache.LastPersistError ?? endpoints.Error);
+                        return VoidResult<string>.AsError(failure);
+                    }
+
                     host.SetAuthUi(config.ServerId, null, raise: false);
                     host.RequestRestart(config.ServerId);
                     return VoidResult<string>.Success;
                 }
 
-                error = pending.Reason ?? error ?? "Sign-in failed.";
+                error = pending.Reason ?? SanitizeMessage(error ?? "Sign-in failed.");
                 if (attempt == 0 && run.UsedStoredDcrClient && pending.Reason is null && IsInvalidClient(error))
                 {
                     // The AS forgot our registered client: forget it too and register once more.
-                    await _clients.DeleteAsync(pre.Value.Issuer ?? "", CancellationToken.None).ConfigureAwait(false);
+                    var forgotten = await DeleteClientAsync(pre.Value.Issuer ?? "", CancellationToken.None).ConfigureAwait(false);
+                    if (forgotten.IsError)
+                    {
+                        failure = forgotten.Error;
+                        return VoidResult<string>.AsError(failure);
+                    }
+
                     continue;
                 }
 
@@ -350,12 +439,12 @@ public sealed class DysonMcpOAuthService
         }
         catch (OperationCanceledException)
         {
-            failure = pending.Reason ?? "Sign-in cancelled.";
+            failure = pending.Reason ?? CancelledText;
             return VoidResult<string>.AsError(failure);
         }
         catch (Exception ex)
         {
-            failure = $"Sign-in failed: {ex.Message}";
+            failure = $"Sign-in failed: {SanitizeMessage(ex.Message)}";
             return VoidResult<string>.AsError(failure);
         }
         finally
@@ -364,7 +453,9 @@ public sealed class DysonMcpOAuthService
             if (pending.Callback is { } leftover)
                 await leftover.DisposeAsync().ConfigureAwait(false);
             pending.Cts.Dispose();
-            if (failure is not null)
+            if (failure == CancelledText)
+                host.SetAuthUi(config.ServerId, null); // the user's own cancel is not an error to show
+            else if (failure is not null)
                 host.SetAuthUi(config.ServerId, new DysonMcpAuthUi(false, null, failure, needsClientId));
         }
     }
@@ -376,8 +467,8 @@ public sealed class DysonMcpOAuthService
         CancellationToken cancellationToken)
     {
         var uri = context.AuthorizationUri;
-        // Only https goes to the browser (http loopback is allowed for local dev servers).
-        if (!IsAllowedUrl(uri))
+        // Only https goes to the browser (http loopback only when the MCP endpoint itself is loopback).
+        if (!UrlAllowed(uri, pending.EndpointLoopback))
         {
             pending.Reason = "The authorization URL is not https; refusing to open it.";
             return null;
@@ -385,6 +476,9 @@ public sealed class DysonMcpOAuthService
 
         pending.RedirectUri = context.RedirectUri.ToString();
         pending.AuthorizationUri = uri.AbsoluteUri;
+        // Only a redirect carrying this transaction's state may finish the wait (a stray or forged request gets a 400).
+        if (pending.Callback is { } stateCallback)
+            stateCallback.ExpectedState = DysonLoopbackOAuthCallback.GetQueryValue(uri.Query, "state");
         host.SetAuthUi(pending.ServerId, new DysonMcpAuthUi(true, uri.AbsoluteUri, null, false));
         // A failed launch is not fatal: the panel offers Open again / Copy link / paste-back.
         _ = await OpenUrl(uri.AbsoluteUri).ConfigureAwait(false);
@@ -397,7 +491,7 @@ public sealed class DysonMcpOAuthService
         {
             pending.Reason = result.Error switch
             {
-                "cancelled" => "Sign-in cancelled.",
+                "cancelled" => CancelledText,
                 "timed out" => "Sign-in timed out after 5 minutes.",
                 var other => $"Sign-in was not completed ({Trim(other)}).",
             };
@@ -422,6 +516,8 @@ public sealed class DysonMcpOAuthService
             return VoidResult<string>.AsError("That URL is not this sign-in's redirect (check the address starts with " + expected.GetLeftPart(UriPartial.Path) + ").");
 
         var parsed = DysonLoopbackOAuthCallback.ParseQuery(pasted.Query);
+        if (pending.Callback.ExpectedState is { } expectedState && !string.Equals(parsed.State, expectedState, StringComparison.Ordinal))
+            return VoidResult<string>.AsError("That URL does not belong to this sign-in (state mismatch).");
         return pending.Callback.Complete(parsed)
             ? VoidResult<string>.Success
             : VoidResult<string>.AsError("The sign-in already finished.");
@@ -432,7 +528,7 @@ public sealed class DysonMcpOAuthService
     {
         if (_pending.TryGetValue((workDirectoryId, serverId), out var pending))
         {
-            pending.Reason ??= "Sign-in cancelled.";
+            pending.Reason ??= CancelledText;
             pending.Callback?.Cancel();
             try
             {
@@ -487,24 +583,28 @@ public sealed class DysonMcpOAuthService
         if (pre.RegistrationEndpoint is not null)
         {
             var issuer = pre.Issuer ?? "";
-            var known = await _clients.GetAsync(issuer, cancellationToken).ConfigureAwait(false);
-            var stored = known.IsSuccess ? known.Value : null;
+            var stored = await GetClientAsync(issuer, cancellationToken).ConfigureAwait(false);
             if (stored is not null && IsExpired(stored))
             {
-                await _clients.DeleteAsync(issuer, cancellationToken).ConfigureAwait(false);
+                var dropped = await DeleteClientAsync(issuer, cancellationToken).ConfigureAwait(false);
+                if (dropped.IsError)
+                    return Result<Attempt, string>.AsError(dropped.Error);
                 stored = null;
             }
 
             if (stored is not null)
             {
-                var storedPort = Uri.TryCreate(stored.RedirectUri, UriKind.Absolute, out var u) ? u.Port : 0;
+                // A port-less redirect (paste-only registration) means "no stored port": Uri.Port would say 80.
+                var storedPort = Uri.TryCreate(stored.RedirectUri, UriKind.Absolute, out var u) && !u.IsDefaultPort ? u.Port : 0;
                 var (cb, port) = BindCallback(storedPort);
                 if (port == storedPort && storedPort != 0)
                     return Result<Attempt, string>.AsValue(new Attempt(stored.RedirectUri, port, cb, stored.ClientId, stored.ClientSecret, null, null, true));
 
                 // The registered port is busy: the registration is bound to it, so register again on a new port.
                 await cb.DisposeAsync().ConfigureAwait(false);
-                await _clients.DeleteAsync(issuer, cancellationToken).ConfigureAwait(false);
+                var dropped = await DeleteClientAsync(issuer, cancellationToken).ConfigureAwait(false);
+                if (dropped.IsError)
+                    return Result<Attempt, string>.AsError(dropped.Error);
             }
 
             var (fresh, freshPort) = BindCallback(oauth.CallbackPort);
@@ -580,18 +680,17 @@ public sealed class DysonMcpOAuthService
     /// ponytail: duplicates about 40 lines of the SDK's discovery (its metadata type is internal). Ceiling: up to three
     /// small GETs per sign-in or cold refresh. Upgrade path: an SDK hook that supplies a client per authorization server.
     /// </summary>
-    private async Task<Result<DysonMcpOAuthPreflight, string>> PreflightAsync(Uri endpoint, CancellationToken cancellationToken)
+    private async Task<Result<DysonMcpOAuthPreflight, string>> PreflightAsync(DysonCustomMcpServerConfig config, CancellationToken cancellationToken)
     {
+        var checkedEndpoint = CheckEndpoint(config.Url);
+        if (checkedEndpoint.IsError)
+            return Result<DysonMcpOAuthPreflight, string>.AsError(checkedEndpoint.Error);
+        var endpoint = checkedEndpoint.Value;
+        var loopback = DysonCustomMcpConfigLoader.IsLoopbackEndpoint(endpoint);
         try
         {
             using var http = NewHttpClient();
-            using var probe = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"ping"}""", Encoding.UTF8, "application/json"),
-            };
-            probe.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            probe.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            using var response = await http.SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using var response = await SendProbeAsync(http, config, endpoint, loopback, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode != System.Net.HttpStatusCode.Unauthorized)
             {
                 return response.IsSuccessStatusCode
@@ -622,13 +721,13 @@ public sealed class DysonMcpOAuthService
             PrmMetadata? prm = null;
             foreach (var candidate in prmCandidates)
             {
-                prm = await GetJsonAsync<PrmMetadata>(http, candidate, cancellationToken).ConfigureAwait(false);
+                prm = await GetJsonAsync<PrmMetadata>(http, candidate, loopback, cancellationToken).ConfigureAwait(false);
                 if (prm is not null)
                     break;
             }
 
             var issuerText = prm?.AuthorizationServers is { Count: > 0 } servers ? servers[0] : origin;
-            if (!Uri.TryCreate(issuerText, UriKind.Absolute, out var issuerUri) || !IsAllowedUrl(issuerUri))
+            if (!Uri.TryCreate(issuerText, UriKind.Absolute, out var issuerUri) || !UrlAllowed(issuerUri, loopback))
                 return Result<DysonMcpOAuthPreflight, string>.AsError("The authorization server address is not https.");
 
             var issuerOrigin = issuerUri.GetLeftPart(UriPartial.Authority);
@@ -642,7 +741,7 @@ public sealed class DysonMcpOAuthService
             AsMetadata? meta = null;
             foreach (var candidate in asCandidates)
             {
-                meta = await GetJsonAsync<AsMetadata>(http, candidate, cancellationToken).ConfigureAwait(false);
+                meta = await GetJsonAsync<AsMetadata>(http, candidate, loopback, cancellationToken).ConfigureAwait(false);
                 if (meta is not null)
                     break;
             }
@@ -650,11 +749,15 @@ public sealed class DysonMcpOAuthService
             if (meta is null)
                 return Result<DysonMcpOAuthPreflight, string>.AsError("The authorization server metadata could not be fetched.");
 
-            var registration = ValidOrNull(meta.RegistrationEndpoint);
-            var revocation = ValidOrNull(meta.RevocationEndpoint);
+            // The metadata must be about the issuer it was fetched for (RFC 8414 §3.3), or a hostile PRM could pin another one.
+            if (!string.Equals(meta.Issuer, issuerText, StringComparison.Ordinal))
+                return Result<DysonMcpOAuthPreflight, string>.AsError("The authorization server metadata names a different issuer; sign-in is refused.");
+
+            var registration = ValidOrNull(meta.RegistrationEndpoint, loopback);
+            var revocation = ValidOrNull(meta.RevocationEndpoint, loopback);
             return Result<DysonMcpOAuthPreflight, string>.AsValue(new DysonMcpOAuthPreflight(
                 true,
-                string.IsNullOrWhiteSpace(meta.Issuer) ? issuerText : meta.Issuer,
+                issuerText,
                 meta.ClientIdMetadataDocumentSupported,
                 registration,
                 revocation,
@@ -670,13 +773,55 @@ public sealed class DysonMcpOAuthService
         }
     }
 
-    private static string? ValidOrNull(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && IsAllowedUrl(u) ? u.AbsoluteUri : null;
+    internal const string ProbeId = "dyson-preflight";
 
-    private static async Task<T?> GetJsonAsync<T>(HttpClient http, Uri url, CancellationToken cancellationToken)
+    /// <summary>
+    /// The unauthenticated probe: the same first request the SDK sends (<c>initialize</c>, which every MCP server must accept),
+    /// with the server's own headers (API keys decide whether it answers 401 at all). Redirects are followed by hand, same
+    /// origin only and at most 3, so a <c>/mcp</c> to <c>/mcp/</c> redirect works but the probe never leaves the endpoint's origin.
+    /// </summary>
+    private static async Task<HttpResponseMessage> SendProbeAsync(
+        HttpClient http, DysonCustomMcpServerConfig config, Uri endpoint, bool loopback, CancellationToken cancellationToken)
+    {
+        var target = endpoint;
+        for (var hop = 0; ; hop++)
+        {
+            using var probe = new HttpRequestMessage(HttpMethod.Post, target)
+            {
+                Content = new StringContent(
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"" + ProbeId + "\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},"
+                    + "\"clientInfo\":{\"name\":\"" + DysonMcpOAuthDefaults.ClientName + "\",\"version\":\"1\"}}}",
+                    Encoding.UTF8, "application/json"),
+            };
+            probe.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            probe.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            foreach (var (name, value) in config.Headers)
+                probe.Headers.TryAddWithoutValidation(name, value);
+
+            var response = await http.SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if ((int)response.StatusCode is >= 301 and <= 308 && hop < 3 && response.Headers.Location is { } location)
+            {
+                var next = location.IsAbsoluteUri ? location : new Uri(target, location);
+                if (string.Equals(next.GetLeftPart(UriPartial.Authority), endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)
+                    && UrlAllowed(next, loopback))
+                {
+                    response.Dispose();
+                    target = next;
+                    continue;
+                }
+            }
+
+            return response;
+        }
+    }
+
+    private static string? ValidOrNull(string? url, bool endpointLoopback) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) && UrlAllowed(u, endpointLoopback) ? u.AbsoluteUri : null;
+
+    private static async Task<T?> GetJsonAsync<T>(HttpClient http, Uri url, bool endpointLoopback, CancellationToken cancellationToken)
         where T : class
     {
-        if (!IsAllowedUrl(url))
+        if (!UrlAllowed(url, endpointLoopback))
             return null;
         using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -695,10 +840,14 @@ public sealed class DysonMcpOAuthService
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
-    /// <summary>https, or http to a loopback host (local dev servers). Metadata and authorization URLs never go elsewhere.</summary>
-    private static bool IsAllowedUrl(Uri uri) =>
-        uri.Scheme == Uri.UriSchemeHttps
-        || (uri.Scheme == Uri.UriSchemeHttp && (uri.IsLoopback || uri.Host == "localhost"));
+    /// <summary>
+    /// Metadata, authorization and revocation URLs: pass the shared SSRF check and be https. http to a loopback host is
+    /// allowed only when the MCP endpoint itself is loopback (a local dev server and its own authorization server).
+    /// </summary>
+    private static bool UrlAllowed(Uri uri, bool endpointLoopback) =>
+        SearchHttp.ValidateUrlAllowingLocal(uri.AbsoluteUri).IsSuccess
+        && (uri.Scheme == Uri.UriSchemeHttps
+            || (endpointLoopback && uri.Scheme == Uri.UriSchemeHttp && DysonCustomMcpConfigLoader.IsLoopbackEndpoint(uri)));
 
     private HttpClient NewHttpClient()
     {
@@ -725,32 +874,59 @@ public sealed class DysonMcpOAuthService
         if (row.IsError)
             return Result<string?, string>.AsError(row.Error);
 
+        DysonCustomMcpHost? host = DysonCustomMcpHostRegistry.TryGet(workDirectoryId, out var found) ? found : null;
         string? warning = null;
         if (row.Value is { } entity)
         {
+            // The live client goes first: while it runs, a refresh could store tokens again right after the delete.
+            if (host is not null)
+                await host.StopServerClientAsync(serverId).ConfigureAwait(false);
+
             var cache = NewCache(workDirectoryId, serverId, entity.ResourceUri);
             var loaded = await cache.LoadAsync(cancellationToken).ConfigureAwait(false);
             if (loaded.IsSuccess && loaded.Value is { } credential)
-                warning = await RevokeAsync(credential, cancellationToken).ConfigureAwait(false);
+                warning = await RevokeAsync(credential, entity.AuthorizationServer, entity.ResourceUri, cancellationToken).ConfigureAwait(false);
             else
                 warning = SignedOutLocally;
 
             var deleted = await cache.DeleteAsync(cancellationToken).ConfigureAwait(false);
             if (deleted.IsError)
                 return Result<string?, string>.AsError(deleted.Error);
+
+            // The DCR client of that issuer goes with the last credential that used it (plan 546 §3.6).
+            var issuer = Normalize(entity.AuthorizationServer);
+            if (issuer.Length > 0)
+            {
+                var remaining = await _repository.CountByAuthorizationServerAsync(_subjectId, issuer, cancellationToken).ConfigureAwait(false);
+                if (remaining.IsError)
+                    return Result<string?, string>.AsError(remaining.Error);
+                if (remaining.Value == 0)
+                {
+                    var dropped = await DeleteClientAsync(issuer, cancellationToken).ConfigureAwait(false);
+                    if (dropped.IsError)
+                        return Result<string?, string>.AsError(dropped.Error);
+                }
+            }
         }
 
-        if (DysonCustomMcpHostRegistry.TryGet(workDirectoryId, out var host) && host is not null)
-            host.RequestRestart(serverId);
+        host?.RequestRestart(serverId);
         return Result<string?, string>.AsValue(warning);
     }
 
     internal const string SignedOutLocally = "Signed out locally; revoke the connection in the provider's account settings.";
 
-    private async Task<string?> RevokeAsync(DysonMcpOAuthStoredCredential credential, CancellationToken cancellationToken)
+    private async Task<string?> RevokeAsync(
+        DysonMcpOAuthStoredCredential credential, string rowAuthorizationServer, string resourceUri, CancellationToken cancellationToken)
     {
-        // Only the endpoint discovered for this server's authorization server, and only over https.
-        if (!Uri.TryCreate(credential.RevocationEndpoint, UriKind.Absolute, out var endpoint) || !IsAllowedUrl(endpoint))
+        // Only an https endpoint (loopback http for a loopback MCP server) whose host is the host of the authorization server
+        // the SDK recorded with the tokens, and that is the one on the row: a stored endpoint can never aim the tokens elsewhere.
+        var resourceLoopback = Uri.TryCreate(resourceUri, UriKind.Absolute, out var resource) && DysonCustomMcpConfigLoader.IsLoopbackEndpoint(resource);
+        if (!Uri.TryCreate(credential.RevocationEndpoint, UriKind.Absolute, out var endpoint) || !UrlAllowed(endpoint, resourceLoopback))
+            return SignedOutLocally;
+        var asHost = HostOf(credential.Tokens.AuthorizationServer);
+        if (asHost is null
+            || !string.Equals(asHost, HostOf(rowAuthorizationServer), StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(asHost, endpoint.Host, StringComparison.OrdinalIgnoreCase))
             return SignedOutLocally;
 
         try
@@ -784,10 +960,11 @@ public sealed class DysonMcpOAuthService
         Task.Run(async () =>
         {
             var signedOut = await DisconnectCoreAsync(workDirectoryId, serverId, cancellationToken).ConfigureAwait(false);
+            // A failed sign-out keeps the config: deleting it would orphan the stored credential. The user can retry.
+            if (signedOut.IsError)
+                return signedOut;
             var deleted = DysonCustomMcpConfigLoader.Delete(workRoot, serverId);
-            if (deleted.IsError)
-                return Result<string?, string>.AsError(deleted.Error);
-            return signedOut.IsError ? Result<string?, string>.AsValue(null) : signedOut;
+            return deleted.IsError ? Result<string?, string>.AsError(deleted.Error) : signedOut;
         }, CancellationToken.None);
 
     /// <summary>Saves <c>oauth.clientId</c> (the pre-registered client the UI collects when there is no CIMD and no DCR) and reconnects.</summary>
@@ -810,6 +987,24 @@ public sealed class DysonMcpOAuthService
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------------
+
+    internal const string CancelledText = "Sign-in cancelled.";
+
+    /// <summary>Deletes the DCR client of an issuer under both keys (with and without the trailing slash). Empty issuer = nothing to do.</summary>
+    private async Task<VoidResult<string>> DeleteClientAsync(string issuer, CancellationToken cancellationToken)
+    {
+        var plain = Normalize(issuer);
+        if (plain.Length == 0)
+            return VoidResult<string>.Success;
+        foreach (var key in new[] { plain, plain + "/" })
+        {
+            var deleted = await _clients.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+            if (deleted.IsError)
+                return deleted;
+        }
+
+        return VoidResult<string>.Success;
+    }
 
     internal static string NoClientMessage(string serverId) =>
         $"{NoClientPrefix(serverId)} its authorization server supports neither client metadata documents nor dynamic registration. " +
@@ -853,5 +1048,6 @@ public sealed class DysonMcpOAuthService
         public string? RedirectUri { get; set; }
         public string? AuthorizationUri { get; set; }
         public string? Reason { get; set; }
+        public bool EndpointLoopback { get; init; }
     }
 }

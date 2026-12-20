@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DysonHarness;
 
@@ -13,18 +14,28 @@ public sealed record DysonLoopbackOAuthResult(bool Ok, string? Code, string? Sta
 /// <summary>
 /// One-shot loopback OAuth redirect listener: <c>GET {path}</c> on <c>127.0.0.1:{port}</c> only (port 0 = ephemeral).
 /// Replies with a fixed page that never echoes query values, and stops after the first complete result.
+/// Hardened for a hostile local process: exclusive port use, a 10 s read timeout per connection, request line plus
+/// headers capped at 8 KiB, at most 8 concurrent handlers, and every handler is cancelled on dispose.
+/// When <see cref="ExpectedState"/> is set only a request carrying that exact <c>state</c> (success or error) completes
+/// the wait; anything else gets a 400 and the listener keeps waiting.
 /// <see cref="Start"/> must be called off the Blazor circuit.
 /// </summary>
-public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
+public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
 {
+    internal const int MaxRequestBytes = 8 * 1024;
+    internal const int MaxConcurrentHandlers = 8;
+    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(10);
+
     private readonly Func<Result<TcpListener, string>> _tryBind;
     private readonly string _path;
     private readonly string _productLabel;
     private readonly TaskCompletionSource<DysonLoopbackOAuthResult> _done =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SemaphoreSlim _handlers = new(MaxConcurrentHandlers, MaxConcurrentHandlers);
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private volatile string? _expectedState;
 
     /// <param name="port">Port to bind on 127.0.0.1; 0 picks an ephemeral one.</param>
     /// <param name="path">Exact request path that carries the redirect, e.g. <c>/callback</c>.</param>
@@ -49,6 +60,13 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
     /// <summary>The bound port after a successful <see cref="Start"/>; 0 before.</summary>
     public int BoundPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? 0;
 
+    /// <summary>The <c>state</c> a redirect must carry to complete the wait. Null = no check (the caller validates it).</summary>
+    public string? ExpectedState
+    {
+        get => _expectedState;
+        set => _expectedState = value;
+    }
+
     /// <summary>Bind and start accepting. Call from <c>Task.Run</c>, not the circuit.</summary>
     public Result<bool, string> Start()
     {
@@ -61,7 +79,7 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
 
         _listener = bound.Value;
         _cts = new CancellationTokenSource();
-        _ = AcceptLoopAsync(_cts.Token);
+        _ = AcceptLoopAsync(_listener, _cts.Token);
         return Result<bool, string>.AsValue(true);
     }
 
@@ -103,6 +121,16 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
         var listener = new TcpListener(IPAddress.Loopback, port);
         try
         {
+            try
+            {
+                // No other process may share this port (SO_EXCLUSIVEADDRUSE); not every OS supports the option.
+                listener.ExclusiveAddressUse = true;
+            }
+            catch (Exception ex) when (ex is SocketException or InvalidOperationException or PlatformNotSupportedException)
+            {
+                // Best effort.
+            }
+
             listener.Start();
             return Result<TcpListener, string>.AsValue(listener);
         }
@@ -112,15 +140,25 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
         }
     }
 
-    /// <summary>Parses the query of a redirect (full URL or request target) into a result. <c>error</c> fails.</summary>
+    [GeneratedRegex("^[a-z_]{1,40}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeErrorPattern();
+
+    /// <summary>An <c>error</c> value from a redirect is shown only when it is an RFC 6749 style token; otherwise <c>unknown</c>.</summary>
+    public static string SafeError(string? error) =>
+        error is not null && SafeErrorPattern().IsMatch(error) ? error : "unknown";
+
+    /// <summary>
+    /// Parses the query of a redirect (full URL or request target) into a result. <c>error</c> fails.
+    /// A literal <c>+</c> stays a <c>+</c>: authorization codes are opaque, and a space is never valid in one.
+    /// </summary>
     public static DysonLoopbackOAuthResult ParseQuery(string? query)
     {
         string? code = null, state = null, iss = null, error = null;
         foreach (var pair in (query ?? "").TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var eq = pair.IndexOf('=');
-            var key = Uri.UnescapeDataString((eq < 0 ? pair : pair[..eq]).Replace('+', ' '));
-            var value = eq < 0 ? "" : Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
+            var key = Uri.UnescapeDataString(eq < 0 ? pair : pair[..eq]);
+            var value = eq < 0 ? "" : Uri.UnescapeDataString(pair[(eq + 1)..]);
             switch (key)
             {
                 case "code": code = value; break;
@@ -131,11 +169,24 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
         }
 
         if (!string.IsNullOrEmpty(error))
-            return new DysonLoopbackOAuthResult(false, null, state, iss, error);
+            return new DysonLoopbackOAuthResult(false, null, state, iss, SafeError(error));
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state))
             return new DysonLoopbackOAuthResult(false, null, state, iss, "missing code or state");
 
         return new DysonLoopbackOAuthResult(true, code, state, iss, null);
+    }
+
+    /// <summary>One decoded query value (same decoding as <see cref="ParseQuery"/>); null when absent.</summary>
+    public static string? GetQueryValue(string? query, string name)
+    {
+        foreach (var pair in (query ?? "").TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (Uri.UnescapeDataString(eq < 0 ? pair : pair[..eq]) == name)
+                return eq < 0 ? "" : Uri.UnescapeDataString(pair[(eq + 1)..]);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -156,19 +207,21 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
         return ParseQuery(q < 0 ? "" : target[(q + 1)..]);
     }
 
-    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancellationToken)
     {
-        var listener = _listener;
-        if (listener is null)
-            return;
-
         try
         {
             // Keeps answering (410 once done) until disposed, so a late browser request never hangs.
             while (!cancellationToken.IsCancellationRequested)
             {
                 var client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
-                _ = HandleClientAsync(client);
+                if (!_handlers.Wait(0))
+                {
+                    client.Dispose(); // a flood of connections: refuse instead of queueing
+                    continue;
+                }
+
+                _ = HandleClientAsync(client, cancellationToken);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
@@ -177,22 +230,24 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client)
+    private async Task HandleClientAsync(TcpClient client, CancellationToken listenerToken)
     {
-        using (client)
+        try
         {
-            try
+            using (client)
             {
-                using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-                var requestLine = await reader.ReadLineAsync().ConfigureAwait(false) ?? "";
-                string? line;
-                while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync().ConfigureAwait(false)))
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(listenerToken);
+                timeout.CancelAfter(ReadTimeout);
+                var stream = client.GetStream();
+                var requestLine = await ReadRequestLineAsync(stream, timeout.Token).ConfigureAwait(false);
+                if (requestLine is null)
                 {
-                    // Drain headers. The redirect is a GET with no body.
+                    await WriteAsync(stream, "400 Bad Request", Page("Bad request", "")).ConfigureAwait(false);
+                    return;
                 }
 
                 var result = ParseRequestLine(requestLine, _path);
+                var expected = _expectedState;
                 if (_done.Task.IsCompleted)
                 {
                     // One-shot: a late or second callback is discarded.
@@ -201,6 +256,11 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
                 else if (result is null)
                 {
                     await WriteAsync(stream, "404 Not Found", Page("Not found", "")).ConfigureAwait(false);
+                }
+                else if (expected is not null && !string.Equals(result.State, expected, StringComparison.Ordinal))
+                {
+                    // Not our transaction (a stray or forged request): refuse and keep waiting for the real one.
+                    await WriteAsync(stream, "400 Bad Request", Page("Sign-in failed", "This request does not belong to the sign-in in progress.")).ConfigureAwait(false);
                 }
                 else if (result.Ok)
                 {
@@ -217,11 +277,36 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
                     _done.TrySetResult(result);
                 }
             }
-            catch (Exception ex) when (ex is IOException or SocketException)
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+        {
+            // A dropped, slow or cancelled browser connection is not the sign-in result.
+        }
+        finally
+        {
+            _handlers.Release();
+        }
+    }
+
+    /// <summary>Reads request line plus headers (up to 8 KiB, until the blank line) and returns the request line; null when malformed or too large.</summary>
+    private static async Task<string?> ReadRequestLineAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[MaxRequestBytes];
+        var total = 0;
+        while (total < buffer.Length)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(total), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+                break;
+            total += read;
+            if (Encoding.ASCII.GetString(buffer, 0, total).Contains("\r\n\r\n", StringComparison.Ordinal))
             {
-                // A dropped browser connection is not the sign-in result.
+                var head = Encoding.ASCII.GetString(buffer, 0, total);
+                return head[..head.IndexOf("\r\n", StringComparison.Ordinal)];
             }
         }
+
+        return null; // closed early, or the headers did not fit in 8 KiB
     }
 
     private static string Page(string title, string body) =>
@@ -237,12 +322,12 @@ public sealed class DysonLoopbackOAuthCallback : IAsyncDisposable
 
     private async Task StopAsync()
     {
-        _cts?.Cancel();
+        var cts = _cts;
+        _cts = null;
+        if (cts is not null)
+            await cts.CancelAsync().ConfigureAwait(false); // cancels the accept loop and every handler
         _listener?.Stop();
         _listener = null;
-        if (_cts is not null)
-            await _cts.CancelAsync().ConfigureAwait(false);
-        _cts?.Dispose();
-        _cts = null;
+        cts?.Dispose();
     }
 }

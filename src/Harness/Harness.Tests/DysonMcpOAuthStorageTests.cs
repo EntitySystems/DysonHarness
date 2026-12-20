@@ -64,6 +64,20 @@ public sealed class DysonMcpOAuthStorageTests
     }
 
     [Fact]
+    public async Task CountByAuthorizationServer_CountsPerSubject_WithOrWithoutTrailingSlash()
+    {
+        await using var env = new Env();
+        var wd = await env.CreateWorkDirectoryAsync(Subject, "wdc");
+        await env.Cache(Subject, wd).StoreTokensAsync(Tokens(), CancellationToken.None); // stored with a trailing slash
+        await env.Cache(Subject, wd, "second", "https://other.example/mcp").StoreTokensAsync(Tokens(), CancellationToken.None);
+
+        Assert.Equal(2, (await env.Repository.CountByAuthorizationServerAsync(Subject, Issuer)).Value);
+        Assert.Equal(2, (await env.Repository.CountByAuthorizationServerAsync(Subject, Issuer + "/")).Value);
+        Assert.Equal(0, (await env.Repository.CountByAuthorizationServerAsync(Subject, "https://nobody.example")).Value);
+        Assert.Equal(0, (await env.Repository.CountByAuthorizationServerAsync("subject-b", Issuer)).Value);
+    }
+
+    [Fact]
     public async Task TokenCache_RoundTrip_EncryptedAtRest()
     {
         await using var env = new Env();

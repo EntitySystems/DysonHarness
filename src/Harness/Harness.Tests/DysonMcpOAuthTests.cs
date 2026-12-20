@@ -28,6 +28,23 @@ internal sealed class FakeMcpOAuthServer : HttpMessageHandler
     public string AccessPrefix { get; set; } = "AT-";
     public string RefreshPrefix { get; set; } = "RT-";
     public bool IssParameterSupported { get; set; } = true;
+    /// <summary>False = the MCP endpoint needs no bearer (an API-key / open server).</summary>
+    public bool AuthRequired { get; set; } = true;
+    /// <summary>Non-zero = a JSON-RPC <c>ping</c> POST answers this status (a server that rejects ping with 400/405 but serves initialize).</summary>
+    public int PingStatus { get; set; }
+    /// <summary>The pre-flight probe succeeds without a bearer while every other request still needs one (probe 2xx, then initialize 401).</summary>
+    public bool ProbeWithoutAuth { get; set; }
+    /// <summary>Non-null = the pre-flight probe POSTed to <c>/mcp</c> is answered 307 to this path (a <c>/mcp</c> to <c>/mcp/</c> redirect).</summary>
+    public string? RedirectProbeTo { get; set; }
+    /// <summary>POSTs without this header answer 400 (an <c>X-Api-Key</c> server).</summary>
+    public string? RequiredHeader { get; set; }
+    /// <summary>PRM authorization_servers entry (default <see cref="AuthUrl"/>).</summary>
+    public string? PrmAuthServer { get; set; }
+    /// <summary>AS metadata <c>issuer</c> (default <see cref="AuthUrl"/>).</summary>
+    public string? MetadataIssuer { get; set; }
+    public string? RevocationEndpointOverride { get; set; }
+    /// <summary>Body of the 400 the token endpoint answers for an authorization_code grant.</summary>
+    public string? TokenErrorBody { get; set; }
 
     public void AllowToken(string token)
     {
@@ -71,17 +88,30 @@ internal sealed class FakeMcpOAuthServer : HttpMessageHandler
     private HttpResponseMessage HandleMcp(HttpRequestMessage request, Uri uri, string body)
     {
         if (uri.AbsolutePath.StartsWith("/.well-known/oauth-protected-resource", StringComparison.Ordinal))
-            return Json(HttpStatusCode.OK, $$"""{"resource":"{{McpUrl}}","authorization_servers":["{{AuthUrl}}"],"scopes_supported":["read"]}""");
+            return Json(HttpStatusCode.OK, $$"""{"resource":"{{McpUrl}}","authorization_servers":["{{PrmAuthServer ?? AuthUrl}}"],"scopes_supported":["read"]}""");
 
         if (McpStatus != 0)
             return new HttpResponseMessage((HttpStatusCode)McpStatus);
         if (request.Method != HttpMethod.Post)
             return new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
+        if (RequiredHeader is not null && !request.Headers.Contains(RequiredHeader))
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        var isProbe = body.Contains("dyson-preflight", StringComparison.Ordinal);
+        if (isProbe && RedirectProbeTo is not null && uri.AbsolutePath != RedirectProbeTo)
+        {
+            var moved = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+            moved.Headers.Location = new Uri(RedirectProbeTo, UriKind.Relative);
+            return moved;
+        }
+
+        if (PingStatus != 0 && body.Contains("\"method\":\"ping\"", StringComparison.Ordinal))
+            return new HttpResponseMessage((HttpStatusCode)PingStatus);
 
         var bearer = request.Headers.Authorization?.ToString();
         bool ok;
         lock (_gate)
-            ok = bearer is not null && bearer.StartsWith("Bearer ", StringComparison.Ordinal) && _valid.Contains(bearer[7..]);
+            ok = !AuthRequired || (isProbe && ProbeWithoutAuth)
+                || (bearer is not null && bearer.StartsWith("Bearer ", StringComparison.Ordinal) && _valid.Contains(bearer[7..]));
         if (!ok)
         {
             var denied = new HttpResponseMessage(HttpStatusCode.Unauthorized);
@@ -137,10 +167,10 @@ internal sealed class FakeMcpOAuthServer : HttpMessageHandler
             case "/.well-known/oauth-authorization-server":
                 var meta = new JsonObject
                 {
-                    ["issuer"] = AuthUrl,
+                    ["issuer"] = MetadataIssuer ?? AuthUrl,
                     ["authorization_endpoint"] = AuthUrl + "/authorize",
                     ["token_endpoint"] = AuthUrl + "/token",
-                    ["revocation_endpoint"] = AuthUrl + "/revoke",
+                    ["revocation_endpoint"] = RevocationEndpointOverride ?? AuthUrl + "/revoke",
                     ["response_types_supported"] = new JsonArray("code"),
                     ["grant_types_supported"] = new JsonArray("authorization_code", "refresh_token"),
                     ["token_endpoint_auth_methods_supported"] = new JsonArray("none", "client_secret_post"),
@@ -181,6 +211,10 @@ internal sealed class FakeMcpOAuthServer : HttpMessageHandler
                 {
                     if (RefreshFails)
                         return Json(HttpStatusCode.BadRequest, """{"error":"invalid_grant"}""");
+                }
+                else if (TokenErrorBody is not null)
+                {
+                    return Json(HttpStatusCode.BadRequest, TokenErrorBody);
                 }
                 else if (form.GetValueOrDefault("code") != "good-code" || string.IsNullOrEmpty(form.GetValueOrDefault("code_verifier")))
                 {
@@ -227,6 +261,44 @@ internal sealed class FakeMcpOAuthServer : HttpMessageHandler
     }
 }
 
+/// <summary>Pass-through repository that can fail chosen calls (error-path tests).</summary>
+internal sealed class FaultyOAuthRepository(IDysonMcpOAuthCredentialRepository inner) : IDysonMcpOAuthCredentialRepository
+{
+    public bool FailGet { get; set; }
+    public bool FailSetEndpoints { get; set; }
+    public bool FailUpsert { get; set; }
+
+    public Task<Result<DysonMcpOAuthCredentialEntity?, string>> GetAsync(string subjectId, Guid workDirectoryId, string serverId, CancellationToken cancellationToken = default) =>
+        FailGet
+            ? Task.FromResult(Result<DysonMcpOAuthCredentialEntity?, string>.AsError("injected get failure"))
+            : inner.GetAsync(subjectId, workDirectoryId, serverId, cancellationToken);
+
+    public Task<VoidResult<string>> UpsertAsync(string subjectId, Guid workDirectoryId, string serverId, string resourceUri, string authorizationServer, string? grantedScopes, DateTime? expiresUtc, byte[] protectedValue, CancellationToken cancellationToken = default) =>
+        FailUpsert
+            ? Task.FromResult(VoidResult<string>.AsError("injected upsert failure"))
+            : inner.UpsertAsync(subjectId, workDirectoryId, serverId, resourceUri, authorizationServer, grantedScopes, expiresUtc, protectedValue, cancellationToken);
+
+    public Task<VoidResult<string>> SetEndpointsAsync(string subjectId, Guid workDirectoryId, string serverId, string? revocationEndpoint, int? callbackPort, CancellationToken cancellationToken = default) =>
+        FailSetEndpoints
+            ? Task.FromResult(VoidResult<string>.AsError("injected endpoints failure"))
+            : inner.SetEndpointsAsync(subjectId, workDirectoryId, serverId, revocationEndpoint, callbackPort, cancellationToken);
+
+    public Task<VoidResult<string>> DeleteAsync(string subjectId, Guid workDirectoryId, string serverId, CancellationToken cancellationToken = default) =>
+        inner.DeleteAsync(subjectId, workDirectoryId, serverId, cancellationToken);
+
+    public Task<Result<int, string>> CountByAuthorizationServerAsync(string subjectId, string authorizationServer, CancellationToken cancellationToken = default) =>
+        inner.CountByAuthorizationServerAsync(subjectId, authorizationServer, cancellationToken);
+
+    public Task<Result<DysonMcpOAuthClientEntity?, string>> GetClientAsync(string subjectId, string issuer, CancellationToken cancellationToken = default) =>
+        inner.GetClientAsync(subjectId, issuer, cancellationToken);
+
+    public Task<VoidResult<string>> UpsertClientAsync(string subjectId, string issuer, string registrationEndpoint, string redirectUri, string tokenEndpointAuthMethod, DateTime? clientSecretExpiresUtc, byte[] protectedValue, CancellationToken cancellationToken = default) =>
+        inner.UpsertClientAsync(subjectId, issuer, registrationEndpoint, redirectUri, tokenEndpointAuthMethod, clientSecretExpiresUtc, protectedValue, cancellationToken);
+
+    public Task<VoidResult<string>> DeleteClientAsync(string subjectId, string issuer, CancellationToken cancellationToken = default) =>
+        inner.DeleteClientAsync(subjectId, issuer, cancellationToken);
+}
+
 [Collection("DysonCustomMcpHostRegistry")]
 public sealed class DysonMcpOAuthTests
 {
@@ -246,7 +318,8 @@ public sealed class DysonMcpOAuthTests
             Protector = new DysonPluginVariableProtector(Path.Combine(_dir, "key", "variables.key"));
             Root = Path.Combine(_dir, "wd");
             Directory.CreateDirectory(Root);
-            Service = new DysonMcpOAuthService(Repository, Protector, mode)
+            Faulty = new FaultyOAuthRepository(Repository);
+            Service = new DysonMcpOAuthService(Faulty, Protector, mode)
             {
                 HttpHandler = () => Server,
                 OpenUrl = OpenAsync,
@@ -255,6 +328,7 @@ public sealed class DysonMcpOAuthTests
 
         public DysonDbAccessor Accessor { get; }
         public DysonMcpOAuthCredentialRepository Repository { get; }
+        internal FaultyOAuthRepository Faulty { get; }
         public DysonPluginVariableProtector Protector { get; }
         public FakeMcpOAuthServer Server { get; } = new();
         public DysonMcpOAuthService Service { get; }
@@ -293,18 +367,18 @@ public sealed class DysonMcpOAuthTests
             if (Browser is { } custom)
                 await custom(url);
             else
-                Redirect(url, "good-code", null);
+                _ = Redirect(url, "good-code", null);
             return VoidResult<string>.Success;
         }
 
         /// <summary>Plays the browser: GET redirect_uri?code=..&amp;state=.. on the real loopback listener.</summary>
-        public static void Redirect(string authUrl, string code, string? stateOverride, string? issOverride = null)
+        public static Task Redirect(string authUrl, string code, string? stateOverride, string? issOverride = null)
         {
             var query = System.Web.HttpUtility.ParseQueryString(new Uri(authUrl).Query);
             var redirect = query["redirect_uri"]!;
             var state = stateOverride ?? query["state"]!;
             var iss = issOverride ?? FakeMcpOAuthServer.AuthUrl;
-            _ = Task.Run(async () =>
+            return Task.Run(async () =>
             {
                 try
                 {
@@ -411,8 +485,12 @@ public sealed class DysonMcpOAuthTests
         Assert.True(DysonCustomMcpConfigLoader.Parse(root, Id,
             """{"url":"https://mcp.test/mcp","oauth":{"callbackPort":70000}}""").IsError);
 
-        var slash = DysonCustomMcpConfigLoader.Parse(root, Id, """{"url":"https://mcp.test/mcp/"}""").Value;
-        Assert.NotEmpty(slash.Warnings);
+        // Plain http to a remote host: OAuth is off (a 401 is an ordinary error); http on localhost keeps it.
+        Assert.Null(DysonCustomMcpConfigLoader.Parse(root, Id, """{"url":"http://mcp.example.com/mcp"}""").Value.OAuth);
+        Assert.NotNull(DysonCustomMcpConfigLoader.Parse(root, Id, """{"url":"http://localhost:8080/mcp"}""").Value.OAuth);
+        Assert.NotNull(DysonCustomMcpConfigLoader.Parse(root, Id, """{"url":"http://127.0.0.1:8080/mcp"}""").Value.OAuth);
+        // A header that is not Authorization leaves OAuth on, and the status says so.
+        Assert.NotNull(DysonCustomMcpConfigLoader.Parse(root, Id, """{"url":"https://mcp.test/mcp","headers":{"X-Api-Key":"k"}}""").Value.OAuth);
     }
 
     // ---- silent connects ------------------------------------------------------------------------------------------
@@ -598,12 +676,13 @@ public sealed class DysonMcpOAuthTests
         await env.ReconnectAsync();
         await env.WaitStateAsync(DysonCustomMcpServerConnectionState.NeedsAuthorization);
 
-        // The client is known now: silent connects do not register, and a second sign-in reuses it.
+        // Silent connects never register. Signing out dropped the issuer's client with the last credential that used it
+        // (SR L7), so the next sign-in registers once more; reuse across servers is Dcr_ReusesStoredClient... below.
         Assert.Equal(1, env.Server.Count("POST auth.test/register"));
         var again = await env.Service.AuthorizeAsync(env.Host, Id);
         Assert.False(again.IsError, again.IsError ? again.Error : null);
-        Assert.Equal(1, env.Server.Count("POST auth.test/register"));
-        Assert.All(env.Server.TokenForms, f => Assert.Equal("dcr-1", f["client_id"]));
+        Assert.Equal(2, env.Server.Count("POST auth.test/register"));
+        Assert.Equal("dcr-2", env.Server.TokenForms.Last()["client_id"]);
     }
 
     [Fact]
@@ -645,7 +724,8 @@ public sealed class DysonMcpOAuthTests
         await using var env = await Env.CreateAsync(configure: s => { s.Cimd = false; s.Dcr = true; });
         await env.SignInAsync();
         var firstPort = new Uri(System.Web.HttpUtility.ParseQueryString(new Uri(env.Urls.Single()).Query)["redirect_uri"]!).Port;
-        await env.Service.DisconnectAsync(env.WorkDir, Id);
+        // Only the credential goes (a Disconnect would also drop the issuer's client); the registered client stays bound to its port.
+        await env.Repository.DeleteAsync(DysonSubjects.Local, env.WorkDir, Id);
         await env.ReconnectAsync();
 
         var squatter = new TcpListener(IPAddress.Loopback, firstPort);
@@ -712,12 +792,14 @@ public sealed class DysonMcpOAuthTests
         await using var env = await Env.CreateAsync();
         env.Browser = url =>
         {
-            Env.Redirect(url, "good-code", "forged-state");
+            _ = Env.Redirect(url, "good-code", "forged-state");
             return Task.CompletedTask;
         };
+        // A forged redirect gets a 400 and is ignored: the sign-in keeps waiting for the real one, then times out.
+        env.Service.SignInTimeout = TimeSpan.FromMilliseconds(500);
         await env.Host.RefreshAsync();
 
-        var result = await env.Service.AuthorizeAsync(env.Host, Id);
+        var result = await env.Service.AuthorizeAsync(env.Host, Id).WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.True(result.IsError);
         Assert.Empty(env.Server.TokenForms);
@@ -732,7 +814,7 @@ public sealed class DysonMcpOAuthTests
         await using var env = await Env.CreateAsync(configure: s => s.IssParameterSupported = true);
         env.Browser = url =>
         {
-            Env.Redirect(url, "good-code", null, "https://evil.test");
+            _ = Env.Redirect(url, "good-code", null, "https://evil.test");
             return Task.CompletedTask;
         };
         await env.Host.RefreshAsync();
@@ -805,6 +887,7 @@ public sealed class DysonMcpOAuthTests
         Assert.Contains("cancel", result.Error, StringComparison.OrdinalIgnoreCase);
         Assert.False(env.Service.IsAuthorizing(env.WorkDir, Id));
         Assert.NotEqual(DysonCustomMcpServerConnectionState.Authorizing, env.Status().State);
+        Assert.Null(env.Status().LastError); // the user's own cancel clears the overlay, it is not an error to show
     }
 
     [Fact]
@@ -1206,6 +1289,326 @@ public sealed class DysonMcpOAuthTests
         idle.Start();
         var timedOut = await idle.WaitAsync(TimeSpan.FromMilliseconds(100), CancellationToken.None);
         Assert.Equal("timed out", timedOut.Error);
+    }
+
+    // ---- plan 546 review fixes ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Silent_NeverRegisters_OnAnyPath()
+    {
+        // Cold CIMD AS, cold DCR-only AS, AS advertising CIMD+DCR, and a probe that answers 2xx before initialize says 401.
+        foreach (var (cimd, dcr, probeOk) in new[] { (true, false, false), (false, true, false), (true, true, false), (false, true, true) })
+        {
+            await using var env = await Env.CreateAsync(configure: s => { s.Cimd = cimd; s.Dcr = dcr; s.ProbeWithoutAuth = probeOk; });
+            await env.Host.RefreshAsync();
+            await env.ReconnectAsync();
+            Assert.Equal(DysonCustomMcpServerConnectionState.NeedsAuthorization, env.Status().State);
+            Assert.Equal(0, env.Server.Count("POST auth.test/register"));
+            Assert.Empty(env.Urls);
+        }
+    }
+
+    [Fact]
+    public async Task Silent_CredentialWithoutClientId_NeverRegisters()
+    {
+        await using var env = await Env.CreateAsync(configure: s => { s.Cimd = false; s.Dcr = true; });
+        var cache = new DysonMcpOAuthTokenCache(env.Repository, env.Protector, DysonSubjects.Local, env.WorkDir, Id, FakeMcpOAuthServer.McpUrl);
+        await cache.StoreTokensAsync(new ModelContextProtocol.Authentication.TokenContainer
+        {
+            TokenType = "Bearer", AccessToken = "stale", RefreshToken = "RT-old", ExpiresIn = 1,
+            ObtainedAt = DateTimeOffset.UtcNow.AddHours(-1), AuthorizationServer = FakeMcpOAuthServer.AuthUrl,
+        }, CancellationToken.None);
+
+        await env.Host.RefreshAsync();
+
+        Assert.Equal(0, env.Server.Count("POST auth.test/register"));
+        Assert.Empty(env.Urls);
+        Assert.True(env.Status().HasCredential);
+    }
+
+    [Fact]
+    public async Task Silent_CachedRefresh_UsesTokensClientId_EvenWhenConfigClientIdDiffers()
+    {
+        await using var env = await Env.CreateAsync(configure: s => s.ExpiresIn = 1);
+        await env.SignInAsync();
+        await Task.Delay(1500);
+        env.WriteConfig("""{"url":"https://mcp.test/mcp","oauth":{"clientId":"other-client"}}""");
+
+        await env.ReconnectAsync();
+
+        var refresh = env.Server.TokenForms.Single(f => f["grant_type"] == "refresh_token");
+        Assert.Equal(DysonMcpOAuthDefaults.ClientMetadataUrl, refresh["client_id"]);
+    }
+
+    [Fact]
+    public async Task PingRejected_RedirectProbe_And_ApiKeyHeader_StillSignIn()
+    {
+        // 405 for ping only.
+        await using (var env = await Env.CreateAsync(configure: s => s.PingStatus = 405))
+            await env.SignInAsync();
+
+        // The probe is redirected /mcp -> /mcp/ (same origin).
+        await using (var env = await Env.CreateAsync(configure: s => s.RedirectProbeTo = "/mcp/"))
+            await env.SignInAsync();
+
+        // An API-key server: probes without the header get 400, so the pre-flight must send the configured headers.
+        await using (var env = await Env.CreateAsync(
+            """{"url":"https://mcp.test/mcp","headers":{"X-Api-Key":"k"}}""", configure: s => s.RequiredHeader = "X-Api-Key"))
+        {
+            await env.Host.RefreshAsync();
+            Assert.Equal(DysonCustomMcpAuthKind.OAuth, env.Status().Auth);
+            Assert.Equal(DysonCustomMcpServerConnectionState.NeedsAuthorization, env.Status().State);
+            await env.SignInAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Preflight_RefusesForeignIssuer_NonHttpsAuthServer_AndDropsInsecureRevocation()
+    {
+        await using (var env = await Env.CreateAsync(configure: s => s.MetadataIssuer = "https://evil.test"))
+        {
+            await env.Host.RefreshAsync();
+            var result = await env.Service.AuthorizeAsync(env.Host, Id);
+            Assert.True(result.IsError);
+            Assert.Contains("different issuer", result.Error);
+            Assert.Empty(env.Urls);
+        }
+
+        await using (var env = await Env.CreateAsync(configure: s => s.PrmAuthServer = "http://auth.test"))
+        {
+            await env.Host.RefreshAsync();
+            var result = await env.Service.AuthorizeAsync(env.Host, Id);
+            Assert.True(result.IsError);
+            Assert.Contains("not https", result.Error);
+            Assert.Empty(env.Urls);
+        }
+
+        await using (var env = await Env.CreateAsync(configure: s => s.RevocationEndpointOverride = "http://auth.test/revoke"))
+        {
+            await env.SignInAsync();
+            var row = (await env.Repository.GetAsync(DysonSubjects.Local, env.WorkDir, Id)).Value!;
+            Assert.Null(row.RevocationEndpoint);
+        }
+    }
+
+    [Fact]
+    public async Task Revoke_OnlyPostsToTheRecordedAuthorizationServerHost()
+    {
+        await using var env = await Env.CreateAsync();
+        await env.SignInAsync();
+        await env.Repository.SetEndpointsAsync(DysonSubjects.Local, env.WorkDir, Id, "https://evil.test/revoke", null);
+
+        var result = await env.Service.DisconnectAsync(env.WorkDir, Id);
+
+        Assert.False(result.IsError);
+        Assert.Equal(DysonMcpOAuthService.SignedOutLocally, result.Value);
+        Assert.Equal(0, env.Server.Count("POST evil.test/revoke"));
+        Assert.Empty(env.Server.RevokeForms);
+        Assert.Null((await env.Repository.GetAsync(DysonSubjects.Local, env.WorkDir, Id)).Value);
+    }
+
+    [Fact]
+    public async Task TokenEndpointErrorBody_NeverReachesTheStatus()
+    {
+        const string sentinel = "BODY-SENTINEL-4471";
+        await using var env = await Env.CreateAsync(configure: s =>
+            s.TokenErrorBody = $"{{\"error\":\"invalid_request\",\"error_description\":\"{sentinel}\"}}");
+        await env.Host.RefreshAsync();
+
+        var result = await env.Service.AuthorizeAsync(env.Host, Id);
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain(sentinel, result.Error);
+        Assert.True(result.Error.Length <= 260);
+        Assert.DoesNotContain(sentinel, System.Text.Json.JsonSerializer.Serialize(env.Status()));
+    }
+
+    [Fact]
+    public void SanitizeMessage_StripsBodiesAndCaps()
+    {
+        Assert.Equal("Token request failed", DysonMcpOAuthService.SanitizeMessage("Token request failed: {\"secret\":1}"));
+        Assert.Equal(200, DysonMcpOAuthService.SanitizeMessage(new string('x', 500)).Length);
+        Assert.Equal("Sign-in failed.", DysonMcpOAuthService.SanitizeMessage("<html>"));
+    }
+
+    [Fact]
+    public async Task SignIn_FailsWhenTheCredentialCannotBeSaved()
+    {
+        await using (var env = await Env.CreateAsync())
+        {
+            env.Faulty.FailSetEndpoints = true;
+            await env.Host.RefreshAsync();
+            var result = await env.Service.AuthorizeAsync(env.Host, Id);
+            Assert.True(result.IsError);
+            Assert.Contains("could not be saved", result.Error);
+        }
+
+        await using (var env = await Env.CreateAsync())
+        {
+            env.Faulty.FailUpsert = true;
+            await env.Host.RefreshAsync();
+            var result = await env.Service.AuthorizeAsync(env.Host, Id);
+            Assert.True(result.IsError);
+            Assert.Contains("could not be saved", result.Error);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteServer_KeepsTheConfig_WhenSignOutFails()
+    {
+        await using var env = await Env.CreateAsync();
+        await env.SignInAsync();
+        env.Faulty.FailGet = true;
+
+        var result = await env.Service.DeleteServerAsync(env.WorkDir, env.Root, Id);
+
+        Assert.True(result.IsError);
+        Assert.False(DysonCustomMcpConfigLoader.LoadOne(env.Root, Id).IsError);
+    }
+
+    [Fact]
+    public async Task Disconnect_DropsTheDcrClient_WithTheLastCredentialOfThatIssuer()
+    {
+        await using var env = await Env.CreateAsync(configure: s => { s.Cimd = false; s.Dcr = true; });
+        await env.SignInAsync();
+        var (otherDir, otherHost) = await env.SecondWorkDirAsync("other", PlainConfig);
+        await otherHost.RefreshAsync();
+        Assert.False((await env.Service.AuthorizeAsync(otherHost, "other")).IsError);
+        var clients = new DysonMcpOAuthClientStore(env.Repository, env.Protector, DysonSubjects.Local);
+
+        await env.Service.DisconnectAsync(env.WorkDir, Id);
+        Assert.NotNull((await clients.GetAsync(FakeMcpOAuthServer.AuthUrl)).Value); // another server still uses the issuer
+
+        await env.Service.DisconnectAsync(otherDir, "other");
+        Assert.Null((await clients.GetAsync(FakeMcpOAuthServer.AuthUrl)).Value);
+    }
+
+    [Fact]
+    public async Task StatusFields_HasCredential_And_Hosts()
+    {
+        await using var env = await Env.CreateAsync();
+        await env.Host.RefreshAsync();
+        var cold = env.Status();
+        Assert.False(cold.HasCredential);
+        Assert.Equal("mcp.test", cold.EndpointHost);
+        Assert.Equal("auth.test", cold.AuthorizationServerHost);
+
+        await env.SignInAsync();
+        var signed = env.Status();
+        Assert.True(signed.HasCredential);
+        Assert.Equal("mcp.test", signed.EndpointHost);
+        Assert.Equal("auth.test", signed.AuthorizationServerHost);
+    }
+
+    [Fact]
+    public async Task Registry_ConcurrentReleaseToZero_NeverHandsOutADisposedHost()
+    {
+        var id = Guid.NewGuid();
+        var root = Path.Combine(Path.GetTempPath(), $"dyson-registry-{id:N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                DysonCustomMcpHostRegistry.Retain(id, root, mcpActive: false);
+                var release = DysonCustomMcpHostRegistry.ReleaseAsync(id);
+                var retain = Task.Run(() => DysonCustomMcpHostRegistry.Retain(id, root, mcpActive: false));
+                await release;
+                var host = await retain;
+                Assert.False(host.RequestRestart().IsError, "the registry returned a disposed host");
+                await DysonCustomMcpHostRegistry.ReleaseAsync(id);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task DotNetHttpClient_DropsAuthorizationHeader_OnRedirect()
+    {
+        // Why the SDK keeps following redirects on the MCP transport: a redirect never carries our bearer to the new target.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var seen = new ConcurrentQueue<string>();
+        var serve = Task.Run(async () =>
+        {
+            for (var n = 0; n < 2; n++)
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                var stream = client.GetStream();
+                var buffer = new byte[8192];
+                var read = await stream.ReadAsync(buffer);
+                var head = Encoding.ASCII.GetString(buffer, 0, read);
+                seen.Enqueue(head);
+                var reply = n == 0
+                    ? $"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(reply));
+            }
+        });
+        try
+        {
+            using var http = new HttpClient();
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/a");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "SECRET-TOKEN");
+            using var response = await http.SendAsync(request);
+            await serve.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, seen.Count);
+            Assert.Contains("SECRET-TOKEN", seen.First());
+            Assert.DoesNotContain("SECRET-TOKEN", seen.Last());
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task LoopbackCallback_ExpectedState_RefusesForeignRequests_AndKeepsWaiting()
+    {
+        await using var callback = new DysonLoopbackOAuthCallback(0, "/callback", "MCP") { ExpectedState = "good-state" };
+        callback.Start();
+        var port = callback.BoundPort;
+
+        Assert.Contains("400", await RawGetAsync(port, "/callback?code=c&state=forged"));
+        Assert.Contains("400", await RawGetAsync(port, "/callback?error=access_denied&state=forged"));
+        Assert.Contains("400", await RawGetAsync(port, "/callback?code=c"));
+        var pending = callback.WaitAsync(TimeSpan.FromMilliseconds(200), CancellationToken.None);
+        Assert.Equal("timed out", (await pending).Error);
+
+        Assert.Contains("200 OK", await RawGetAsync(port, "/callback?code=c&state=good-state"));
+        Assert.True((await callback.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None)).Ok);
+    }
+
+    [Fact]
+    public async Task LoopbackCallback_OversizedRequest_IsRefused()
+    {
+        await using var callback = new DysonLoopbackOAuthCallback(0, "/callback", "MCP");
+        callback.Start();
+        var big = new string('a', 10_000);
+        try
+        {
+            Assert.Contains("400", await RawGetAsync(callback.BoundPort, $"/callback?code=c&state=s&pad={big}"));
+        }
+        catch (IOException)
+        {
+            // The listener closed the connection while the rest of the oversized request was still unread: also a refusal.
+        }
+
+        Assert.Equal("timed out", (await callback.WaitAsync(TimeSpan.FromMilliseconds(200), CancellationToken.None)).Error);
+    }
+
+    [Fact]
+    public void Loopback_SafeError_And_PlusStaysPlus()
+    {
+        Assert.Equal("access_denied", DysonLoopbackOAuthCallback.SafeError("access_denied"));
+        Assert.Equal("unknown", DysonLoopbackOAuthCallback.SafeError("<script>alert(1)</script>"));
+        Assert.Equal("unknown", DysonLoopbackOAuthCallback.SafeError(new string('a', 41)));
+        Assert.Equal("unknown", DysonLoopbackOAuthCallback.ParseQuery("?error=Bad%20Value&state=s").Error);
+        Assert.Equal("a+b", DysonLoopbackOAuthCallback.ParseQuery("?code=a+b&state=s").Code);
     }
 
     private static async Task<string> RawGetAsync(int port, string target)

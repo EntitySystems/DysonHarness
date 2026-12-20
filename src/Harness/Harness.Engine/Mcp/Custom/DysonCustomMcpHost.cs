@@ -23,6 +23,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
     private readonly DysonRuntimeExtensionMcpPipeline? _extensions;
     private readonly DysonMcpOAuthService? _oauth;
     private readonly Dictionary<string, DysonMcpAuthUi> _authUi = new(StringComparer.Ordinal);
+    // Servers whose silent handler fired before their slot existed (connect finished, tools not listed yet).
+    private readonly HashSet<string> _earlyNeedsAuth = new(StringComparer.Ordinal);
     private int _disposed;
 
     internal static readonly TimeSpan PrepareTimeout = TimeSpan.FromSeconds(60);
@@ -145,10 +147,28 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         lock (_gate)
         {
             if (_servers.TryGetValue(serverId, out var slot) && slot.Client is not null)
+            {
                 slot.NeedsAuth = true;
+            }
+            else
+            {
+                // No live slot yet: remember it for the slot being built (no refresh now, it would only reconnect in a loop).
+                _earlyNeedsAuth.Add(serverId);
+                return;
+            }
         }
 
         PromptUpdater.EnqueueRefresh();
+    }
+
+    /// <summary>Disposes the live client of one server (sign-out), so it cannot store tokens again after the credential is deleted.</summary>
+    internal async Task StopServerClientAsync(string serverId)
+    {
+        ServerSlot? slot;
+        lock (_gate)
+            _servers.TryGetValue(serverId, out slot);
+        if (slot is not null)
+            await DisposeClientAsync(slot).ConfigureAwait(false);
     }
 
     internal const string SignInHint = "Ask the user to open Work directory settings → MCP servers → Sign in.";
@@ -498,6 +518,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             var prepared = await PrepareExtensionAsync(config, cancellationToken).ConfigureAwait(false);
             Result<McpClient, string> connected;
             DateTime? authorizedUntil = null;
+            var hasCredential = false;
+            string? asHost = null;
             if (prepared.IsError)
             {
                 connected = Result<McpClient, string>.AsError(prepared.Error);
@@ -505,10 +527,14 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             else if (config.OAuth is not null && config.ExtensionId is null && _oauth is not null)
             {
                 // Silent: never opens a browser and never registers a client; a needed sign-in becomes NeedsAuthorization.
+                lock (_gate)
+                    _earlyNeedsAuth.Remove(config.ServerId);
                 var silent = await _oauth
                     .ConnectSilentAsync(WorkDirectoryId, config, WorkRoot, () => OnLiveClientNeedsAuth(config.ServerId), cancellationToken)
                     .ConfigureAwait(false);
                 authorizedUntil = silent.AuthorizedUntilUtc;
+                hasCredential = silent.HasCredential;
+                asHost = silent.AuthorizationServerHost;
                 lock (_gate)
                 {
                     if (silent.NeedsClientId)
@@ -526,6 +552,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                             Config = config,
                             Fingerprint = fingerprint,
                             NeedsAuth = true,
+                            HasCredential = hasCredential,
+                            AuthorizationServerHost = asHost,
                             CatalogTools = [],
                         };
                     }
@@ -560,6 +588,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                         Disabled = false,
                         Crashed = retry,
                         LastError = error,
+                        HasCredential = hasCredential,
+                        AuthorizationServerHost = asHost,
                         CatalogTools = [],
                     };
                     _servers[config.ServerId] = slot;
@@ -588,6 +618,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                         Fingerprint = fingerprint,
                         Disabled = false,
                         LastError = listed.Error,
+                        HasCredential = hasCredential,
+                        AuthorizationServerHost = asHost,
                         CatalogTools = [],
                     };
                 }
@@ -621,8 +653,10 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 });
             }
 
+            var earlyNeedsAuth = false;
             lock (_gate)
             {
+                earlyNeedsAuth = _earlyNeedsAuth.Remove(config.ServerId);
                 _servers[config.ServerId] = new ServerSlot
                 {
                     Config = config,
@@ -631,8 +665,14 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                     Disabled = false,
                     CatalogTools = tools,
                     AuthorizedUntilUtc = authorizedUntil,
+                    NeedsAuth = earlyNeedsAuth,
+                    HasCredential = hasCredential,
+                    AuthorizationServerHost = asHost,
                 };
             }
+
+            if (earlyNeedsAuth)
+                PromptUpdater.EnqueueRefresh(); // the handler fired while this slot was being built: reconnect once, silently
 
             WatchForExit(config.ServerId, connected.Value);
             catalogByServer[config.ServerId] = tools;
@@ -804,6 +844,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 Client = existing.Client,
                 ConnectedForTest = existing.ConnectedForTest,
                 AuthorizedUntilUtc = existing.AuthorizedUntilUtc,
+                HasCredential = existing.HasCredential,
+                AuthorizationServerHost = existing.AuthorizationServerHost,
                 CatalogTools = tools,
             };
         }
@@ -1017,6 +1059,11 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 Note = config.ExtensionId is not null ? shadowed.GetValueOrDefault(config.ServerId) : null,
                 Auth = AuthKindOf(config),
                 AuthorizedUntilUtc = state == DysonCustomMcpServerConnectionState.Connected ? slot?.AuthorizedUntilUtc : null,
+                HasCredential = slot?.HasCredential == true,
+                EndpointHost = config.Transport != DysonCustomMcpTransportKind.Stdio && Uri.TryCreate(config.Url, UriKind.Absolute, out var endpointUri)
+                    ? endpointUri.Host
+                    : null,
+                AuthorizationServerHost = slot?.AuthorizationServerHost,
             });
         }
 
@@ -1034,6 +1081,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         }
     }
 
+    // OAuth stays OAuth with any header that is not Authorization (the loader only drops OAuth for Authorization or plain remote http).
     private static DysonCustomMcpAuthKind AuthKindOf(DysonCustomMcpServerConfig config) =>
         config.Transport == DysonCustomMcpTransportKind.Stdio
             ? DysonCustomMcpAuthKind.None
@@ -1098,6 +1146,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         /// <summary>The silent connect needed the user to sign in (no client, no tools).</summary>
         public bool NeedsAuth { get; set; }
         public DateTime? AuthorizedUntilUtc { get; init; }
+        public bool HasCredential { get; init; }
+        public string? AuthorizationServerHost { get; init; }
         public string? LastError { get; set; }
         public List<DysonMcpTool> CatalogTools { get; init; } = [];
     }
@@ -1107,6 +1157,8 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
 public static class DysonCustomMcpHostRegistry
 {
     private static readonly ConcurrentDictionary<Guid, Entry> Entries = new();
+    // Retain and Release-to-zero must be atomic: a Release that drops to zero must not leave a disposed host to a concurrent Retain.
+    private static readonly object Gate = new();
 
     /// <summary>
     /// Set once at startup (Local mode); hosts created by <see cref="Retain"/> merge its extension servers.
@@ -1126,20 +1178,28 @@ public static class DysonCustomMcpHostRegistry
             throw new ArgumentException("Work directory id is required.", nameof(workDirectoryId));
         ArgumentException.ThrowIfNullOrWhiteSpace(workRoot);
 
-        var entry = Entries.GetOrAdd(workDirectoryId, id => new Entry(id, workRoot, mcpActive));
-        Interlocked.Increment(ref entry.RefCount);
-        return entry.Host;
+        lock (Gate)
+        {
+            var entry = Entries.GetOrAdd(workDirectoryId, id => new Entry(id, workRoot, mcpActive));
+            entry.RefCount++;
+            return entry.Host;
+        }
     }
 
     public static async Task ReleaseAsync(Guid workDirectoryId)
     {
-        if (!Entries.TryGetValue(workDirectoryId, out var entry))
-            return;
+        Entry? removed = null;
+        lock (Gate)
+        {
+            if (!Entries.TryGetValue(workDirectoryId, out var entry))
+                return;
+            if (--entry.RefCount > 0)
+                return;
+            Entries.TryRemove(workDirectoryId, out removed);
+        }
 
-        if (Interlocked.Decrement(ref entry.RefCount) > 0)
-            return;
-
-        if (Entries.TryRemove(workDirectoryId, out var removed))
+        // Disposed outside the lock: a new Retain already creates a fresh host.
+        if (removed is not null)
             await removed.Host.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -1147,10 +1207,13 @@ public static class DysonCustomMcpHostRegistry
     public static Task DisposeAllAsync()
     {
         var hosts = new List<DysonCustomMcpHost>();
-        foreach (var id in Entries.Keys.ToArray())
+        lock (Gate)
         {
-            if (Entries.TryRemove(id, out var entry))
-                hosts.Add(entry.Host);
+            foreach (var id in Entries.Keys.ToArray())
+            {
+                if (Entries.TryRemove(id, out var entry))
+                    hosts.Add(entry.Host);
+            }
         }
 
         // Concurrently: each dispose waits for its stdio children to exit.
@@ -1159,10 +1222,13 @@ public static class DysonCustomMcpHostRegistry
 
     public static bool TryGet(Guid workDirectoryId, out DysonCustomMcpHost? host)
     {
-        if (Entries.TryGetValue(workDirectoryId, out var entry))
+        lock (Gate)
         {
-            host = entry.Host;
-            return true;
+            if (Entries.TryGetValue(workDirectoryId, out var entry))
+            {
+                host = entry.Host;
+                return true;
+            }
         }
 
         host = null;
