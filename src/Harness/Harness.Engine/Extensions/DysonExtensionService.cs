@@ -178,7 +178,7 @@ public sealed class DysonExtensionService : IAsyncDisposable
 
         lock (e)
         {
-            if (e.Installing || e.InstallJob is { IsCompleted: false })
+            if (e.Installing)
                 return VoidResult<string>.AsError($"{info.DisplayName} is already installing.");
             var cts = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
             e.InstallCts = cts;

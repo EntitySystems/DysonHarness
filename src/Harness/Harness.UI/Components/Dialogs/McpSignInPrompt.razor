@@ -60,11 +60,14 @@
 }
 
 @code {
-    // ponytail: viewing a work directory retains its MCP host (its servers connect on visit, D14) only when .dyson/mcp has at
-    // least one enabled OAuth-eligible remote server (http/sse/auto, OAuth not off, no Authorization header), so viewing a
-    // cloned repo never starts its stdio commands. Released on switch and circuit end; one host per visited dir per circuit.
-    // Ceiling: eligibility is checked once per visit. A dir that had one keeps following config edits through the watcher; a
-    // dir that gains its first eligible server mid-visit is only picked up on the next visit (upgrade: a .dyson/mcp watcher).
+    // ponytail: viewing a work directory never starts its stdio commands. The prompt retains the MCP host itself (its servers
+    // connect on visit, D14) only when .dyson/mcp has at least one enabled OAuth-eligible remote server (http/sse/auto, OAuth
+    // not off, no Authorization header) and no enabled stdio server; that retain is released on switch and circuit end.
+    // Otherwise it only attaches (TryGet, no retain, no release) to a host a session already holds, so a mixed dir prompts
+    // only once a session holds the host. Work Directory settings always offers Sign in either way.
+    // Ceiling: eligibility is checked once per visit, and a host that appears later is probed for MaxAttachAttempts seconds
+    // only (no registry event); after that it is picked up on the next focus change. An attached host its owner later
+    // releases leaves this prompt on a dead host until the next switch. Upgrade: a registry HostRetained/Released event.
     private DysonWorkDirectoryFocus? _focus;
     private bool _subscribing;
     private int _attachAttempts;
@@ -167,45 +170,92 @@
         if (id is not { } workDirectoryId || generation != _generation)
             return;
 
-        var host = await Task.Run(() => RetainAsync(workDirectoryId));
-        if (host is null)
-            return;
-
+        var (host, retained) = await Task.Run(() => RetainOrFindAsync(workDirectoryId));
         if (generation != _generation || _disposed)
         {
-            // A newer switch (or dispose) won while we were retaining: give this one back.
-            _ = Task.Run(() => DysonCustomMcpHostRegistry.ReleaseAsync(workDirectoryId));
+            // A newer switch (or dispose) won while we were retaining: give back only a retain this component took.
+            if (retained)
+                _ = Task.Run(() => DysonCustomMcpHostRegistry.ReleaseAsync(workDirectoryId));
             return;
         }
 
+        if (host is null)
+        {
+            // No host yet. A session may retain one in a moment, and there is no event for that: probe off the circuit.
+            _ = ProbeHostLaterAsync(workDirectoryId, generation);
+            return;
+        }
+
+        Attach(host, workDirectoryId, generation, retained);
+    }
+
+    /// <summary>Circuit only, after the generation check. <paramref name="retained"/> = this component owns one Release.</summary>
+    private void Attach(DysonCustomMcpHost host, Guid workDirectoryId, int generation, bool retained)
+    {
         _host = host;
-        _retainedId = workDirectoryId;
+        if (retained)
+            _retainedId = workDirectoryId;
         _hostChanged = () => OnHostChanged(host, generation);
         host.Changed += _hostChanged;
         Recompute();
     }
 
+    // ponytail: same fixed 1 s tick as RetryAttachLaterAsync, at most MaxAttachAttempts; TryGet only, never Retain.
+    private async Task ProbeHostLaterAsync(Guid workDirectoryId, int generation)
+    {
+        for (var attempt = 0; attempt < MaxAttachAttempts; attempt++)
+        {
+            // Off the circuit until InvokeAsync hops back; a newer switch or dispose stops the probe.
+            await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            if (_disposed || generation != _generation)
+                return;
+            if (!DysonCustomMcpHostRegistry.TryGet(workDirectoryId, out var probed) || probed is null)
+                continue;
+            DysonCustomMcpHost host = probed;
+
+            try
+            {
+                await InvokeAsync(() =>
+                {
+                    if (_disposed || generation != _generation || _host is not null)
+                        return;
+                    Attach(host, workDirectoryId, generation, retained: false);
+                });
+            }
+            catch (ObjectDisposedException) { /* circuit gone */ }
+            return;
+        }
+    }
+
     /// <summary>
     /// Thread pool: DB reads, .dyson/mcp read, Retain, file watcher start, refresh enqueue (same steps as
-    /// WorkDirectorySettingsModal). Null when the dir has no server the prompt could ever list (BR M6 / D14).
+    /// WorkDirectorySettingsModal). Retains only a dir with an enabled OAuth-eligible server and no enabled stdio server
+    /// (SR N7 / D14), because RefreshAsync connects every config. Any other dir only gets an existing host via TryGet.
     /// </summary>
-    private async Task<DysonCustomMcpHost?> RetainAsync(Guid workDirectoryId)
+    private async Task<(DysonCustomMcpHost? Host, bool Retained)> RetainOrFindAsync(Guid workDirectoryId)
     {
         var workDirectory = await WorkDirs.GetAsync(workDirectoryId).ConfigureAwait(false);
-        if (workDirectory.IsError)
-            return null;
+        if (!workDirectory.IsError)
+        {
+            // The loader leaves OAuth null for stdio, "oauth": false and an explicit Authorization header.
+            var configs = DysonCustomMcpConfigLoader.LoadAll(workDirectory.Value.AbsolutePath);
+            var enabled = configs.IsError
+                ? new List<DysonCustomMcpServerConfig>()
+                : configs.Value.Where(c => !c.Disabled).ToList();
+            if (enabled.Any(c => c.OAuth is not null)
+                && !enabled.Any(c => c.Transport == DysonCustomMcpTransportKind.Stdio))
+            {
+                var config = await WorkDirConfigs.GetAsync(workDirectoryId).ConfigureAwait(false);
+                var mcpActive = config.IsError || DysonWorkDirectoryConfig.TryGetMcpActive(config.Value);
+                var host = DysonCustomMcpHostRegistry.Retain(workDirectoryId, workDirectory.Value.AbsolutePath, mcpActive);
+                host.PromptUpdater.StartWatcher();
+                host.PromptUpdater.EnqueueRefresh();
+                return (host, true);
+            }
+        }
 
-        // The loader leaves OAuth null for stdio, "oauth": false and an explicit Authorization header.
-        var configs = DysonCustomMcpConfigLoader.LoadAll(workDirectory.Value.AbsolutePath);
-        if (configs.IsError || !configs.Value.Any(c => !c.Disabled && c.OAuth is not null))
-            return null;
-
-        var config = await WorkDirConfigs.GetAsync(workDirectoryId).ConfigureAwait(false);
-        var mcpActive = config.IsError || DysonWorkDirectoryConfig.TryGetMcpActive(config.Value);
-        var host = DysonCustomMcpHostRegistry.Retain(workDirectoryId, workDirectory.Value.AbsolutePath, mcpActive);
-        host.PromptUpdater.StartWatcher();
-        host.PromptUpdater.EnqueueRefresh();
-        return host;
+        // Attach only: whoever retained it (a session, the Meta root session, settings) owns its Release.
+        return DysonCustomMcpHostRegistry.TryGet(workDirectoryId, out var existing) ? (existing, false) : (null, false);
     }
 
     private void OnHostChanged(DysonCustomMcpHost host, int generation) =>

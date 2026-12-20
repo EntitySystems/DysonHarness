@@ -53,13 +53,19 @@ public sealed class DysonCustomMcpServerStatus
     /// <summary>A stored OAuth credential exists for this server (sign out keys on this, not on <see cref="AuthorizedUntilUtc"/>).</summary>
     public bool HasCredential { get; init; }
 
-    /// <summary>Host of the MCP url (what the user is about to trust with a sign-in); null for stdio.</summary>
+    /// <summary>Punycode host of the MCP url (what the user is about to trust with a sign-in); null for stdio.</summary>
     public string? EndpointHost { get; init; }
 
-    /// <summary>Host of the authorization server (from the stored credential or the last pre-flight); null when unknown.</summary>
+    /// <summary>Punycode host of the authorization server (from the stored credential or the last pre-flight); null when unknown.</summary>
     public string? AuthorizationServerHost { get; init; }
 
+    /// <summary>Punycode host of <see cref="PendingAuthorizationUri"/> (what the browser really goes to); null when no sign-in is in flight.</summary>
+    public string? PendingAuthorizationHost =>
+        Uri.TryCreate(PendingAuthorizationUri, UriKind.Absolute, out var pending) ? pending.IdnHost : null;
+
     internal DysonCustomMcpServerStatus WithNote(string? note) => Copy(note: note, setNote: true);
+
+    internal DysonCustomMcpServerStatus WithAuthorizationServerHost(string? host) => Copy(note: null, setNote: false, authorizationServerHost: host);
 
     /// <summary>Overlays the live sign-in state (authorizing / last sign-in error / needs a pasted client id).</summary>
     internal DysonCustomMcpServerStatus WithAuthUi(DysonMcpAuthUi ui) => new()
@@ -82,7 +88,7 @@ public sealed class DysonCustomMcpServerStatus
         AuthorizationServerHost = AuthorizationServerHost,
     };
 
-    private DysonCustomMcpServerStatus Copy(string? note, bool setNote) => new()
+    private DysonCustomMcpServerStatus Copy(string? note, bool setNote, string? authorizationServerHost = null) => new()
     {
         ServerId = ServerId,
         Transport = Transport,
@@ -99,6 +105,6 @@ public sealed class DysonCustomMcpServerStatus
         NeedsClientId = NeedsClientId,
         HasCredential = HasCredential,
         EndpointHost = EndpointHost,
-        AuthorizationServerHost = AuthorizationServerHost,
+        AuthorizationServerHost = authorizationServerHost ?? AuthorizationServerHost,
     };
 }

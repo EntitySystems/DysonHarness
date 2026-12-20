@@ -30,6 +30,15 @@
         {
             <div class="mcp-signin__panel" tabindex="-1" role="group" aria-label="Signing in to @Status.ServerId" @ref="_panelEl">
                 <p class="mcp-signin__lead">Finish signing in in your browser.</p>
+                @if (PendingHost is { } pendingHost)
+                {
+                    @* SR N2: the host the browser was actually sent to, in punycode, so a look-alike stays visible. *@
+                    <p class="mcp-signin__hosts" title="Your browser was sent to @pendingHost">
+                        <span>Signing in at</span>
+                        <span class="mono mcp-signin__host">@pendingHost</span>
+                        <span class="sr-only">. Your browser was sent to this host. Check that it matches the sign-in page.</span>
+                    </p>
+                }
                 <div class="btn-row">
                     <button type="button"
                             class="btn btn-sm"
@@ -180,6 +189,12 @@
 
     private string? PendingUri =>
         string.IsNullOrWhiteSpace(Status.PendingAuthorizationUri) ? null : Status.PendingAuthorizationUri;
+
+    // IdnHost: punycode for internationalized names, so a look-alike Unicode host cannot pass as the real one.
+    private string? PendingHost =>
+        PendingUri is { } uri && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IdnHost.Length > 0
+            ? parsed.IdnHost
+            : null;
 
     private string? EndpointHost =>
         string.IsNullOrWhiteSpace(Status.EndpointHost) ? null : Status.EndpointHost;

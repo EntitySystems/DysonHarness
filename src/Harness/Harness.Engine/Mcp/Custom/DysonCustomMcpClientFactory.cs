@@ -107,7 +107,8 @@ public static class DysonCustomMcpClientFactory
                 {
                     transport = new HttpClientTransport(
                         transportOptions,
-                        new HttpClient(overrideHandler, disposeHandler: false),
+                        // The OAuth gate owns the sockets handler it created (the tests' fake underneath is never disposed).
+                        new HttpClient(overrideHandler, disposeHandler: overrideHandler is DysonMcpOAuthGateHandler),
                         loggerFactory: null,
                         ownsHttpClient: true);
                 }

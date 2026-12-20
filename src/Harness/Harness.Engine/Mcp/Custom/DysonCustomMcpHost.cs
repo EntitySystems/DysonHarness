@@ -140,6 +140,22 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
             RaiseChanged();
     }
 
+    /// <summary>Records the authorization server host a pre-flight just saw, so the UI shows the host the next click would trust.</summary>
+    internal void SetAuthorizationServerHost(string serverId, string authorizationServerHost)
+    {
+        lock (_gate)
+        {
+            if (_servers.TryGetValue(serverId, out var slot))
+                slot.AuthorizationServerHost = authorizationServerHost;
+            var i = _statuses.FindIndex(s => string.Equals(s.ServerId, serverId, StringComparison.Ordinal));
+            if (i >= 0)
+                _statuses[i] = _statuses[i].WithAuthorizationServerHost(authorizationServerHost);
+        }
+
+        if (_disposed == 0)
+            RaiseChanged();
+    }
+
     // The silent handler of a live client fired (a refresh failed, or the token was revoked): the next call says so
     // and the refresh below reconnects the slot, which then lands in NeedsAuthorization.
     private void OnLiveClientNeedsAuth(string serverId)
@@ -1061,7 +1077,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
                 AuthorizedUntilUtc = state == DysonCustomMcpServerConnectionState.Connected ? slot?.AuthorizedUntilUtc : null,
                 HasCredential = slot?.HasCredential == true,
                 EndpointHost = config.Transport != DysonCustomMcpTransportKind.Stdio && Uri.TryCreate(config.Url, UriKind.Absolute, out var endpointUri)
-                    ? endpointUri.Host
+                    ? endpointUri.IdnHost
                     : null,
                 AuthorizationServerHost = slot?.AuthorizationServerHost,
             });
@@ -1147,7 +1163,7 @@ public sealed class DysonCustomMcpHost : IAsyncDisposable
         public bool NeedsAuth { get; set; }
         public DateTime? AuthorizedUntilUtc { get; init; }
         public bool HasCredential { get; init; }
-        public string? AuthorizationServerHost { get; init; }
+        public string? AuthorizationServerHost { get; set; }
         public string? LastError { get; set; }
         public List<DysonMcpTool> CatalogTools { get; init; } = [];
     }

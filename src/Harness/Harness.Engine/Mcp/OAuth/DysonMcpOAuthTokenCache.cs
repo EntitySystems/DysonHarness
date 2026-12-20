@@ -44,7 +44,8 @@ public sealed class DysonMcpOAuthTokenCache : ITokenCache
         string subjectId,
         Guid workDirectoryId,
         string serverId,
-        string resourceUri)
+        string resourceUri,
+        bool startEmpty = false)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _protector = protector ?? throw new ArgumentNullException(nameof(protector));
@@ -57,6 +58,8 @@ public sealed class DysonMcpOAuthTokenCache : ITokenCache
         _serverId = serverId;
         _resourceUri = resourceUri;
         _scope = string.Create(CultureInfo.InvariantCulture, $"{subjectId}|{workDirectoryId:D}|{serverId}|{resourceUri}");
+        // A sign-in in progress: the SDK must see no tokens (or it reuses them), while the stored row stays until a store replaces it.
+        _loaded = startEmpty;
     }
 
     /// <summary>Raised after tokens were stored (the SDK completed a sign-in or a refresh).</summary>

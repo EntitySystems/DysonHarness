@@ -17,7 +17,8 @@ public sealed record DysonLoopbackOAuthResult(bool Ok, string? Code, string? Sta
 /// Hardened for a hostile local process: exclusive port use, a 10 s read timeout per connection, request line plus
 /// headers capped at 8 KiB, at most 8 concurrent handlers, and every handler is cancelled on dispose.
 /// When <see cref="ExpectedState"/> is set only a request carrying that exact <c>state</c> (success or error) completes
-/// the wait; anything else gets a 400 and the listener keeps waiting.
+/// the wait; anything else gets a 400 and the listener keeps waiting. With <see cref="RequireState"/> a request is refused
+/// the same way while <see cref="ExpectedState"/> is still null (a forged request that wins the race to the first state).
 /// <see cref="Start"/> must be called off the Blazor circuit.
 /// </summary>
 public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
@@ -66,6 +67,9 @@ public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
         get => _expectedState;
         set => _expectedState = value;
     }
+
+    /// <summary>True = every request is refused (400) until <see cref="ExpectedState"/> is set. Default false (the caller validates state itself).</summary>
+    public bool RequireState { get; init; }
 
     /// <summary>Bind and start accepting. Call from <c>Task.Run</c>, not the circuit.</summary>
     public Result<bool, string> Start()
@@ -123,8 +127,10 @@ public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
         {
             try
             {
-                // No other process may share this port (SO_EXCLUSIVEADDRUSE); not every OS supports the option.
-                listener.ExclusiveAddressUse = true;
+                // No other process may share this port (SO_EXCLUSIVEADDRUSE). Windows only: elsewhere the option is a no-op or
+                // blocks a quick rebind (SO_REUSEADDR semantics differ).
+                if (OperatingSystem.IsWindows())
+                    listener.ExclusiveAddressUse = true;
             }
             catch (Exception ex) when (ex is SocketException or InvalidOperationException or PlatformNotSupportedException)
             {
@@ -140,7 +146,7 @@ public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
         }
     }
 
-    [GeneratedRegex("^[a-z_]{1,40}$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[a-z_]{1,40}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex SafeErrorPattern();
 
     /// <summary>An <c>error</c> value from a redirect is shown only when it is an RFC 6749 style token; otherwise <c>unknown</c>.</summary>
@@ -214,7 +220,18 @@ public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
             // Keeps answering (410 once done) until disposed, so a late browser request never hangs.
             while (!cancellationToken.IsCancellationRequested)
             {
-                var client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                TcpClient client;
+                try
+                {
+                    client = await listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (SocketException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // One failed accept (e.g. a connection reset before it was taken) must not end the listener.
+                    await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
                 if (!_handlers.Wait(0))
                 {
                     client.Dispose(); // a flood of connections: refuse instead of queueing
@@ -257,7 +274,8 @@ public sealed partial class DysonLoopbackOAuthCallback : IAsyncDisposable
                 {
                     await WriteAsync(stream, "404 Not Found", Page("Not found", "")).ConfigureAwait(false);
                 }
-                else if (expected is not null && !string.Equals(result.State, expected, StringComparison.Ordinal))
+                else if ((expected is null && RequireState)
+                    || (expected is not null && !string.Equals(result.State, expected, StringComparison.Ordinal)))
                 {
                     // Not our transaction (a stray or forged request): refuse and keep waiting for the real one.
                     await WriteAsync(stream, "400 Bad Request", Page("Sign-in failed", "This request does not belong to the sign-in in progress.")).ConfigureAwait(false);

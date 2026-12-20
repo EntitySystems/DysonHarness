@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -178,7 +179,7 @@ public sealed class DysonMcpOAuthService
         ApplyScopes(options, oauth);
 
         var connected = await DysonCustomMcpClientFactory
-            .ConnectAsync(config, workRoot, options, HttpHandler?.Invoke(), null, cancellationToken)
+            .ConnectAsync(config, workRoot, options, NewGate(endpointLoopback), null, cancellationToken)
             .ConfigureAwait(false);
         live = true;
         if (connected.IsError)
@@ -219,7 +220,11 @@ public sealed class DysonMcpOAuthService
     {
         foreach (var server in servers)
         {
-            if (UrlAllowed(server, endpointLoopback) && (pinned is null || string.Equals(Normalize(server.AbsoluteUri), pinned, StringComparison.Ordinal)))
+            // The pin is the issuer text as the PRM wrote it (OriginalString); a pin the SDK recorded may be its canonical form, so both match.
+            if (UrlAllowed(server, endpointLoopback)
+                && (pinned is null
+                    || string.Equals(Normalize(server.OriginalString), pinned, StringComparison.Ordinal)
+                    || string.Equals(Normalize(server.AbsoluteUri), pinned, StringComparison.Ordinal)))
                 return server;
         }
 
@@ -228,8 +233,9 @@ public sealed class DysonMcpOAuthService
 
     private static string Normalize(string? issuer) => (issuer ?? "").TrimEnd('/');
 
-    private static string? HostOf(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : null;
+    /// <summary>Punycode host (<see cref="Uri.IdnHost"/>), so a look-alike Unicode host is shown as what it really is.</summary>
+    internal static string? HostOf(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.IdnHost : null;
 
     /// <summary>DCR client of an issuer; the issuer is keyed with or without a trailing slash depending on who wrote it.</summary>
     private async Task<DysonMcpOAuthClientRegistration?> GetClientAsync(string issuer, CancellationToken cancellationToken)
@@ -256,15 +262,35 @@ public sealed class DysonMcpOAuthService
         return Result<Uri, string>.AsValue(endpoint);
     }
 
-    /// <summary>Strips response bodies and caps the length: SDK messages can carry the server's reply text.</summary>
+    // The SDK's own texts for a metadata document without PKCE S256 (its long text would be cut before the useful part).
+    private const string SdkNoPkceMethods = "does not include 'code_challenge_methods_supported'";
+    private const string SdkNoPkceS256 = "does not advertise required PKCE method 'S256'";
+
+    // "... failed with status 400 (BadRequest). <body>" / "... failed with status 400: <body>": keep the status, drop what follows.
+    private static readonly Regex FailedWithStatus = new(
+        "failed with status\\s+\\d{3}(\\s*\\([A-Za-z]+\\))?", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Strips response bodies (cut at <c>Response body:</c> and after <c>failed with status N</c>, whatever the content type),
+    /// bidi / control characters, and caps the length: SDK messages can carry the server's reply text.
+    /// </summary>
     internal static string SanitizeMessage(string? message)
     {
         var text = (message ?? "").Trim();
-        if (text.Contains("S256", StringComparison.Ordinal) || text.Contains("PKCE", StringComparison.OrdinalIgnoreCase))
-            return NoS256Message; // the SDK's own PKCE refusal: its long text would be cut before the useful part
+        if (text.Contains(SdkNoPkceMethods, StringComparison.Ordinal) || text.Contains(SdkNoPkceS256, StringComparison.Ordinal))
+            return NoS256Message;
+        var body = text.IndexOf("Response body:", StringComparison.OrdinalIgnoreCase);
+        if (body >= 0)
+            text = text[..body];
+        var status = FailedWithStatus.Match(text);
+        if (status.Success)
+            text = text[..(status.Index + status.Length)];
         var cut = text.IndexOfAny(['\r', '\n', '{', '<']);
         if (cut >= 0)
-            text = text[..cut].TrimEnd(' ', ':', '-');
+            text = text[..cut];
+        text = string.Concat(text.Where(c => !char.IsControl(c)
+            && CharUnicodeInfo.GetUnicodeCategory(c) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)))
+            .Trim().TrimEnd(' ', ':', '-');
         if (text.Length > 200)
             text = text[..200];
         return text.Length == 0 ? "Sign-in failed." : text;
@@ -332,17 +358,24 @@ public sealed class DysonMcpOAuthService
 
             var pinnedIssuer = Normalize(pre.Value.Issuer);
 
-            var cache = NewCache(host.WorkDirectoryId, config.ServerId, ResourceOf(endpoint));
-            // A fresh sign-in replaces any stale credential (its refresh token is what failed or is being replaced).
-            var cleared = await cache.DeleteAsync(linked.Token).ConfigureAwait(false);
-            if (cleared.IsError)
+            // The host the user saw may not be the one asked now (a changed PRM): never open a browser for a server they did not see.
+            var newHost = HostOf(pre.Value.Issuer);
+            var shownHost = host.GetStatuses().FirstOrDefault(s => string.Equals(s.ServerId, config.ServerId, StringComparison.Ordinal))?.AuthorizationServerHost;
+            if (shownHost is not null && newHost is not null && !string.Equals(shownHost, newHost, StringComparison.OrdinalIgnoreCase))
             {
-                failure = cleared.Error;
+                host.SetAuthorizationServerHost(config.ServerId, newHost);
+                failure = $"The sign-in server changed to {newHost}. Check it and click Sign in again.";
                 return VoidResult<string>.AsError(failure);
             }
 
+            // The old credential stays until the new tokens are stored (an upsert replaces the row): a failed or cancelled sign-in
+            // loses nothing. The SDK still starts from an empty cache, or it would reuse the old token instead of signing in.
+            var cache = NewCache(host.WorkDirectoryId, config.ServerId, ResourceOf(endpoint), startEmpty: true);
+
             for (var attempt = 0; attempt < 2; attempt++)
             {
+                pending.RedirectUri = null; // a paste for the previous attempt's redirect must not be accepted
+                pending.AuthorizationUri = null;
                 var prepared = await PrepareAttemptAsync(config, pre.Value, linked.Token).ConfigureAwait(false);
                 if (prepared.IsError)
                 {
@@ -381,7 +414,7 @@ public sealed class DysonMcpOAuthService
                 try
                 {
                     var connected = await DysonCustomMcpClientFactory
-                        .ConnectAsync(config, host.WorkRoot, options, HttpHandler?.Invoke(), SignInTimeout + TimeSpan.FromMinutes(1), linked.Token)
+                        .ConnectAsync(config, host.WorkRoot, options, NewGate(endpointLoopback), SignInTimeout + TimeSpan.FromMinutes(1), linked.Token)
                         .ConfigureAwait(false);
                     if (connected.IsSuccess)
                         client = connected.Value;
@@ -416,8 +449,9 @@ public sealed class DysonMcpOAuthService
                     return VoidResult<string>.Success;
                 }
 
-                error = pending.Reason ?? SanitizeMessage(error ?? "Sign-in failed.");
-                if (attempt == 0 && run.UsedStoredDcrClient && pending.Reason is null && IsInvalidClient(error))
+                var raw = error ?? "Sign-in failed."; // the AS's invalid_client lives in the body that SanitizeMessage cuts
+                error = pending.Reason ?? SanitizeMessage(raw);
+                if (attempt == 0 && run.UsedStoredDcrClient && pending.Reason is null && IsInvalidClient(raw))
                 {
                     // The AS forgot our registered client: forget it too and register once more.
                     var forgotten = await DeleteClientAsync(pre.Value.Issuer ?? "", CancellationToken.None).ConfigureAwait(false);
@@ -507,6 +541,8 @@ public sealed class DysonMcpOAuthService
     {
         if (!_pending.TryGetValue((workDirectoryId, serverId), out var pending) || pending.Callback is null || pending.RedirectUri is null)
             return VoidResult<string>.AsError("No sign-in is waiting for a redirect.");
+        if (pending.Callback.ExpectedState is null)
+            return VoidResult<string>.AsError("The sign-in is not ready for a redirect yet.");
         if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var pasted)
             || !Uri.TryCreate(pending.RedirectUri, UriKind.Absolute, out var expected))
             return VoidResult<string>.AsError("That is not a redirect URL.");
@@ -516,7 +552,7 @@ public sealed class DysonMcpOAuthService
             return VoidResult<string>.AsError("That URL is not this sign-in's redirect (check the address starts with " + expected.GetLeftPart(UriPartial.Path) + ").");
 
         var parsed = DysonLoopbackOAuthCallback.ParseQuery(pasted.Query);
-        if (pending.Callback.ExpectedState is { } expectedState && !string.Equals(parsed.State, expectedState, StringComparison.Ordinal))
+        if (!string.Equals(parsed.State, pending.Callback.ExpectedState, StringComparison.Ordinal))
             return VoidResult<string>.AsError("That URL does not belong to this sign-in (state mismatch).");
         return pending.Callback.Complete(parsed)
             ? VoidResult<string>.Success
@@ -621,14 +657,14 @@ public sealed class DysonMcpOAuthService
     /// <summary>Binds 127.0.0.1:{port} (0 = ephemeral). When nothing binds, returns a paste-only callback and port 0.</summary>
     private static (DysonLoopbackOAuthCallback Callback, int Port) BindCallback(int port)
     {
-        var cb = new DysonLoopbackOAuthCallback(port, DysonMcpOAuthDefaults.CallbackPath, "MCP");
+        var cb = new DysonLoopbackOAuthCallback(port, DysonMcpOAuthDefaults.CallbackPath, "MCP") { RequireState = true };
         if (cb.Start().IsSuccess)
             return (cb, cb.BoundPort);
 
         // Paste-back only: same wait/complete channel, no listener.
         return (new DysonLoopbackOAuthCallback(
             () => Result<System.Net.Sockets.TcpListener, string>.AsError("no listener"),
-            DysonMcpOAuthDefaults.CallbackPath, "MCP"), 0);
+            DysonMcpOAuthDefaults.CallbackPath, "MCP") { RequireState = true }, 0);
     }
 
     private async Task PersistRegistrationAsync(
@@ -844,10 +880,23 @@ public sealed class DysonMcpOAuthService
     /// Metadata, authorization and revocation URLs: pass the shared SSRF check and be https. http to a loopback host is
     /// allowed only when the MCP endpoint itself is loopback (a local dev server and its own authorization server).
     /// </summary>
-    private static bool UrlAllowed(Uri uri, bool endpointLoopback) =>
+    internal static bool UrlAllowed(Uri uri, bool endpointLoopback) =>
         SearchHttp.ValidateUrlAllowingLocal(uri.AbsoluteUri).IsSuccess
         && (uri.Scheme == Uri.UriSchemeHttps
             || (endpointLoopback && uri.Scheme == Uri.UriSchemeHttp && DysonCustomMcpConfigLoader.IsLoopbackEndpoint(uri)));
+
+    /// <summary>
+    /// The SDK transport's handler for an OAuth connect: <see cref="DysonMcpOAuthGateHandler"/> over the sockets handler (no
+    /// auto-redirect), or over the test handler, so tests prove the gate. The transport disposes the gate; the test handler is not disposed.
+    /// </summary>
+    private DysonMcpOAuthGateHandler NewGate(bool endpointLoopback)
+    {
+        var inner = HttpHandler?.Invoke();
+        return new DysonMcpOAuthGateHandler(
+            inner ?? new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(10) },
+            endpointLoopback,
+            ownsInner: inner is null);
+    }
 
     private HttpClient NewHttpClient()
     {
@@ -926,7 +975,7 @@ public sealed class DysonMcpOAuthService
         var asHost = HostOf(credential.Tokens.AuthorizationServer);
         if (asHost is null
             || !string.Equals(asHost, HostOf(rowAuthorizationServer), StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(asHost, endpoint.Host, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(asHost, endpoint.IdnHost, StringComparison.OrdinalIgnoreCase))
             return SignedOutLocally;
 
         try
@@ -1012,8 +1061,8 @@ public sealed class DysonMcpOAuthService
 
     private static string NoClientPrefix(string serverId) => $"{serverId} can't sign in automatically:";
 
-    private DysonMcpOAuthTokenCache NewCache(Guid workDirectoryId, string serverId, string resourceUri) =>
-        new(_repository, _protector, _subjectId, workDirectoryId, serverId, resourceUri);
+    private DysonMcpOAuthTokenCache NewCache(Guid workDirectoryId, string serverId, string resourceUri, bool startEmpty = false) =>
+        new(_repository, _protector, _subjectId, workDirectoryId, serverId, resourceUri, startEmpty);
 
     private static string ResourceOf(Uri endpoint) => endpoint.AbsoluteUri;
 
