@@ -1,0 +1,8 @@
+{
+  "id": 14,
+  "title": "Plan A: mobile Meta session header and side panel",
+  "status": "Building",
+  "updatedUtc": "2026-12-06T09:40:12.5310000Z",
+  "buildAgentId": "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+  "markdown": "# Plan A: mobile Meta session header and side panel\n\n## Goal\n\n1. The conversation top bar shows **Meta - {workspace name}**.\n2. A side panel lists the Meta root's agents and the work directory's plans.\n\n## Slices\n\n- P1: contract and docs\n- P2: typed roster\n- P3: facade, feed and hub\n"
+}

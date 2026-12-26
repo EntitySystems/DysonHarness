@@ -9,6 +9,7 @@ public static class DysonSessionInactiveDelete
         status is DysonSessionStatus.Completed
             or DysonSessionStatus.Stopped
             or DysonSessionStatus.Failed
+            or DysonSessionStatus.Blocked
             or DysonSessionStatus.Interrupted;
 
     public static IReadOnlyList<Guid> SelectDeletableRootIds(
@@ -24,6 +25,13 @@ public static class DysonSessionInactiveDelete
         List<Guid>? deletable = null;
         foreach (var root in children[null])
         {
+            if (root.HasWorktree)
+                continue;
+
+            if (DysonSessionPolicy.IsMetaAgent(root.AgentMode)
+                || DysonSessionPolicy.IsVoiceSidecar(root.AgentMode))
+                continue;
+
             if (SubtreeHasLive(root, children, liveActiveIds))
                 continue;
 

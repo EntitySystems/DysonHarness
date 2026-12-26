@@ -79,6 +79,8 @@ Config key `DysonHosting:Mode` = `Local` | `Cloud` (default **Local**).
 
 Cloud keeps `CircuitOptions.DetailedErrors` off. `dyson.log` is still a single machine file next to that host’s `dyson.db` (not tenant-split); see [models.md](models.md#platform-paths-dysonapppaths).
 
+**Remote device access is disabled in Cloud.** The LAN remote-access server ([docs/remote/README.md](../remote/README.md)) is a local-desktop feature: `DysonRemoteAccessHost` is registered only when `DysonHosting:Mode` is `Local`, the Settings → Remote access NavLink is hidden and the page redirects in Cloud, and all its rows (`remote_devices`, `remote_pairing_requests`) use `DysonSubjects.Local`.
+
 ## User-binding intent (not implemented)
 
 Later:
@@ -108,6 +110,10 @@ Ship stubs now:
 **Not in scope yet:** role assignment UI, admin UI, claims-based evaluator, auth integration.
 
 `IDysonSubjectContext` carries `SubjectId` only today; future work may add roles / user id on the same context or a sibling `IDysonPrincipal`.
+
+## MCP OAuth in Cloud
+
+Remote MCP sign-in ([engine README](../engine/README.md#mcp-access)) is **not available in Cloud yet**: the server's `127.0.0.1` is not the user's machine, so a loopback callback cannot receive the browser redirect, and a custom MCP host is shared by work-directory id across subjects while tokens are per subject. In Cloud mode `DysonMcpOAuthService` skips the SDK OAuth path, uses no stored tokens, reports `MCP sign-in is not available in cloud mode yet` on a 401 and refuses `AuthorizeAsync` with the same message. Credential rows (`mcp_oauth_credentials`, `mcp_oauth_clients`, [models.md](models.md#mcp-oauth-credentials-mcp_oauth_credentials-mcp_oauth_clients)) already carry `SubjectId`, so a later Cloud sign-in (paste-back or an HTTPS callback route on the cloud host) stays per subject.
 
 ## Related
 

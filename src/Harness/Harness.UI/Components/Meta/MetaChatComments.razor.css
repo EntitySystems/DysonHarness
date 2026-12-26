@@ -1,0 +1,75 @@
+/* Anchored bottom-left of .meta-chat (position: relative), just above the composer, aligned with its left edge.
+   Width: half the 880px column (max 28rem) and never past the left edge of the scroll-to-latest button
+   (same right inset as .meta-chat-feed__jump: 36px wide + gap), so it cannot overlap it collapsed or expanded. */
+.meta-chat-comments {
+  --dock-left: max(0px, calc((100% - 880px) / 2));
+  --dock-right: max(var(--sp-5), calc((100% - 880px) / 2));
+  position: absolute;
+  left: var(--dock-left);
+  bottom: var(--sp-3);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: min(28rem, calc((100% - 2 * var(--dock-left)) / 2));
+  max-width: calc(100% - var(--dock-left) - var(--dock-right) - 36px - var(--sp-3));
+  pointer-events: none; /* only the cards take the pointer: the feed and jump button stay clickable */
+}
+
+.meta-chat-comments > ::deep .pcd,
+.meta-chat-comments__editor {
+  pointer-events: auto;
+}
+
+.meta-chat-comments__editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+}
+
+.meta-chat-comments__title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.meta-chat-comments__quote {
+  margin: 0;
+  padding: 2px var(--sp-2);
+  border-left: 2px solid var(--accent-border);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-chat-comments__textarea {
+  width: 100%;
+  min-height: 64px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.meta-chat-comments__textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.meta-chat-comments__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

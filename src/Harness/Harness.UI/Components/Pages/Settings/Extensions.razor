@@ -1,0 +1,348 @@
+@page "/settings/extensions"
+@layout SettingsLayout
+@implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
+@using Harness.UI.Components.Extensions
+@using Harness.UI.Services
+@inject IServiceProvider Services
+@inject ConfirmDialogService Confirm
+
+<PageTitle>Extensions — Settings</PageTitle>
+
+<div class="settings-page ext-page">
+    <h1 class="settings-page__title">Extensions</h1>
+
+    @if (_service is null || _stores is null)
+    {
+        <p class="settings-page__copy">Extensions are not available in cloud hosting.</p>
+    }
+    else
+    {
+        <p class="settings-page__copy">
+            Optional tools that run next to Dyson. Each extension installs into Dyson's app data and can be turned on per work directory.
+        </p>
+
+        @foreach (var view in _service.GetExtensions())
+        {
+            var v = view;
+            var id = v.Info.Id;
+            var busy = _busy.Contains(id);
+            var installed = v.InstallState.Installed;
+            var unsupported = v.Info.Support == DysonExtensionPlatformSupport.Unsupported;
+            var enabledShown = busy && _pendingEnabled.TryGetValue(id, out var pending) ? pending : v.Enabled;
+            <article class="panel settings-page__panel ext-card" aria-labelledby="ext-@(id)-title">
+                <header class="ext-card__header">
+                    <h2 id="ext-@(id)-title" class="ext-card__name">@v.Info.DisplayName</h2>
+                    @if (v.Info.IsPreview)
+                    {
+                        <span class="badge ext-card__preview">Preview</span>
+                    }
+                    <span class="ext-card__version mono">@v.Info.PinnedVersion</span>
+                </header>
+
+                <p class="ext-card__desc">@v.Info.Description</p>
+
+                <ul class="ext-card__meta">
+                    <li><a href="@v.Info.HomepageUrl" target="_blank" rel="noopener">Homepage</a></li>
+                    <li>License: @v.Info.License</li>
+                </ul>
+
+                @if (v.Info.Support != DysonExtensionPlatformSupport.Supported)
+                {
+                    <p id="ext-@(id)-support" class="ext-card__hint">
+                        @(v.Info.SupportNote ?? (unsupported ? "Not available on this platform." : "Runs under emulation on this platform."))
+                    </p>
+                }
+
+                @if (id == "gortex")
+                {
+                    <p class="ext-card__hint">
+                        Gortex runs one background service for all enabled work directories, plus a lightweight connection per work directory.
+                        While indexing, the service uses about 1 GB of memory or more per medium repository, and its index takes about 0.7 GB or more of disk per repository.
+                    </p>
+                }
+
+                <p class="ext-card__state" role="status">@StateText(v)</p>
+
+                @if (!string.IsNullOrEmpty(v.InstallState.Error))
+                {
+                    <p class="ext-card__error" role="alert">@v.InstallState.Error</p>
+                }
+                @if (!string.IsNullOrEmpty(v.Error))
+                {
+                    <p class="ext-card__error" role="alert">@v.Error</p>
+                }
+                @if (_errors.TryGetValue(id, out var actionError))
+                {
+                    <p class="ext-card__error" role="alert">@actionError</p>
+                }
+
+                @if (v.Installing)
+                {
+                    var step = v.InstallProgress?.Step ?? DysonExtensionInstallStep.Preparing;
+                    var download = v.InstallProgress?.Download;
+                    <div class="ext-progress-block">
+                        @if (step == DysonExtensionInstallStep.Downloading)
+                        {
+                            if (download?.Fraction is double fraction)
+                            {
+                                <progress class="ext-progress" max="1" value="@fraction" aria-label="Downloading @v.Info.DisplayName"></progress>
+                            }
+                            else
+                            {
+                                <progress class="ext-progress" aria-label="Downloading @v.Info.DisplayName"></progress>
+                            }
+                            <span class="ext-card__hint">@(download is null ? "Starting download…" : FormatProgress(download))</span>
+                        }
+                        <div class="ext-progress-block__row">
+                            @if (step != DysonExtensionInstallStep.Downloading)
+                            {
+                                <span class="ext-spinner" aria-hidden="true"></span>
+                            }
+                            <span role="status">@StepLabel(step, v.Info.DisplayName)</span>
+                            <button type="button" class="btn btn-ghost" @onclick="() => _service!.CancelInstall(id)">Cancel</button>
+                        </div>
+                    </div>
+                }
+                else if (!installed)
+                {
+                    <div class="ext-card__actions">
+                        <button type="button"
+                                class="btn btn-primary"
+                                disabled="@(unsupported || busy)"
+                                aria-describedby="@(unsupported ? $"ext-{id}-support" : null)"
+                                @onclick="() => StartInstall(id)">
+                            Install
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <label class="checkbox-row ext-card__toggle">
+                        <input type="checkbox"
+                               checked="@enabledShown"
+                               disabled="@busy"
+                               @onchange="e => OnEnabledChangedAsync(id, e)" />
+                        <span>Enable @v.Info.DisplayName</span>
+                        @if (busy)
+                        {
+                            <span class="ext-spinner" aria-hidden="true"></span>
+                            <span class="ext-card__hint">Saving…</span>
+                        }
+                    </label>
+
+                    @if (v.Enabled)
+                    {
+                        var (icon, text, cls) = DaemonChip(v.Runtime.DaemonState);
+                        <p class="ext-card__daemon">
+                            <span class="ext-status @cls">
+                                @if (v.Runtime.DaemonState == DysonExtensionDaemonState.Starting)
+                                {
+                                    <span class="ext-spinner" aria-hidden="true"></span>
+                                }
+                                else
+                                {
+                                    <span class="ext-status__icon" aria-hidden="true">@icon</span>
+                                }
+                                <span>Background service: @text</span>
+                            </span>
+                            <span class="ext-card__hint">
+                                Running in @v.RunningWorkdirCount work @(v.RunningWorkdirCount == 1 ? "directory" : "directories") · @v.ToolCount tools
+                            </span>
+                        </p>
+                        @if (!string.IsNullOrEmpty(v.Runtime.DaemonError))
+                        {
+                            <p class="ext-card__error" role="alert">@v.Runtime.DaemonError</p>
+                        }
+                    }
+
+                    <div class="ext-card__actions">
+                        <button type="button" class="btn" disabled="@busy" @onclick="() => OpenConfigureAsync(v)">Configure</button>
+                        <button type="button"
+                                class="btn btn-primary"
+                                disabled="@(busy || !v.Enabled)"
+                                aria-describedby="@(v.Enabled ? null : $"ext-{id}-wd-hint")"
+                                @onclick="() => OpenWorkdirsAsync(v)">
+                            Work directories
+                        </button>
+                        @if (v.InstallState.UpdateAvailable)
+                        {
+                            <button type="button" class="btn" disabled="@busy" @onclick="() => StartInstall(id)">Update</button>
+                        }
+                        <button type="button" class="btn btn-ghost ext-card__danger" disabled="@busy" @onclick="() => UninstallAsync(v)">Uninstall</button>
+                    </div>
+                    @if (!v.Enabled)
+                    {
+                        <p id="ext-@(id)-wd-hint" class="ext-card__hint">Enable @v.Info.DisplayName first.</p>
+                    }
+                }
+            </article>
+        }
+
+        <ExtensionConfigureModal @ref="_configure" Service="_service" Stores="_stores" />
+        <ExtensionWorkdirsModal @ref="_workdirs" Service="_service" Stores="_stores" />
+    }
+</div>
+
+@code {
+    private DysonExtensionService? _service;
+    private DysonExtensionStores? _stores;
+    private readonly HashSet<string> _busy = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _pendingEnabled = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _errors = new(StringComparer.Ordinal);
+    private ExtensionConfigureModal? _configure;
+    private ExtensionWorkdirsModal? _workdirs;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        // Cloud does not register the service (plan 558 §10).
+        _service = Services.GetService<DysonExtensionService>();
+        if (_service is null)
+            return;
+
+        _stores = new DysonExtensionStores(
+            Services.GetRequiredService<IDysonSubjectSettingsRepository>(),
+            Services.GetRequiredService<IDysonWorkDirectoryRepository>(),
+            Services.GetRequiredService<IDysonWorkDirectoryConfigurationRepository>());
+        _service.Changed += OnServiceChanged;
+    }
+
+    /// <summary>Install progress, state and runtime changes; fires on any thread.</summary>
+    private void OnServiceChanged()
+    {
+        if (!_disposed)
+            _ = RenderSafeAsync();
+    }
+
+    private async Task RenderSafeAsync()
+    {
+        try
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            // circuit gone
+        }
+    }
+
+    private void StartInstall(string id)
+    {
+        _errors.Remove(id);
+        var started = _service!.StartInstall(id);
+        if (started.IsError)
+            _errors[id] = started.Error;
+    }
+
+    private async Task OnEnabledChangedAsync(string id, ChangeEventArgs e)
+    {
+        var enabled = e.Value is bool b
+            ? b
+            : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        _pendingEnabled[id] = enabled;
+        await RunAsync(id, () => _service!.SetEnabledAsync(id, enabled, _stores!, CancellationToken.None));
+        _pendingEnabled.Remove(id);
+    }
+
+    private async Task UninstallAsync(DysonExtensionView v)
+    {
+        var name = v.Info.DisplayName;
+        var confirmed = await Confirm.ConfirmAsync(
+            $"Uninstall {name}?",
+            $"Running {name} servers stop in every work directory and its local indexes are deleted. Your settings and work-directory choices are kept.",
+            confirmLabel: "Uninstall",
+            danger: true);
+        if (!confirmed || _disposed)
+            return;
+
+        await RunAsync(v.Info.Id, () => _service!.UninstallAsync(v.Info.Id, _stores!, CancellationToken.None));
+    }
+
+    private async Task RunAsync(string id, Func<Task<VoidResult<string>>> action)
+    {
+        if (!_busy.Add(id))
+            return;
+        _errors.Remove(id);
+        try
+        {
+            var result = await action();
+            if (result.IsError && !_disposed)
+                _errors[id] = result.Error;
+        }
+        finally
+        {
+            _busy.Remove(id);
+        }
+    }
+
+    private Task OpenConfigureAsync(DysonExtensionView v) => _configure?.OpenAsync(v) ?? Task.CompletedTask;
+
+    private Task OpenWorkdirsAsync(DysonExtensionView v) =>
+        _workdirs?.OpenAsync(v.Info.Id, v.Info.DisplayName) ?? Task.CompletedTask;
+
+    private static string StateText(DysonExtensionView v)
+    {
+        var state = v.InstallState;
+        var installError = v.Installing ? null : v.InstallError;
+        string? failure = installError is null
+            ? null
+            : installError == DysonVerifiedDownload.CancelledMessage
+                ? installError
+                : $"Install failed: {installError}";
+
+        if (!state.Installed)
+            return failure ?? "Not installed";
+
+        var text = state.UpdateAvailable
+            ? $"Update available (installed {state.InstalledVersion ?? "unknown"}, pinned {v.Info.PinnedVersion})"
+            : $"Installed {state.InstalledVersion ?? v.Info.PinnedVersion}";
+        return failure is null ? text : $"{text}. {failure}";
+    }
+
+    private static string StepLabel(DysonExtensionInstallStep step, string name) => step switch
+    {
+        DysonExtensionInstallStep.Preparing => "Preparing…",
+        DysonExtensionInstallStep.Downloading => $"Downloading {name}…",
+        DysonExtensionInstallStep.Verifying => "Verifying checksum…",
+        DysonExtensionInstallStep.Extracting => "Extracting…",
+        DysonExtensionInstallStep.Finalizing => "Finishing install…",
+        _ => "Working…",
+    };
+
+    private static (string Icon, string Text, string Class) DaemonChip(DysonExtensionDaemonState state) => state switch
+    {
+        DysonExtensionDaemonState.Running => ("✓", "Running", "is-ok"),
+        DysonExtensionDaemonState.Starting => ("", "Starting", "is-busy"),
+        DysonExtensionDaemonState.Error => ("!", "Error", "is-error"),
+        _ => ("○", "Stopped", "is-off"),
+    };
+
+    private static string FormatProgress(DysonDownloadProgress progress)
+    {
+        var received = FormatBytes(progress.BytesReceived);
+        if (progress.TotalBytes is long total && total > 0)
+        {
+            var percent = progress.Fraction is double fraction ? $" ({fraction * 100:0}%)" : "";
+            return $"{received} / {FormatBytes(total)}{percent}";
+        }
+
+        return received;
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024)
+            return $"{bytes} B";
+        if (bytes < 1024 * 1024)
+            return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.0} MB";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (_service is not null)
+            _service.Changed -= OnServiceChanged;
+    }
+}

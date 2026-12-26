@@ -1,0 +1,172 @@
+/* The hover Comment buttons live inside the commentable block/line: keep their label out of a selection. */
+.file-viewer-comment {
+    user-select: none;
+}
+
+/* Meta plan id pill before the title (same look as the plans list pill). */
+.file-viewer-modal__plan-id {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    background: var(--bg-3);
+    font-size: var(--fs-2xs);
+    font-weight: var(--fw-regular, 400);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    vertical-align: 1px;
+    white-space: nowrap;
+}
+
+/* Body anchors the shared pending-comments dock (bottom-left) and the selection popup. */
+.file-viewer-modal__body {
+    position: relative;
+}
+
+.file-viewer-modal__content {
+    position: relative;
+}
+
+/* Last lines can scroll clear of the collapsed dock bar. */
+.file-viewer-modal__content.has-dock {
+    padding-bottom: 3.5rem;
+}
+
+.file-viewer-dock {
+    position: absolute;
+    left: var(--sp-4);
+    bottom: var(--sp-3);
+    z-index: 3;
+    width: min(50%, 26rem);
+    pointer-events: none; /* only the dock card itself takes the pointer */
+}
+
+.file-viewer-dock ::deep .pcd {
+    pointer-events: auto;
+}
+
+/* Free-selection Comment button, placed at the selection rect (content-relative px from text-comment.js). */
+.file-viewer-selection-comment {
+    position: absolute;
+    z-index: 2;
+    padding: 3px 10px;
+    font-size: 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-full);
+    background: var(--surface-raised);
+    color: var(--accent-text);
+    box-shadow: var(--shadow-2);
+    cursor: pointer;
+}
+
+.file-viewer-selection-comment:hover {
+    background: var(--accent-soft);
+}
+
+.file-viewer-selection-comment:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring), var(--shadow-2);
+}
+
+/* Draft popup for a selection comment: no block to hang on, so it sits above the dock. */
+.file-viewer-selection-popup {
+    position: absolute;
+    left: var(--sp-4);
+    bottom: 3.5rem;
+    z-index: 4;
+    width: min(360px, calc(100% - 2 * var(--sp-4)));
+}
+
+.file-viewer-selection-popup .file-viewer-comment-popup {
+    position: static;
+    width: 100%;
+}
+
+.file-viewer-zip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.file-viewer-zip__crumbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding-bottom: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.file-viewer-zip__crumb {
+    padding: 2px 6px;
+    font: inherit;
+    color: var(--text-muted);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: color var(--motion-fast) var(--ease),
+        background var(--motion-fast) var(--ease);
+}
+
+.file-viewer-zip__crumb:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--bg-hover);
+}
+
+.file-viewer-zip__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 90px 140px;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 10px;
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    color: var(--text);
+    background: transparent;
+    border: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease);
+}
+
+.file-viewer-zip__row:hover:not(:disabled) {
+    background: var(--bg-2);
+}
+
+.file-viewer-zip__row:disabled,
+.file-viewer-zip__crumb:disabled {
+    cursor: progress;
+    opacity: 0.6;
+}
+
+.file-viewer-zip__up {
+    display: block;
+    color: var(--text-muted);
+}
+
+.file-viewer-zip__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-viewer-zip__size,
+.file-viewer-zip__date {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.file-viewer-zip__size {
+    text-align: right;
+}
+
+.file-viewer-zip__empty {
+    padding: 16px 10px;
+    font-size: 13px;
+    color: var(--text-dim);
+}

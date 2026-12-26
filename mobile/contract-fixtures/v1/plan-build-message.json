@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "name": "plain-title",
+      "planId": 12,
+      "title": "Mobile plan viewer",
+      "message": "Begin build of plan `12` (Mobile plan viewer). Call BeginBuildPlan with that planId."
+    },
+    {
+      "name": "title-is-trimmed",
+      "planId": 7,
+      "title": "  Ship it \t",
+      "message": "Begin build of plan `7` (Ship it). Call BeginBuildPlan with that planId."
+    },
+    {
+      "name": "blank-title-is-untitled",
+      "planId": 3,
+      "title": "   ",
+      "message": "Begin build of plan `3` (Untitled). Call BeginBuildPlan with that planId."
+    },
+    {
+      "name": "null-title-is-untitled",
+      "planId": 4,
+      "title": null,
+      "message": "Begin build of plan `4` (Untitled). Call BeginBuildPlan with that planId."
+    },
+    {
+      "name": "punctuation-backticks-non-ascii",
+      "planId": 21,
+      "title": "Café `résumé` (v2.0)",
+      "message": "Begin build of plan `21` (Café `résumé` (v2.0)). Call BeginBuildPlan with that planId."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "relativePath": "src/Harness/Harness.Engine/Big.cs",
+  "fileName": "Big.cs",
+  "kind": "text",
+  "contentType": "text/plain",
+  "size": 912384,
+  "modifiedUtc": "2026-12-07T08:10:00Z",
+  "text": "namespace DysonHarness;\n\npublic static class Big\n{\n",
+  "textTruncated": true,
+  "lineCount": 4
+}

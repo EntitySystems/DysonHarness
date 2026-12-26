@@ -21,6 +21,10 @@ Sentinel `DysonSubjects.Shared` (`"shared"`) is not a real subject row and must 
 
 `IDysonUsageAnalyticsRepository` appends one `usage_requests` row per successful OpenAI-compatible Completions/Responses round (`AppendAsync`, `ListAsync`, `ListByRootSessionAsync`). Current subject only; no FKs.
 
+## Remote devices
+
+`IDysonRemoteDeviceRepository` owns `remote_pairing_requests` (ticket hash only, status int, 5-minute expiry) and `remote_devices` (token id + hex SHA-256 of the secret, revoked rows kept). Current subject only. Status changes are compare-and-set (`TryTransitionPairingRequestAsync`, `TryCollectPairingRequestAsync`) so a ticket is decided and collected at most once.
+
 ## RBAC groundwork
 
 `DysonRole` / `DysonPermission` / `IDysonAccessEvaluator` are stubs. `DysonPermissiveAccessEvaluator` allows all permissions (local default + cloud interim).

@@ -1,0 +1,27 @@
+.machine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.machine-badge__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+
+.machine-badge--connected .machine-badge__dot { background: #4ade80; }
+.machine-badge--connecting .machine-badge__dot,
+.machine-badge--reconnecting .machine-badge__dot { background: #facc15; }
+.machine-badge--repairneeded .machine-badge__dot,
+.machine-badge--identitychanged .machine-badge__dot { background: #f87171; }
+.machine-badge--repairneeded,
+.machine-badge--identitychanged { color: #fca5a5; }

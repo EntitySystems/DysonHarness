@@ -1,0 +1,91 @@
+{
+  "turns": [
+    {
+      "id": "c9d0e1f2-a3b4-4c5d-8e7f-8091a2b3c4d5",
+      "kind": "SomeFutureKind",
+      "instruction": "future instruction",
+      "assistantText": "Rendered as plain text.",
+      "startedUtc": "2026-11-29T08:00:00Z",
+      "completedUtc": "2026-11-29T08:00:01Z",
+      "toolCallCount": 0,
+      "futureField": {
+        "ignored": true
+      }
+    },
+    {
+      "id": "b8c9d0e1-f2a3-4b4c-9d6e-7f8091a2b3c4",
+      "kind": "Normal",
+      "assistantText": "Which platforms should I cover?",
+      "startedUtc": "2026-11-29T08:30:00Z",
+      "completedUtc": "2026-11-29T08:30:09Z",
+      "toolCallCount": 0,
+      "question": {
+        "id": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+        "question": "Which platforms should I cover?",
+        "choices": [
+          "Android",
+          "iOS",
+          "Windows"
+        ],
+        "multiSelect": true,
+        "allowCustomAnswer": true,
+        "answer": {
+          "selected": [
+            "Android",
+            "iOS"
+          ],
+          "customText": "and a quick smoke on macOS",
+          "answeredUtc": "2026-11-29T08:31:40.5Z"
+        }
+      }
+    },
+    {
+      "id": "a7b8c9d0-e1f2-4a3b-8c5d-6e7f8091a2b3",
+      "kind": "Normal",
+      "instruction": "Pick a branch strategy",
+      "assistantText": "I need a decision before continuing.",
+      "title": "Branch strategy",
+      "startedUtc": "2026-11-29T09:00:00Z",
+      "completedUtc": "2026-11-29T09:00:12Z",
+      "toolCallCount": 2,
+      "question": {
+        "id": "11111111-2222-4333-8444-555555555555",
+        "question": "Which **branch** should I use?",
+        "choices": [
+          "dev-bleeding-edge",
+          "master"
+        ],
+        "multiSelect": false,
+        "allowCustomAnswer": true
+      }
+    },
+    {
+      "id": "d4e5f6a7-b8c9-4d0e-9f2a-3b4c5d6e7f80",
+      "kind": "Normal",
+      "instruction": "List the failing tests",
+      "assistantText": "Two tests fail:\n\n- `RetryTests.Backoff`\n- `HubTests.Reconnect`\n\nBoth are timing related.",
+      "title": "Listing failing tests",
+      "startedUtc": "2026-11-29T09:50:01.1180000Z",
+      "completedUtc": "2026-11-29T09:50:19.7340218Z",
+      "toolCallCount": 3
+    },
+    {
+      "id": "e5f6a7b8-c9d0-4e1f-8a3b-4c5d6e7f8091",
+      "kind": "Normal",
+      "instruction": "Fix them",
+      "assistantText": "Looking at RetryTests.Backoff…",
+      "title": "Fixing tests",
+      "startedUtc": "2026-11-29T09:57:30Z",
+      "toolCallCount": 1
+    },
+    {
+      "id": "f6a7b8c9-d0e1-4f2a-9b4c-5d6e7f8091a2",
+      "kind": "Normal",
+      "instruction": "Also run the full suite after",
+      "startedUtc": "2026-11-29T09:58:12.2210945Z",
+      "toolCallCount": 0,
+      "clientMessageId": "3f6a1c2e-8b4d-4f7a-9e05-c1d2b3a4f5e6"
+    }
+  ],
+  "hasMore": true
+}

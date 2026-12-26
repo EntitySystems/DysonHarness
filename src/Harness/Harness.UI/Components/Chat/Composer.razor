@@ -3,13 +3,15 @@
 @using Harness.UI.Components.Models
 @using Harness.UI.Components.Skills
 @using Harness.UI.Components.Plugins
-@using Harness.UI.Demo
+@using Harness.UI.UiHost
+@using Harness.UI.Services
 @using Microsoft.AspNetCore.Components.Forms
 @implements IAsyncDisposable
 @inject IDysonModelRepository ModelStore
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
 @inject IJSRuntime Js
+@inject ConfirmDialogService ConfirmDialog
 
 <div class="composer">
     <AskQuestionPopover Ask="Host.PendingAskUi" OnSubmit="OnAskSubmit" />
@@ -20,26 +22,25 @@
     <div @ref="_shell"
          class="composer-shell @(_dragOver ? "is-drop-target" : null)">
         <div class="composer__prompt">
-            @if (_slashOpen && _suggestions.Count > 0)
-            {
-                <div class="composer-slash" role="listbox" aria-label="Slash commands">
-                    @for (var i = 0; i < _suggestions.Count; i++)
+            <DysonTransition TItem="IReadOnlyList<ComposerSlashCommands.Suggestion>" Item="SlashSuggestions" ExitMs="90" Context="slash">
+                <div class="composer-slash dyson-pop @slash.StateClass" role="listbox" aria-label="Slash commands">
+                    @for (var i = 0; i < slash.Item.Count; i++)
                     {
-                        var suggestion = _suggestions[i];
+                        var suggestion = slash.Item[i];
                         var index = i;
                         <button type="button"
                                 class="composer-slash__item @(index == _highlight ? "is-active" : null)"
                                 role="option"
                                 aria-selected="@(index == _highlight)"
                                 @onmousedown:preventDefault="true"
-                                @onclick="() => ApplySuggestionAsync(suggestion)">
+                                @onclick="() => slash.IsExiting ? Task.CompletedTask : ApplySuggestionAsync(suggestion)">
                             <span class="composer-slash__token">@suggestion.Token</span>
                             <span class="composer-slash__desc">@suggestion.Label</span>
                         </button>
                     }
                 </div>
-            }
-            else if (Host.QueuedPrompts.Count > 0)
+            </DysonTransition>
+            @if (SlashSuggestions is null && Host.QueuedPrompts.Count > 0)
             {
                 var queueCount = Host.QueuedPrompts.Count;
                 <div class="composer-queue" aria-label="Queued prompts">
@@ -167,6 +168,12 @@
                             @onclick="OpenFilePickerAsync">
                         <span class="composer-attach__icon" aria-hidden="true"></span>
                     </button>
+                    <PushToTalkButton AgentMode="@SelectedAgentMode"
+                                      Disabled="@Disabled"
+                                      Textarea="_textarea"
+                                      Text="@_text"
+                                      TextChanged="OnMicTextAsync"
+                                      OnError="Host.ReportError" />
                     <ModelSlugPicker @ref="_modelPicker"
                                      SelectedSlugId="SelectedSlugId"
                                      SelectedSlugIdChanged="SelectedSlugIdChanged" />
@@ -174,8 +181,36 @@
                                           Value="@_effortDraft"
                                           Disabled="@Disabled"
                                           OnPick="OnEffortPickedAsync" />
-                    <AgentModePicker SelectedMode="@SelectedAgentMode"
-                                     SelectedModeChanged="SelectedAgentModeChanged" />
+                    @if (!AgentModeLocked)
+                    {
+                        <AgentModePicker SelectedMode="@SelectedAgentMode"
+                                         SelectedModeChanged="SelectedAgentModeChanged" />
+                    }
+                    <label class="composer-chip composer-worktree @(WorktreeCheckboxDisabled ? "is-muted" : null)"
+                           title="@WorktreeCheckboxTitle">
+                        <input type="checkbox"
+                               checked="@Host.WorktreeChecked"
+                               disabled="@WorktreeCheckboxDisabled"
+                               @onchange="OnWorktreeChangedAsync" />
+                        <span>Worktree</span>
+                    </label>
+                    @if (Host.WorktreeLocked)
+                    {
+                        <button type="button"
+                                class="btn btn--xs"
+                                disabled="@Disabled"
+                                title="Merge the session branch into the registered checkout, then remove the worktree"
+                                @onclick="OnMergeWorktreeAsync">
+                            Merge
+                        </button>
+                        <button type="button"
+                                class="btn btn--xs btn-ghost"
+                                disabled="@Disabled"
+                                title="Discard this session worktree"
+                                @onclick="OnRemoveWorktreeAsync">
+                            Remove
+                        </button>
+                    }
                 </div>
                 <div class="composer__actions">
                     <ComposerStopMenu />
@@ -188,19 +223,25 @@
                 </div>
             </div>
             <div class="composer__footer-secondary">
-                <div class="composer-context-limit" title="Max target context (0 = Off). DropContext injects when estimated outgoing tokens exceed this.">
+                <div class="composer-context-limit" title="@(ContextLimitLocked ? "Meta Agent context is fixed at 250K" : "Max target context (0 = Off). Context is summarized automatically when it passes the limit.")">
                     <span class="composer-effort__label">Context</span>
-                    <button type="button"
-                            class="composer-context-limit__step"
-                            disabled="@Disabled"
-                            aria-label="Decrease max target context by 10K"
-                            @onclick="() => StepMaxTargetAsync(-DysonMaxTargetContextTokens.Step)">−</button>
+                    @if (!ContextLimitLocked)
+                    {
+                        <button type="button"
+                                class="composer-context-limit__step"
+                                disabled="@Disabled"
+                                aria-label="Decrease max target context by 10K"
+                                @onclick="() => StepMaxTargetAsync(-DysonMaxTargetContextTokens.Step)">−</button>
+                    }
                     <span class="composer-context-limit__value">@DysonMaxTargetContextTokens.FormatCompact(MaxTargetContextTokens, zeroAsOff: true)</span>
-                    <button type="button"
-                            class="composer-context-limit__step"
-                            disabled="@Disabled"
-                            aria-label="Increase max target context by 10K"
-                            @onclick="() => StepMaxTargetAsync(DysonMaxTargetContextTokens.Step)">+</button>
+                    @if (!ContextLimitLocked)
+                    {
+                        <button type="button"
+                                class="composer-context-limit__step"
+                                disabled="@Disabled"
+                                aria-label="Increase max target context by 10K"
+                                @onclick="() => StepMaxTargetAsync(DysonMaxTargetContextTokens.Step)">+</button>
+                    }
                     <span class="composer-chip composer-chip--context"
                           title="@(LastReportedPromptTokens is int reported
                               ? $"Estimated outgoing / max (last reported prompt: {DysonMaxTargetContextTokens.FormatCompact(reported)})"
@@ -209,7 +250,11 @@
                     </span>
                 </div>
                 <div class="composer__hint">
-                    <span class="list-item__meta">Ctrl+Enter to send · paste/drop files or images · /help for commands</span>
+                    @if (_pastePath is { } pastePath && Host.PendingFilePaths.Contains(pastePath))
+                    {
+                        <span class="list-item__meta composer__paste-note" role="status">@DysonComposerUploads.PastedTextSavedNote(System.IO.Path.GetFileName(pastePath))</span>
+                    }
+                    <span class="list-item__meta">Ctrl+Enter to send · paste/drop files or images · /help for commands@(ContextLimitLocked ? " · hold Ctrl+M to talk" : "")</span>
                 </div>
             </div>
         </div>
@@ -226,6 +271,8 @@
     private ComposerHelpModal? _helpModal;
     private bool _textareaBound;
     private bool _imageCaptureBound;
+    /// <summary>Last long paste's upload path; "Long paste saved as …" shows while it is still attached.</summary>
+    private string? _pastePath;
     private bool _dragOver;
     private DotNetObjectReference<Composer>? _dotNetRef;
     private int _fileInputKey;
@@ -234,6 +281,13 @@
     private readonly List<ComposerSlashCommands.PluginCommandOption> _pluginCommands = [];
     private IReadOnlyList<ComposerSlashCommands.Suggestion> _suggestions = [];
     private bool _slashOpen;
+
+    /// <summary>
+    /// Slash dropdown gate. Closing clears <c>_suggestions</c>, so the transition has to cache the
+    /// list itself rather than a bool, and the queue panel takes the slot only once this is null.
+    /// </summary>
+    private IReadOnlyList<ComposerSlashCommands.Suggestion>? SlashSuggestions =>
+        _slashOpen && _suggestions.Count > 0 ? _suggestions : null;
     private int _highlight;
     private int _slashRefreshGeneration;
     private bool _queueExpanded;
@@ -260,6 +314,12 @@
     [Parameter] public DysonAskUiState? Ask { get; set; }
     [Parameter] public EventCallback<IReadOnlyList<DysonAskQuestionAnswer>> OnAskSubmit { get; set; }
 
+    private bool ContextLimitLocked =>
+        string.Equals(SelectedAgentMode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Meta Agent session never changes mode (engine-enforced); no picker, no /ask /plan /work.</summary>
+    private bool AgentModeLocked => DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode);
+
     private string _effortDraft = "";
     private readonly Dictionary<Guid, IReadOnlyList<string>> _slugReasoningModes = new();
 
@@ -268,28 +328,13 @@
         || Host.PendingImages.Count > 0
         || Host.PendingFilePaths.Count > 0;
 
-    private IEnumerable<string> EffortOptions
-    {
-        get
-        {
-            IReadOnlyList<string> modes = [];
-            if (SelectedSlugId is Guid slugId
-                && _slugReasoningModes.TryGetValue(slugId, out var registered))
-            {
-                modes = registered;
-            }
-
-            foreach (var mode in modes)
-                yield return mode;
-
-            var current = string.IsNullOrWhiteSpace(ReasoningEffort) ? null : ReasoningEffort.Trim();
-            if (current is not null
-                && !modes.Contains(current, StringComparer.Ordinal))
-            {
-                yield return current;
-            }
-        }
-    }
+    private IEnumerable<string> EffortOptions =>
+        ComposerEffortOptions.Build(
+            SelectedSlugId is Guid slugId
+                && _slugReasoningModes.TryGetValue(slugId, out var registered)
+                ? registered
+                : [],
+            ReasoningEffort);
 
     protected override void OnInitialized()
     {
@@ -318,6 +363,9 @@
 
     private async Task StepMaxTargetAsync(int delta)
     {
+        if (ContextLimitLocked)
+            return;
+
         var next = Math.Clamp(
             MaxTargetContextTokens + delta,
             0,
@@ -341,6 +389,7 @@
         await RefreshModelsAsync();
         await RefreshSkillsAsync();
         await RefreshPluginCommandsAsync();
+        await Host.RefreshWorktreeComposerStateAsync();
         _skillCatalogRevision = Host.SkillCatalogRevision;
         _pluginCatalogRevision = Host.PluginCatalogRevision;
         _catalogWorkDirectoryId = Host.CatalogWorkDirectoryId;
@@ -348,35 +397,15 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!_textareaBound)
-        {
-            try
-            {
-                await Js.InvokeVoidAsync("dysonComposer.attachSlashGuard", _textarea);
-                _textareaBound = true;
-            }
-            catch (JSException)
-            {
-            }
-            catch (InvalidOperationException)
-            {
-            }
-        }
+        if (!_textareaBound
+            && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachSlashGuard", _textarea) is null)
+            _textareaBound = true;
 
         if (!_imageCaptureBound)
         {
-            try
-            {
-                _dotNetRef ??= DotNetObjectReference.Create(this);
-                await Js.InvokeVoidAsync("dysonComposer.attachImageCapture", _shell, _dotNetRef);
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _dotNetRef, DysonComposerUploads.PasteCaptureOptions) is null)
                 _imageCaptureBound = true;
-            }
-            catch (JSException)
-            {
-            }
-            catch (InvalidOperationException)
-            {
-            }
         }
     }
 
@@ -393,6 +422,9 @@
         var sessionGraph = (evt.Kind & DysonHostChangeKind.SessionGraph) != 0;
         if (sessionGraph)
             RebindParentEventsIfNeeded();
+
+        if (sessionGraph || (evt.Kind & DysonHostChangeKind.Catalogs) != 0)
+            await Host.RefreshWorktreeComposerStateAsync();
 
         if ((evt.Kind & HostChangeFilter) == 0)
         {
@@ -527,6 +559,12 @@
 
     private Task OnTextChanged() => RefreshSlashStateAsync();
 
+    private Task OnMicTextAsync(string text)
+    {
+        _text = text;
+        return OnTextChanged();
+    }
+
     private void ToggleQueueExpanded() => _queueExpanded = !_queueExpanded;
 
     private async Task RefreshSlashStateAsync()
@@ -632,7 +670,10 @@
         switch (suggestion.Kind)
         {
             case ComposerSlashCommands.Kind.Mode when suggestion.Mode is not null:
-                await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
+                if (AgentModeLocked)
+                    Host.ReportError(DysonSessionPolicy.MetaModeLockedMessage);
+                else
+                    await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
                 break;
             case ComposerSlashCommands.Kind.NewSession:
                 await OnNewSession.InvokeAsync();
@@ -720,19 +761,8 @@
         _highlight = 0;
     }
 
-    private async Task OpenFilePickerAsync()
-    {
-        try
-        {
-            await Js.InvokeVoidAsync("dysonComposer.openFileInput", _shell);
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
-    }
+    private Task OpenFilePickerAsync() =>
+        DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.openFileInput", _shell).AsTask();
 
     private Task OpenPendingFileAsync(string path) => Host.OpenFileViewerAsync(path);
 
@@ -760,24 +790,40 @@
         var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
         foreach (var file in e.GetMultipleFiles(maxCount))
         {
+            // A long text paste arrives here as a .txt from theme.js; it is saved like any other upload.
+            var pasted = DysonComposerUploads.IsPastedTextMarker(file.Name);
+            var name = pasted ? DysonComposerUploads.PastedTextFileName(DateTime.Now) : file.Name;
             try
             {
                 await using var stream = file.OpenReadStream(DysonComposerUploads.MaxRawBytes);
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
                 var bytes = ms.ToArray();
-                if (DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name))
-                    await Host.QueuePendingImageFromBytesAsync(file.Name, bytes);
+                if (!pasted && DysonComposerUploads.LooksLikeImage(file.ContentType, name))
+                    await Host.QueuePendingImageFromBytesAsync(name, bytes);
                 else
-                    await Host.QueuePendingFileFromBytesAsync(file.Name, bytes);
+                    NotePastedTextSaved(pasted, await Host.QueuePendingFileFromBytesAsync(name, bytes));
             }
             catch (Exception ex)
             {
-                Host.ReportError($"Could not read file: {ex.Message}");
+                Host.ReportError(pasted
+                    ? DysonComposerUploads.PastedTextSaveFailed(ex.Message)
+                    : $"Could not read file: {ex.Message}");
             }
         }
 
         _fileInputKey++;
+    }
+
+    /// <summary>Long-paste note or error; a normal upload already reported its own error through the host.</summary>
+    private void NotePastedTextSaved(bool pasted, Result<string, string> queued)
+    {
+        if (!pasted)
+            return;
+        if (queued.IsError)
+            Host.ReportError(DysonComposerUploads.PastedTextSaveFailed(queued.Error));
+        else
+            _pastePath = queued.Value;
     }
 
     [JSInvokable]
@@ -814,6 +860,7 @@
         }
 
         _text = "";
+        _pastePath = null;
         _slashOpen = false;
         _suggestions = [];
         _highlight = 0;
@@ -844,7 +891,16 @@
     public void OpenHelp() => _helpModal?.Open();
 
     /// <summary>Focuses the prompt textarea (empty-state CTAs).</summary>
-    public ValueTask FocusPromptAsync() => _textarea.FocusAsync();
+    public async ValueTask FocusPromptAsync()
+    {
+        try
+        {
+            await _textarea.FocusAsync();
+        }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+        {
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -852,21 +908,7 @@
         _hostSub = null;
         DisposeParentEvents();
         if (_imageCaptureBound)
-        {
-            try
-            {
-                await Js.InvokeVoidAsync("dysonComposer.detachImageCapture", _shell);
-            }
-            catch (JSException)
-            {
-            }
-            catch (InvalidOperationException)
-            {
-            }
-            catch (JSDisconnectedException)
-            {
-            }
-        }
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.detachImageCapture", _shell);
 
         _dotNetRef?.Dispose();
         _dotNetRef = null;

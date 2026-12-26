@@ -282,36 +282,12 @@ public static class DysonTaskLifecycleFlow
             }
         }
 
-        var hasBugReview = false;
-        var bugReviewCompleted = false;
-        for (var i = 0; i < turns.Count; i++)
-        {
-            var kind = turns[i].Kind;
-            if (kind != DysonAgentTurnKind.BugReview)
-                continue;
-
-            hasBugReview = true;
-            if (turns[i].CompletedUtc is not null)
-                bugReviewCompleted = true;
-        }
-
-        if (hasBugReview)
-        {
-            // A report-only review normally leaves todos unchanged, but automatically-fix may
-            // honestly add a follow-up. Never terminalize the root while that work remains.
-            if (hasIncompleteTodo)
-                return default;
-
-            if (bugReviewCompleted)
-                return new DysonTaskLifecycleDecision(DysonTaskLifecycleKind.ReadyToFinalize);
-
-            return default;
-        }
-
         if (hasIncompleteTodo)
         {
             // The reflection turn itself is not a trigger, but a later substantive turn may
             // need another reflection if pending work remains.
+            // BugReview is not a trigger: automatically-fix may add a follow-up todo and
+            // must not terminalize (or spin reflection) while that work remains.
             if (!IsTaskEndReflectionTriggerKind(last.Kind))
                 return default;
 
@@ -319,7 +295,21 @@ public static class DysonTaskLifecycleFlow
         }
 
         if (last.Kind == DysonAgentTurnKind.ReportSummary)
+        {
+            // One BugReview per session: a later ReportSummary after a completed review
+            // finalizes without enqueueing a second review. History alone is not enough;
+            // a Normal/Continuation/ShellExited last turn after reopen must not finalize.
+            for (var i = 0; i < turns.Count; i++)
+            {
+                if (turns[i].Kind == DysonAgentTurnKind.BugReview)
+                    return new DysonTaskLifecycleDecision(DysonTaskLifecycleKind.ReadyToFinalize);
+            }
+
             return new DysonTaskLifecycleDecision(DysonTaskLifecycleKind.CodeReviewReady);
+        }
+
+        if (last.Kind == DysonAgentTurnKind.BugReview)
+            return new DysonTaskLifecycleDecision(DysonTaskLifecycleKind.ReadyToFinalize);
 
         return default;
     }
@@ -327,7 +317,8 @@ public static class DysonTaskLifecycleFlow
     /// <summary>
     /// Substantive (or completion-boundary) kinds that may trigger one TaskEndReflect
     /// when todos are still pending/ongoing. Pure lifecycle/finalization kinds are excluded
-    /// so a no-op reflection cannot spin.
+    /// so a no-op reflection cannot spin. <see cref="DysonAgentTurnKind.PostMessageReminder"/> is a
+    /// trigger: it follows the user turn it reminds about, so it must not swallow that turn's reflection.
     /// </summary>
     public static bool IsTaskEndReflectionTriggerKind(DysonAgentTurnKind kind) =>
         kind is DysonAgentTurnKind.Normal
@@ -335,6 +326,7 @@ public static class DysonTaskLifecycleFlow
             or DysonAgentTurnKind.BeginBuildPlan
             or DysonAgentTurnKind.SubagentReportProcessing
             or DysonAgentTurnKind.ShellExited
+            or DysonAgentTurnKind.PostMessageReminder
             or DysonAgentTurnKind.ReportSummary;
 
     private static bool IsLegacyAutoReviewEnabled(string? endOfTaskAutoReview)

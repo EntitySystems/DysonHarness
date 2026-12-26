@@ -22,8 +22,8 @@ public enum DysonAgentTurnKind
     /// </summary>
     ModeSwitch = 12,
     /// <summary>
-    /// Context budget hygiene: agent may DropTurnContext on turns older than the last four
-    /// when estimated outgoing tokens exceed the session max target.
+    /// Obsolete: the harness no longer creates these (the automatic Drop Context inject was removed).
+    /// Kept so old rows still load and render.
     /// </summary>
     DropContext = 13,
     /// <summary>
@@ -41,6 +41,29 @@ public enum DysonAgentTurnKind
     /// earlier turn from future provider transcripts and keeps this turn as the remaining context.
     /// </summary>
     FullSummarize = 16,
+    /// <summary>
+    /// UI-only chrome for forking a session git worktree. Starts incomplete so the UI can
+    /// spin until git finishes; omitted from provider transcripts (like DisplayInfo, unlike ModeSwitch).
+    /// </summary>
+    WorktreeCreating = 17,
+    /// <summary>
+    /// Obsolete: the harness no longer creates these (the Meta Agent maintenance tick was removed).
+    /// Kept so old rows still load and render.
+    /// </summary>
+    MetaMaintenance = 18,
+    /// <summary>
+    /// Child session ended a turn without SubmitSubagentReport; harness reminder to report or continue.
+    /// </summary>
+    ChildReportReminder = 19,
+    /// <summary>
+    /// Harness parent-event continuation; included in provider transcripts; not a user message.
+    /// </summary>
+    ParentEvent = 20,
+    /// <summary>
+    /// Root Meta Agent only: a user turn completed without a user-visible post. Harness reminder;
+    /// included in provider transcripts; not a meta-chat bubble.
+    /// </summary>
+    PostMessageReminder = 21,
 }
 
 public static class DysonAgentTurnKindRules

@@ -6,8 +6,9 @@ namespace Harness.Tests;
 
 /// <summary>
 /// ponytail: retained-scope builder matches host non-UI session config for a root demo session.
-/// Theme is an input snapshot; browser/circuit services are never captured.
+/// Theme is an input snapshot. Browser control is the injected reference, or null when none is supplied.
 /// </summary>
+[Collection("DysonCustomMcpHostRegistry")]
 public class DysonUiAgentSessionRuntimeConfigBuilderTests
 {
     [Fact]
@@ -23,9 +24,38 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
         })).Value;
 
         Assert.Null(lease.Config.BrowserControl);
+        Assert.DoesNotContain(
+            "BrowserNavigate",
+            DysonSessionToolsetBuilder.Build(lease.Config, DysonAgentModes.MetaAgent).Tools.Keys);
+        Assert.DoesNotContain(
+            "BrowserNavigate",
+            DysonSessionToolsetBuilder.BuildInitial(lease.Config, DysonAgentModes.MetaAgent).Tools.Keys);
         Assert.Equal(theme.Theme, lease.Config.UiTheme.Theme);
         Assert.Equal(theme.AccentHex, lease.Config.UiTheme.AccentHex);
         Assert.Same(theme, lease.Config.UiTheme);
+    }
+
+    [Fact]
+    public async Task BuildAsync_assigns_supplied_browser_control()
+    {
+        var control = DysonNullBrowserControl.Instance;
+        await using var harness = await Harness.CreateAsync(control);
+
+        await using var lease = (await harness.Builder.BuildAsync(new DysonUiAgentSessionRuntimeConfigRequest
+        {
+            AgentMode = DysonAgentModes.MetaAgent,
+        })).Value;
+
+        Assert.Same(control, lease.Config.BrowserControl);
+        foreach (var pipeline in new[]
+        {
+            DysonSessionToolsetBuilder.Build(lease.Config, DysonAgentModes.MetaAgent),
+            DysonSessionToolsetBuilder.BuildInitial(lease.Config, DysonAgentModes.MetaAgent),
+        })
+        {
+            foreach (var tool in DysonMcpPipeline.CreateBrowserTools())
+                Assert.Contains(tool.Name, pipeline.Tools.Keys);
+        }
     }
 
     [Fact]
@@ -135,6 +165,9 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
         var drone = await harness.Settings.SetSettingAsync(
             DysonAppSettingKeys.DroneModelSlugId, catalog.DemoSlugId.ToString("D"));
         Assert.False(drone.IsError, drone.IsError ? drone.Error : null);
+        var metaDrone = await harness.Settings.SetSettingAsync(
+            DysonAppSettingKeys.MetaAgentDroneModelSlugId, catalog.OpenAiSlugId.ToString("D"));
+        Assert.False(metaDrone.IsError, metaDrone.IsError ? metaDrone.Error : null);
         var fallback = await harness.Settings.SetSettingAsync(
             DysonAppSettingKeys.FallbackChatModelSlugId, catalog.OpenAiSlugId.ToString("D"));
         Assert.False(fallback.IsError, fallback.IsError ? fallback.Error : null);
@@ -150,6 +183,8 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
         Assert.Equal(catalog.OpenAiSlugId, exploreProvider.SlugId);
         var fallbackProvider = Assert.IsType<OpenAiCompatibleAgentProvider>(lease.Config.FallbackChatProvider);
         Assert.Equal(catalog.OpenAiSlugId, fallbackProvider.SlugId);
+        var metaDroneProvider = Assert.IsType<OpenAiCompatibleAgentProvider>(lease.Config.MetaAgentDroneDefaultProvider);
+        Assert.Equal(catalog.OpenAiSlugId, metaDroneProvider.SlugId);
         Assert.Null(lease.Config.DroneDefaultProvider);
         Assert.Null(lease.Config.TurnSummarizerProvider);
 
@@ -210,6 +245,38 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
 
         await using var nonDirect = (await harness.Builder.BuildAsync(new DysonUiAgentSessionRuntimeConfigRequest())).Value;
         Assert.Null(nonDirect.Config.ImageGenerationProvider);
+    }
+
+    [Fact]
+    public async Task BuildAsync_config_resolves_file_storage_from_current_setting()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var json = DysonS3FileStorageSettings.Serialize(new DysonS3FileStorageSettings
+        {
+            EndpointUrl = "https://s3.example.com/my-bucket",
+            AccessKeyId = "ak",
+            SecretAccessKey = "secret",
+        });
+        Assert.False(string.IsNullOrWhiteSpace(json));
+        var saved = await harness.Settings.SetSettingAsync(DysonAppSettingKeys.FileStorageS3, json);
+        Assert.True(saved.IsSuccess, saved.IsError ? saved.Error : null);
+
+        await using var built = (await harness.Builder.BuildAsync(new DysonUiAgentSessionRuntimeConfigRequest
+        {
+            AgentMode = DysonAgentModes.Work,
+        })).Value;
+        Assert.Null(built.Config.FileStorage);
+        var resolved = await built.Config.ResolveFileStorageAsync();
+        Assert.True(resolved.IsSuccess, resolved.IsError ? resolved.Error : null);
+        Assert.NotNull(resolved.Value);
+        Assert.Equal("my-bucket", resolved.Value.Endpoint.Bucket);
+
+        // Same live config sees the delete without a rebuild.
+        var cleared = await harness.Settings.SetSettingAsync(DysonAppSettingKeys.FileStorageS3, null);
+        Assert.True(cleared.IsSuccess, cleared.IsError ? cleared.Error : null);
+        var missing = await built.Config.ResolveFileStorageAsync();
+        Assert.True(missing.IsSuccess, missing.IsError ? missing.Error : null);
+        Assert.Null(missing.Value);
     }
 
     [Fact]
@@ -278,6 +345,37 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
     }
 
     [Fact]
+    public async Task Subagent_default_is_read_live_from_settings_after_build()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var a = await harness.SeedProvidersAsync();
+        var b = await harness.SeedProvidersAsync();
+        Assert.False((await harness.Settings.SetSettingAsync(
+            DysonAppSettingKeys.ExploreModelSlugId, a.OpenAiSlugId.ToString("D"))).IsError);
+
+        await using var lease = (await harness.Builder.BuildAsync(new DysonUiAgentSessionRuntimeConfigRequest
+        {
+            AgentMode = DysonAgentModes.Work,
+        })).Value;
+
+        Assert.False((await harness.Settings.SetSettingAsync(
+            DysonAppSettingKeys.ExploreModelSlugId, b.OpenAiSlugId.ToString("D"))).IsError);
+        Assert.False((await harness.Settings.SetSettingAsync(
+            DysonAppSettingKeys.ExploreReasoningEffort, "high")).IsError);
+
+        var live = Assert.IsType<OpenAiCompatibleAgentProvider>(await lease.Config
+            .TryGetSubagentDefaultWhenSlugOmittedAsync(null, DysonAgentModes.Explore, harness.Models));
+        Assert.Equal(b.OpenAiSlugId, live.SlugId);
+        Assert.Equal("high", live.ReasoningEffort);
+        Assert.Null(await lease.Config.TryGetSubagentDefaultWhenSlugOmittedAsync(
+            "some-slug", DysonAgentModes.Explore, harness.Models));
+
+        Assert.False((await harness.Settings.SetSettingAsync(DysonAppSettingKeys.ExploreModelSlugId, null)).IsError);
+        Assert.Null(await lease.Config.TryGetSubagentDefaultWhenSlugOmittedAsync(
+            null, DysonAgentModes.Explore, harness.Models));
+    }
+
+    [Fact]
     public async Task DisposeAsync_releases_custom_mcp_retain()
     {
         await using var harness = await Harness.CreateAsync();
@@ -331,7 +429,7 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
         public IDysonModelRepository Models { get; }
         public IDysonPluginInstallationRepository Plugins { get; }
 
-        public static Task<Harness> CreateAsync()
+        public static Task<Harness> CreateAsync(IDysonBrowserControl? browserControl = null)
         {
             var accessor = DysonTempDb.OpenMemoryAccessor(out var connection);
             var subject = DysonTempDb.Subject();
@@ -357,7 +455,8 @@ public class DysonUiAgentSessionRuntimeConfigBuilderTests
                 catalog,
                 contributions,
                 grantService,
-                mcpResolver);
+                mcpResolver,
+                browserControl: browserControl);
             return Task.FromResult(new Harness(
                 connection,
                 builder,

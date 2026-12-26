@@ -12,8 +12,17 @@ public static class DysonAppPaths
         _ => "DysonDev",
     };
 
-    public static string GetBaseDirectory()
+    /// <summary>Env var that replaces the platform app-data base (e.g. isolated smoke-test instances).</summary>
+    public const string DataRootEnvVar = "DYSON_DATA_ROOT";
+
+    public static string GetBaseDirectory() => GetBaseDirectory(Environment.GetEnvironmentVariable(DataRootEnvVar));
+
+    /// <summary>Base directory; a non-blank <paramref name="overrideRoot"/> wins (full path).</summary>
+    public static string GetBaseDirectory(string? overrideRoot)
     {
+        if (!string.IsNullOrWhiteSpace(overrideRoot))
+            return Path.GetFullPath(overrideRoot);
+
         if (OperatingSystem.IsWindows())
             return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
@@ -49,6 +58,10 @@ public static class DysonAppPaths
     public static string GetRuntimesDirectory(DysonAppMode mode) =>
         Path.Combine(GetRoot(mode), "runtimes");
 
+    /// <summary>Mode-scoped root for installed Dyson extensions (<c>{root}/extensions</c>).</summary>
+    public static string GetExtensionsDirectory(DysonAppMode mode) =>
+        Path.Combine(GetRoot(mode), "extensions");
+
     public static string GetPluginDataDirectory(DysonAppMode mode) =>
         Path.Combine(GetRoot(mode), "plugin-data");
 
@@ -78,6 +91,14 @@ public static class DysonAppPaths
     public static string EnsureRuntimesDirectory(DysonAppMode mode)
     {
         var path = GetRuntimesDirectory(mode);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    /// <summary>Creates the mode-scoped extensions root if missing. Call on first install, not at startup.</summary>
+    public static string EnsureExtensionsDirectory(DysonAppMode mode)
+    {
+        var path = GetExtensionsDirectory(mode);
         Directory.CreateDirectory(path);
         return path;
     }

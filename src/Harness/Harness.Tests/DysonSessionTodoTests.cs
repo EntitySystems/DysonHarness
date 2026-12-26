@@ -11,31 +11,31 @@ namespace Harness.Tests;
 public class DysonSessionTodoTests
 {
     [Fact]
-    public void Run()
+    public async Task Run()
     {
         AssertStatusRoundTrip();
-        AssertTaskCodeUniqueness().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportTodoGate().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportFailedSupersede().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportRejectsRetryAfterCompleted().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportRejectsFailedRetry().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportReopenForNewParentTask().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportBeginInFlightPromptReopenAfterCompleted().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportSameTurnRetryRejected().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportBeginInFlightPromptReopenFailedToFailed().GetAwaiter().GetResult();
+        await AssertTaskCodeUniqueness();
+        await AssertSubmitSubagentReportTodoGate();
+        await AssertSubmitSubagentReportFailedSupersede();
+        await AssertSubmitSubagentReportRejectsRetryAfterCompleted();
+        await AssertSubmitSubagentReportRejectsFailedRetry();
+        await AssertSubmitSubagentReportReopenForNewParentTask();
+        await AssertSubmitSubagentReportBeginInFlightPromptReopenAfterCompleted();
+        await AssertSubmitSubagentReportSameTurnRetryRejected();
+        await AssertSubmitSubagentReportBeginInFlightPromptReopenFailedToFailed();
         AssertSubmitSubagentReportBeginInFlightPromptDoesNotReopenStopped();
-        AssertSubmitSubagentReportBeginInFlightPromptRootNoOp().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportSuccessContentEndTurnHint().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportEndsCurrentTurn().GetAwaiter().GetResult();
+        await AssertSubmitSubagentReportBeginInFlightPromptRootReopens();
+        await AssertSubmitSubagentReportSuccessContentEndTurnHint();
+        await AssertSubmitSubagentReportEndsCurrentTurn();
         AssertSubmitSubagentReportCatalogWording();
         AssertSubmitSubagentReportRootCatalogOmit();
-        AssertSubmitSubagentReportAutoSubmitOneFailure().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitTwoFailuresCompleted().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitTwoFailuresFailed().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitUnparseable().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitPerTurn().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitExecutorPathUnchanged().GetAwaiter().GetResult();
-        AssertSubmitSubagentReportAutoSubmitReopen().GetAwaiter().GetResult();
+        await AssertSubmitSubagentReportAutoSubmitOneFailure();
+        await AssertSubmitSubagentReportAutoSubmitTwoFailuresCompleted();
+        await AssertSubmitSubagentReportAutoSubmitTwoFailuresFailed();
+        await AssertSubmitSubagentReportAutoSubmitUnparseable();
+        await AssertSubmitSubagentReportAutoSubmitPerTurn();
+        await AssertSubmitSubagentReportAutoSubmitExecutorPathUnchanged();
+        await AssertSubmitSubagentReportAutoSubmitReopen();
     }
 
     private static void AssertStatusRoundTrip()
@@ -351,6 +351,9 @@ public class DysonSessionTodoTests
                 "SubmitSubagentReport description must contain 'auto-submits the last parseable report'.");
         }
 
+        if (!report.InputSchemaJson.Contains("\"blocked\"", StringComparison.Ordinal))
+            throw new InvalidOperationException("SubmitSubagentReport status schema must contain \"blocked\".");
+
         if (DysonAgentSession.MaxSubmitSubagentReportFailuresPerTurn != 2)
         {
             throw new InvalidOperationException(
@@ -428,7 +431,7 @@ public class DysonSessionTodoTests
         var child = new StubSession();
         parent.RegisterForTest(child);
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(child, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(child, Path.GetTempPath(), http);
 
         var result = await executor.ExecuteAsync(new DysonToolCall
         {
@@ -486,7 +489,7 @@ public class DysonSessionTodoTests
         failedParent.ConfigureRootForTest();
         var failedChild = new StubSession();
         failedParent.RegisterForTest(failedChild);
-        var failedExecutor = DysonWorkspaceTestFs.CreateExecutor(failedChild, Path.GetTempPath(), http);
+        var failedExecutor = await DysonWorkspaceTestFs.CreateExecutorAsync(failedChild, Path.GetTempPath(), http);
         var failedResult = await failedExecutor.ExecuteAsync(new DysonToolCall
         {
             CallId = "r3",
@@ -660,7 +663,7 @@ public class DysonSessionTodoTests
         }
     }
 
-    private static async Task AssertSubmitSubagentReportBeginInFlightPromptRootNoOp()
+    private static async Task AssertSubmitSubagentReportBeginInFlightPromptRootReopens()
     {
         var root = new StubSession();
         var first = await root.SubmitSubagentReportAsync("root handoff").ConfigureAwait(false);
@@ -675,10 +678,27 @@ public class DysonSessionTodoTests
                    Instruction = "later",
                }))
         {
-            if (root.Status != DysonSessionStatus.Completed)
+            if (root.Status != DysonSessionStatus.Active || root.IsTerminal)
             {
                 throw new InvalidOperationException(
-                    "Expected root (Parent null) to stay Completed after BeginInFlightPrompt.");
+                    "Expected Completed root to reopen to Active after BeginInFlightPrompt.");
+            }
+        }
+
+        var failedRoot = new StubSession();
+        var failed = await failedRoot.SubmitSubagentReportAsync("blocked", failed: true).ConfigureAwait(false);
+        if (failed.IsError)
+            throw new InvalidOperationException($"Expected root failed report ok, got: {failed.Error}");
+        using (failedRoot.BeginInFlightPrompt(new DysonAgentTurn
+               {
+                   Kind = DysonAgentTurnKind.Normal,
+                   Instruction = "later",
+               }))
+        {
+            if (failedRoot.Status != DysonSessionStatus.Active || failedRoot.IsTerminal)
+            {
+                throw new InvalidOperationException(
+                    "Expected Failed root to reopen to Active after BeginInFlightPrompt.");
             }
         }
     }
@@ -798,14 +818,14 @@ public class DysonSessionTodoTests
         if (stopped.Status != DysonSessionStatus.Stopped)
             throw new InvalidOperationException("Expected Status unchanged after reopen no-op on Stopped.");
 
-        // Reopen is a no-op on Interrupted.
+        // Interrupted (application restart) reopens so a resumed drone reads Active.
         var interrupted = new StubSession();
         if (!interrupted.TryMarkTerminal(DysonSessionStatus.Interrupted, "interrupted"))
             throw new InvalidOperationException("Expected TryMarkTerminal Interrupted to succeed.");
-        if (interrupted.TryReopenForNewParentTask())
-            throw new InvalidOperationException("Expected TryReopenForNewParentTask false on Interrupted.");
-        if (interrupted.Status != DysonSessionStatus.Interrupted)
-            throw new InvalidOperationException("Expected Status unchanged after reopen no-op on Interrupted.");
+        if (!interrupted.TryReopenForNewParentTask())
+            throw new InvalidOperationException("Expected TryReopenForNewParentTask true on Interrupted.");
+        if (interrupted.Status != DysonSessionStatus.Active)
+            throw new InvalidOperationException("Expected Status Active after reopen on Interrupted.");
     }
 
     private static async Task AssertSubmitSubagentReportAutoSubmitOneFailure()
@@ -847,6 +867,8 @@ public class DysonSessionTodoTests
         var auto = await child.TryAutoSubmitAfterRepeatedFailuresAsync(turn).ConfigureAwait(false);
         if (!auto)
             throw new InvalidOperationException("Expected 2 failed submits to auto-submit.");
+        if (turn.CanTriggerSummarize)
+            throw new InvalidOperationException("Expected auto-submit to disable turn-end summarize (plan 487).");
         if (child.Status != DysonSessionStatus.Completed)
             throw new InvalidOperationException("Expected auto-submit with completed args to mark Completed (bypass incomplete todos), not Stopped.");
         if (child.LastReportSummary is null
@@ -988,7 +1010,7 @@ public class DysonSessionTodoTests
             throw new InvalidOperationException($"Expected pending todo ok, got: {pending.Error}");
 
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(child, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(child, Path.GetTempPath(), http);
         const string args = """{"summary":"findings here"}""";
 
         var first = await executor.ExecuteAsync(new DysonToolCall

@@ -6,6 +6,50 @@ namespace Harness.Tests;
 public class DysonSessionEventPublisherTests
 {
     [Fact]
+    public void Register_before_persistence_id_publishes_one_spawn_when_id_is_set()
+    {
+        using var bus = new DysonMessageBus();
+        using var publisher = new DysonSessionEventPublisher(bus);
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+        var parent = CreateSession(parentId, "parent");
+        var child = new StubSession();
+        child.SetDisplayTitleForTest("child-title");
+        using var attach = Attach(publisher, parent);
+
+        var parentSpawns = new List<DysonSubagentSpawnedEvent>();
+        var childSpawns = new List<DysonSubagentSpawnedEvent>();
+        var emptySpawns = new List<DysonSubagentSpawnedEvent>();
+        Assert.True(bus.Subscribe<DysonSubagentSpawnedEvent>(
+            DysonBusScopes.Session(parentId), parentSpawns.Add).IsSuccess);
+        Assert.True(bus.Subscribe<DysonSubagentSpawnedEvent>(
+            DysonBusScopes.Session(childId), childSpawns.Add).IsSuccess);
+        Assert.True(bus.Subscribe<DysonSubagentSpawnedEvent>(
+            DysonBusScopes.Session(Guid.Empty), emptySpawns.Add).IsSuccess);
+
+        parent.RegisterForTest(child);
+
+        Assert.Empty(parentSpawns);
+        Assert.Empty(childSpawns);
+        Assert.Empty(emptySpawns);
+
+        child.SetPersistenceIdForTest(childId);
+
+        Assert.Single(parentSpawns);
+        Assert.Single(childSpawns);
+        Assert.Empty(emptySpawns);
+        Assert.Equal(parentSpawns[0], childSpawns[0]);
+        Assert.Equal(childId, parentSpawns[0].ChildPersistenceId);
+        Assert.Equal("child-title", parentSpawns[0].Title);
+        Assert.Equal(DysonAgentModes.Work, parentSpawns[0].AgentMode);
+
+        child.SetPersistenceIdForTest(childId);
+        Assert.Single(parentSpawns);
+        Assert.Single(childSpawns);
+        Assert.Empty(emptySpawns);
+    }
+
+    [Fact]
     public void RegisterForTest_publishes_spawn_on_parent_and_child_keys()
     {
         using var bus = new DysonMessageBus();
@@ -48,6 +92,32 @@ public class DysonSessionEventPublisherTests
         Assert.Single(childStatus);
         Assert.Equal(parentStatus[0], childStatus[0]);
         AssertStatus(childStatus[0], child, DysonSessionStatus.Completed, isRunning: false, "done");
+    }
+
+    [Fact]
+    public void TodosChanged_publishes_DysonSessionTodosChangedEvent_on_child_and_parent_scopes()
+    {
+        using var bus = new DysonMessageBus();
+        using var publisher = new DysonSessionEventPublisher(bus);
+        var (parent, child) = AttachParentChild(publisher, bus, out _, out _, out var token);
+        var onParent = new List<DysonSessionTodosChangedEvent>();
+        var onChild = new List<DysonSessionTodosChangedEvent>();
+        Assert.True(bus.Subscribe<DysonSessionTodosChangedEvent>(
+            DysonBusScopes.Session(parent.PersistenceId), onParent.Add).IsSuccess);
+        Assert.True(bus.Subscribe<DysonSessionTodosChangedEvent>(
+            DysonBusScopes.Session(child.PersistenceId), onChild.Add).IsSuccess);
+
+        child.RestoreTodos([]);
+
+        var evt = Assert.Single(onChild);
+        Assert.Equal(evt, Assert.Single(onParent));
+        Assert.Equal(child.PersistenceId, evt.PersistenceId);
+        Assert.Equal(child.Id, evt.RuntimeId);
+
+        token.Dispose();
+        child.RestoreTodos([]);
+        Assert.Single(onChild);
+        Assert.Single(onParent);
     }
 
     [Fact]
@@ -143,6 +213,25 @@ public class DysonSessionEventPublisherTests
         Assert.True(grand.TryMarkTerminal(DysonSessionStatus.Completed, "g-done"));
         Assert.Single(status);
         AssertStatus(status[0], grand, DysonSessionStatus.Completed, isRunning: false, "g-done");
+    }
+
+    [Fact]
+    public async Task Rename_publishes_activity_with_the_new_title()
+    {
+        using var bus = new DysonMessageBus();
+        using var publisher = new DysonSessionEventPublisher(bus);
+        var parent = CreateSession(Guid.NewGuid(), "parent");
+        var childId = Guid.NewGuid();
+        var child = CreateSession(childId, "child");
+        parent.RegisterForTest(child);
+        using var attach = Attach(publisher, parent);
+
+        var activity = new System.Collections.Concurrent.ConcurrentQueue<DysonSubagentActivityChangedEvent>();
+        Assert.True(bus.Subscribe<DysonSubagentActivityChangedEvent>(
+            DysonBusScopes.Session(childId), activity.Enqueue).IsSuccess);
+
+        Assert.True((await child.RenameAsync("New title")).IsSuccess);
+        await WaitUntilAsync(() => activity.Any(e => e.Title == "New title"), TimeSpan.FromSeconds(2));
     }
 
     [Fact]

@@ -20,6 +20,14 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonWorkDirectoryEntity> WorkDirectories => Set<DysonWorkDirectoryEntity>();
     public DbSet<DysonWorkDirectoryConfigurationEntity> WorkDirectoryConfigurations =>
         Set<DysonWorkDirectoryConfigurationEntity>();
+    public DbSet<DysonPlanEntity> Plans => Set<DysonPlanEntity>();
+    public DbSet<DysonMetaScratchFileEntity> MetaScratchFiles => Set<DysonMetaScratchFileEntity>();
+    public DbSet<DysonMetaSubagentReportEntity> MetaSubagentReports => Set<DysonMetaSubagentReportEntity>();
+    public DbSet<DysonVoiceSidecarMemoryEntity> VoiceSidecarMemories => Set<DysonVoiceSidecarMemoryEntity>();
+    public DbSet<DysonPendingUserQuestionEntity> PendingUserQuestions => Set<DysonPendingUserQuestionEntity>();
+    public DbSet<DysonFileChangeEntity> FileChanges => Set<DysonFileChangeEntity>();
+    public DbSet<DysonSessionSecretEntity> SessionSecrets => Set<DysonSessionSecretEntity>();
+    public DbSet<DysonComposerDraftEntity> ComposerDrafts => Set<DysonComposerDraftEntity>();
     public DbSet<DysonSessionEntity> Sessions => Set<DysonSessionEntity>();
     public DbSet<DysonTurnEntity> Turns => Set<DysonTurnEntity>();
     public DbSet<DysonSessionLogEntry> SessionLogs => Set<DysonSessionLogEntry>();
@@ -31,7 +39,15 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonPluginMcpGrantEntity> PluginMcpGrants => Set<DysonPluginMcpGrantEntity>();
     public DbSet<DysonPluginHookReviewEntity> PluginHookReviews => Set<DysonPluginHookReviewEntity>();
     public DbSet<DysonPluginHookAuditEntity> PluginHookAudits => Set<DysonPluginHookAuditEntity>();
+    public DbSet<DysonMcpOAuthCredentialEntity> McpOAuthCredentials => Set<DysonMcpOAuthCredentialEntity>();
+    public DbSet<DysonMcpOAuthClientEntity> McpOAuthClients => Set<DysonMcpOAuthClientEntity>();
     public DbSet<DysonUsageRequestEntity> UsageRequests => Set<DysonUsageRequestEntity>();
+    public DbSet<DysonSpeechModelEntity> SpeechModels => Set<DysonSpeechModelEntity>();
+    public DbSet<DysonSpeechVoiceEntity> SpeechVoices => Set<DysonSpeechVoiceEntity>();
+    public DbSet<DysonSpeechWakeNameEntity> SpeechWakeNames => Set<DysonSpeechWakeNameEntity>();
+    public DbSet<DysonRemoteDeviceEntity> RemoteDevices => Set<DysonRemoteDeviceEntity>();
+    public DbSet<DysonRemotePairingRequestEntity> RemotePairingRequests => Set<DysonRemotePairingRequestEntity>();
+    public DbSet<DysonRemotePeer> RemotePeers => Set<DysonRemotePeer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -119,6 +135,154 @@ public sealed class DysonDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        modelBuilder.Entity<DysonPlanEntity>(e =>
+        {
+            e.ToTable("plans");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.WorkDirectoryId).IsRequired();
+            e.Property(x => x.Title).IsRequired();
+            e.Property(x => x.Kind).HasConversion<int>();
+            e.Property(x => x.Status).HasConversion<int>();
+            e.HasIndex(x => new { x.WorkDirectoryId, x.PlanRelativePath })
+                .IsUnique()
+                .HasFilter("\"PlanRelativePath\" IS NOT NULL");
+            e.HasOne(x => x.WorkDirectory)
+                .WithMany()
+                .HasForeignKey(x => x.WorkDirectoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMetaScratchFileEntity>(e =>
+        {
+            e.ToTable("meta_scratch_files");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.WorkDirectoryId).IsRequired();
+            e.Property(x => x.Title).IsRequired();
+            e.Property(x => x.Content).IsRequired();
+            e.HasIndex(x => new { x.WorkDirectoryId, x.SortIndex });
+            e.HasOne(x => x.WorkDirectory)
+                .WithMany()
+                .HasForeignKey(x => x.WorkDirectoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonVoiceSidecarMemoryEntity>(e =>
+        {
+            e.ToTable("voice_sidecar_memory");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Content).IsRequired();
+            e.HasIndex(x => new { x.SubjectId, x.SessionId }).IsUnique();
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonPendingUserQuestionEntity>(e =>
+        {
+            e.ToTable("pending_user_questions");
+            e.HasKey(x => x.Id);
+            // SQLite INTEGER PRIMARY KEY is signed int64. Both casts are unchecked on purpose: EF's pre-insert
+            // temporary key round-trips through this converter as a negative long / huge ulong and must not
+            // throw. Stored ids are SQLite rowids 1, 2, 3… so the cast is lossless for every real row.
+            e.Property(x => x.Id)
+                .HasConversion(v => unchecked((long)v), v => unchecked((ulong)v))
+                .ValueGeneratedOnAdd()
+                .HasAnnotation("Sqlite:Autoincrement", true);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Message).IsRequired();
+            e.Property(x => x.Question).IsRequired();
+            e.Property(x => x.Kind).HasConversion<int>();
+            e.Property(x => x.Choices)
+                .HasColumnName("ChoicesJson")
+                .HasConversion(new StringListJsonValueConverter(), StringListJsonValueConverter.Comparer)
+                .HasColumnType("TEXT")
+                .IsRequired();
+            e.HasIndex(x => new { x.SubjectId, x.SessionId });
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMetaSubagentReportEntity>(e =>
+        {
+            e.ToTable("meta_subagent_reports");
+            e.HasKey(x => x.Id);
+            // AUTOINCREMENT: deleted ids are never reused, so an old id never points at a different report.
+            e.Property(x => x.Id)
+                .ValueGeneratedOnAdd()
+                .HasAnnotation("Sqlite:Autoincrement", true);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Title).IsRequired();
+            e.Property(x => x.Report).IsRequired();
+            e.HasIndex(x => new { x.SessionId, x.Id });
+            e.HasIndex(x => new { x.SubjectId, x.SessionId });
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonFileChangeEntity>(e =>
+        {
+            e.ToTable("file_changes");
+            e.HasKey(x => x.Id);
+            // SQLite INTEGER PRIMARY KEY is signed int64. Both casts are unchecked on purpose: EF's pre-insert
+            // temporary key round-trips through this converter as a negative long / huge ulong and must not
+            // throw. Stored ids are SQLite rowids 1, 2, 3… so the cast is lossless for every real row.
+            e.Property(x => x.Id)
+                .HasConversion(v => unchecked((long)v), v => unchecked((ulong)v))
+                .ValueGeneratedOnAdd()
+                .HasAnnotation("Sqlite:Autoincrement", true);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.RootPath).IsRequired();
+            e.Property(x => x.RelativePath).IsRequired();
+            e.Property(x => x.Kind).HasConversion<int>();
+            e.Property(x => x.AgentChain).IsRequired();
+            e.Property(x => x.ToolName).IsRequired();
+            e.HasIndex(x => new { x.RootSessionId, x.Id });
+            e.HasIndex(x => new { x.SubjectId, x.RootSessionId });
+            e.HasOne(x => x.RootSession)
+                .WithMany()
+                .HasForeignKey(x => x.RootSessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<DysonSessionEntity>()
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<DysonSessionSecretEntity>(e =>
+        {
+            e.ToTable("session_secrets");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Key).IsRequired().HasMaxLength(DysonSessionSecretLimits.MaxKeyLength);
+            e.Property(x => x.Description).IsRequired().HasMaxLength(DysonSessionSecretLimits.MaxDescriptionLength);
+            e.Property(x => x.Secret).IsRequired().HasMaxLength(DysonSessionSecretLimits.MaxSecretLength);
+            e.HasIndex(x => new { x.SessionId, x.Key }).IsUnique();
+            e.HasIndex(x => new { x.SubjectId, x.SessionId });
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonComposerDraftEntity>(e =>
+        {
+            e.ToTable("composer_drafts");
+            e.HasKey(x => x.SessionId);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Text).IsRequired().HasMaxLength(DysonComposerDraftLimits.MaxChars);
+            e.HasIndex(x => x.SubjectId);
+            e.HasOne(x => x.Session)
+                .WithMany()
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<DysonPluginInstallationEntity>(e =>
         {
             e.ToTable("plugin_installations");
@@ -163,6 +327,37 @@ public sealed class DysonDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(x => x.InstallationId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMcpOAuthCredentialEntity>(e =>
+        {
+            e.ToTable("mcp_oauth_credentials");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.ServerId).IsRequired();
+            e.Property(x => x.ResourceUri).IsRequired();
+            e.Property(x => x.AuthorizationServer).IsRequired();
+            e.Property(x => x.ProtectedValue).IsRequired().HasColumnType("BLOB");
+            e.HasIndex(x => x.SubjectId);
+            e.HasIndex(x => new { x.SubjectId, x.WorkDirectoryId, x.ServerId }).IsUnique();
+            e.HasOne(x => x.WorkDirectory)
+                .WithMany()
+                .HasForeignKey(x => x.WorkDirectoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMcpOAuthClientEntity>(e =>
+        {
+            e.ToTable("mcp_oauth_clients");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Issuer).IsRequired();
+            e.Property(x => x.RegistrationEndpoint).IsRequired();
+            e.Property(x => x.RedirectUri).IsRequired();
+            e.Property(x => x.TokenEndpointAuthMethod).IsRequired();
+            e.Property(x => x.ProtectedValue).IsRequired().HasColumnType("BLOB");
+            e.HasIndex(x => x.SubjectId);
+            e.HasIndex(x => new { x.SubjectId, x.Issuer }).IsUnique();
         });
 
         modelBuilder.Entity<DysonPluginMcpGrantEntity>(e =>
@@ -319,6 +514,103 @@ public sealed class DysonDbContext : DbContext
             e.HasIndex(x => new { x.SubjectId, x.WorkDirectoryName });
             e.HasIndex(x => new { x.SubjectId, x.RootSessionId });
         });
+
+        modelBuilder.Entity<DysonSpeechModelEntity>(e =>
+        {
+            e.ToTable("speech_models");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.RuntimeId).IsRequired();
+            e.Property(x => x.DisplayName).IsRequired();
+            e.Property(x => x.RuntimeKind).IsRequired();
+            e.Property(x => x.Capability).HasConversion<int>();
+            e.HasIndex(x => new { x.SubjectId, x.RuntimeId }).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+        });
+
+        modelBuilder.Entity<DysonSpeechVoiceEntity>(e =>
+        {
+            e.ToTable("speech_voices");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.VoiceId).IsRequired();
+            e.Property(x => x.ModelRuntimeId).IsRequired();
+            e.Property(x => x.DisplayName).IsRequired();
+            e.Property(x => x.Variant).IsRequired();
+            e.HasIndex(x => new { x.SubjectId, x.ModelRuntimeId, x.VoiceId }).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+        });
+
+        modelBuilder.Entity<DysonSpeechWakeNameEntity>(e =>
+        {
+            e.ToTable("speech_wake_names");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Variant1).IsRequired();
+            e.Property(x => x.Variant2).IsRequired();
+            e.Property(x => x.Variant3).IsRequired();
+            e.Property(x => x.Variant4).IsRequired();
+            e.Property(x => x.Variant5).IsRequired();
+            e.Property(x => x.Variant6).IsRequired();
+            e.Property(x => x.Variant7).IsRequired();
+            e.Property(x => x.Variant8).IsRequired();
+            e.HasIndex(x => x.SubjectId).IsUnique();
+        });
+
+        modelBuilder.Entity<DysonRemoteDeviceEntity>(e =>
+        {
+            e.ToTable("remote_devices");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Name).IsRequired();
+            e.Property(x => x.Platform).IsRequired();
+            e.Property(x => x.AppVersion).IsRequired();
+            e.Property(x => x.TokenId).IsRequired().HasMaxLength(22);
+            e.Property(x => x.SecretHash).IsRequired().HasMaxLength(64);
+            e.HasIndex(x => x.TokenId).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+        });
+
+        modelBuilder.Entity<DysonRemotePairingRequestEntity>(e =>
+        {
+            e.ToTable("remote_pairing_requests");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.TicketHash).IsRequired().HasMaxLength(64);
+            e.Property(x => x.DeviceName).IsRequired();
+            e.Property(x => x.Platform).IsRequired();
+            e.Property(x => x.AppVersion).IsRequired();
+            e.Property(x => x.PairingCode).IsRequired().HasMaxLength(6);
+            e.Property(x => x.RemoteAddress).IsRequired();
+            e.Property(x => x.Status).HasConversion<int>();
+            e.HasIndex(x => x.TicketHash).IsUnique();
+            e.HasIndex(x => x.SubjectId);
+            e.HasOne<DysonRemoteDeviceEntity>()
+                .WithMany()
+                .HasForeignKey(x => x.DeviceId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<DysonRemotePeer>(e =>
+        {
+            e.ToTable("remote_peers");
+            e.HasKey(x => x.PeerId);
+            e.Property(x => x.Name).IsRequired();
+            e.Property(x => x.LastHost).IsRequired();
+            e.Property(x => x.Fingerprint).IsRequired();
+        });
+
+        // SQLite materializes DateTime as Unspecified. One converter stamps Kind=Utc on
+        // every DateTime property so JSON keeps the Z. Stored TEXT is unchanged.
+        var utc = new UtcDateTimeValueConverter();
+        var utcNullable = new NullableUtcDateTimeValueConverter();
+        foreach (var property in modelBuilder.Model.GetEntityTypes().SelectMany(t => t.GetProperties()))
+        {
+            if (property.ClrType == typeof(DateTime))
+                property.SetValueConverter(utc);
+            else if (property.ClrType == typeof(DateTime?))
+                property.SetValueConverter(utcNullable);
+        }
     }
 
     /// <summary>Opens a context for <paramref name="databasePath"/> and applies migrations.</summary>

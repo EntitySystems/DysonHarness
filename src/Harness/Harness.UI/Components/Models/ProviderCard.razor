@@ -22,6 +22,68 @@
         <span class="list-item__meta mono">@Provider.BaseUrl</span>
     }
 
+    @if (IsXaiGrok)
+    {
+        <div class="list-item__meta">
+            @if (XaiSummary is { Connected: true } xai)
+            {
+                <text>Signed in@(string.IsNullOrWhiteSpace(xai.Email) ? "" : $" as {xai.Email}") · client version <span class="mono">@xai.ClientVersion</span></text>
+            }
+            else
+            {
+                <text>Not signed in@(XaiSummary is null ? "" : $" · client version {XaiSummary.ClientVersion}")</text>
+            }
+        </div>
+
+        @if (AuthPending && (!string.IsNullOrWhiteSpace(PendingUserCode) || !string.IsNullOrWhiteSpace(PendingAuthUrl)))
+        {
+            <div class="provider-card__device">
+                <div class="list-item__meta">Enter this code on the xAI page, then approve:</div>
+                @if (!string.IsNullOrWhiteSpace(PendingUserCode))
+                {
+                    <div class="provider-card__device-code mono">@PendingUserCode</div>
+                }
+                @if (!string.IsNullOrWhiteSpace(PendingAuthUrl))
+                {
+                    <a href="@PendingAuthUrl" target="_blank" rel="noopener">Open the xAI verification page</a>
+                }
+                <div class="list-item__meta">Waiting for approval…</div>
+            </div>
+        }
+    }
+
+    @if (IsOpenAiCodex)
+    {
+        <div class="list-item__meta">
+            @if (CodexSummary is { Connected: true } codex)
+            {
+                <text>Signed in@(string.IsNullOrWhiteSpace(codex.Email) ? "" : $" as {codex.Email}")</text>
+            }
+            else
+            {
+                <text>Not signed in</text>
+            }
+        </div>
+
+        @if (AuthPending && !string.IsNullOrWhiteSpace(PendingAuthUrl))
+        {
+            <div class="provider-card__device">
+                <div class="list-item__meta">Finish sign-in in the browser…</div>
+                <a href="@PendingAuthUrl" target="_blank" rel="noopener">Open the ChatGPT sign-in page</a>
+            </div>
+        }
+    }
+
+    @if (IsLegacyGrok)
+    {
+        <div class="list-item__meta">Legacy CLIProxy route (deprecated). Native Grok needs no CLIProxy binary.</div>
+    }
+
+    @if (IsLegacyCodex)
+    {
+        <div class="list-item__meta">Legacy CLIProxy route. Switch to native ChatGPT Codex.</div>
+    }
+
     @if (IsCliProxy && !CliProxyInstalled)
     {
         <div class="error-banner">
@@ -70,12 +132,73 @@
         </div>
     }
 
+    @if (Accounts is not null)
+    {
+        <div class="provider-card__accounts">
+            <div class="list-item__meta">Up to 8 accounts. Only the active account is used.</div>
+            @if (Accounts.Count == 0)
+            {
+                <div class="list-item__meta">No Claude accounts yet. Connect to add one.</div>
+            }
+            else
+            {
+                @foreach (var account in Accounts)
+                {
+                    <div class="provider-card__account" @key="AccountRowKey(account)">
+                        <label class="provider-card__account-pick" title="@account.Name">
+                            <input type="radio"
+                                   name="@AccountRadioName"
+                                   checked="@account.IsActive"
+                                   disabled="@(AccountsBusy || ConnectBusy)"
+                                   @onchange="() => OnSelectAccount.InvokeAsync(account.Name)" />
+                            <span class="provider-card__account-name">@account.Display</span>
+                            @if (account.IsActive)
+                            {
+                                <span class="provider-card__account-active">Active</span>
+                            }
+                        </label>
+                        <button type="button"
+                                class="btn btn-ghost btn--xs"
+                                disabled="@(AccountsBusy || ConnectBusy)"
+                                @onclick="() => OnRemoveAccount.InvokeAsync(account.Name)">
+                            Remove
+                        </button>
+                    </div>
+                }
+            }
+        </div>
+    }
+
     <div class="btn-row provider-card__actions">
         @if (IsDirectManaged)
         {
             <button type="button" class="btn btn-primary btn--sm" @onclick="OnBrowseModels">Browse models</button>
             <button type="button" class="btn btn--sm" @onclick="OnUpdateApiKey">Update API key</button>
             <button type="button" class="btn btn-ghost btn--sm" @onclick="OnDelete">Delete</button>
+        }
+        else if (IsXaiGrok || IsOpenAiCodex)
+        {
+            @if (AuthPending)
+            {
+                <button type="button" class="btn btn-primary btn--sm" @onclick="OnCancelConnect">Cancel sign-in</button>
+            }
+            else
+            {
+                <button type="button" class="btn btn-primary btn--sm"
+                        disabled="@ConnectBusy"
+                        @onclick="OnConnect">
+                    @(ConnectBusy ? "Connecting…" : "Connect")
+                </button>
+            }
+            <button type="button" class="btn btn--sm"
+                    disabled="@VerifyBusy"
+                    @onclick="OnVerify">
+                @(VerifyBusy ? "Verifying…" : "Verify / Refresh models")
+            </button>
+            <button type="button" class="btn btn-ghost btn--sm"
+                    @onclick="OnDisconnect">@(IsOpenAiCodex ? "Disconnect" : "Sign out")</button>
+            <button type="button" class="btn btn-ghost btn--sm"
+                    @onclick="OnDelete">Delete</button>
         }
         else if (IsCliProxy)
         {
@@ -92,7 +215,7 @@
                 <button type="button" class="btn btn-primary btn--sm"
                         disabled="@(ConnectBusy || !CliProxyInstalled)"
                         @onclick="OnConnect">
-                    @(ConnectBusy ? "Connecting…" : "Connect")
+                    @(ConnectBusy ? "Connecting…" : Accounts is { Count: > 0 } ? "Add account" : "Connect")
                 </button>
             }
             <button type="button" class="btn btn--sm"
@@ -100,6 +223,16 @@
                     @onclick="OnVerify">
                 @(VerifyBusy ? "Verifying…" : "Verify / Refresh models")
             </button>
+            @if (IsLegacyGrok)
+            {
+                <button type="button" class="btn btn--sm"
+                        @onclick="OnSwitchToNative">Switch to native Grok</button>
+            }
+            @if (IsLegacyCodex)
+            {
+                <button type="button" class="btn btn--sm"
+                        @onclick="OnSwitchToNativeCodex">Switch to native ChatGPT Codex</button>
+            }
             <button type="button" class="btn btn-ghost btn--sm"
                     @onclick="OnDisconnect">Disconnect</button>
             <button type="button" class="btn btn-ghost btn--sm"
@@ -107,6 +240,15 @@
         }
         else
         {
+            @if (IsCustomOpenAi)
+            {
+                <button type="button"
+                        class="btn btn-primary btn--sm"
+                        disabled="@RefreshBusy"
+                        @onclick="OnRefreshModels">
+                    @(RefreshBusy ? "Refreshing…" : "Refresh models")
+                </button>
+            }
             <button type="button" class="btn btn--sm" @onclick="OnEditProvider">Edit</button>
             <button type="button" class="btn btn-ghost btn--sm" @onclick="OnDeleteProvider">Delete</button>
         }
@@ -120,9 +262,11 @@
                 <div class="list-item__meta">
                     @(IsDirectManaged
                         ? "No slugs yet — Browse models to enable some."
-                        : IsManaged
-                            ? "No slugs yet — Connect then Verify / Refresh models."
-                            : "No slugs")
+                        : IsCustomOpenAi
+                            ? "No slugs yet — Refresh models, or add one."
+                            : IsManaged
+                                ? "No slugs yet — Connect then Verify / Refresh models."
+                                : "No slugs")
                 </div>
             }
             else
@@ -132,6 +276,7 @@
                     <SlugRow Slug="slug"
                              IsManaged="IsManaged"
                              IsDirectManaged="IsDirectManaged"
+                             CanToggleEnabled="IsCustomOpenAi"
                              ContextStepBusy="ContextStepBusySlugId == slug.Id"
                              OnSetDefault="() => OnSetDefault.InvokeAsync(slug)"
                              OnToggleEnabled="() => OnToggleEnabled.InvokeAsync(slug)"
@@ -162,11 +307,51 @@
     /// <summary>CLIProxy OAuth chrome (Connect / Verify / missing binary).</summary>
     public bool IsCliProxy => DysonManagedSources.IsCliProxy(Provider.ManagedSource);
 
+    /// <summary>Native xAI/Grok OAuth chrome (device-code panel, sign out); no CLIProxy involved.</summary>
+    public bool IsXaiGrok => DysonManagedSources.IsXaiGrok(Provider.ManagedSource);
+
+    /// <summary>Native ChatGPT Codex OAuth chrome (authorize link, disconnect); no CLIProxy involved.</summary>
+    public bool IsOpenAiCodex => DysonManagedSources.IsOpenAiCodex(Provider.ManagedSource);
+
+    /// <summary>Native xAI account facts (email, client version); null when unknown.</summary>
+    [Parameter] public XaiGrokAccountSummary? XaiSummary { get; set; }
+
+    /// <summary>Native ChatGPT account email; null when unknown.</summary>
+    [Parameter] public OpenAiCodexAccountSummary? CodexSummary { get; set; }
+
+    [Parameter] public EventCallback OnCancelConnect { get; set; }
+
+    /// <summary>Legacy <c>cliproxy-grok</c> card: offers the in-place switch to native Grok.</summary>
+    public bool IsLegacyGrok => string.Equals(Provider.ManagedSource, DysonManagedSources.CliProxyGrok, StringComparison.Ordinal);
+
+    /// <summary>Legacy <c>cliproxy-codex</c> card: offers the in-place switch to native ChatGPT Codex.</summary>
+    public bool IsLegacyCodex => string.Equals(Provider.ManagedSource, DysonManagedSources.CliProxyCodex, StringComparison.Ordinal);
+
+    [Parameter] public EventCallback OnSwitchToNative { get; set; }
+
+    [Parameter] public EventCallback OnSwitchToNativeCodex { get; set; }
+
     /// <summary>Direct API-key managed provider (OpenRouter / OrcaRouter).</summary>
     public bool IsDirectManaged => DysonManagedSources.IsDirectManaged(Provider.ManagedSource);
 
+    /// <summary>Manual OpenAI-compatible provider (Refresh models).</summary>
+    public bool IsCustomOpenAi => !IsManaged
+        && string.Equals(Provider.ProviderKind, DysonProviderKinds.OpenAICompatible, StringComparison.Ordinal);
+
     /// <summary>False blocks Connect / Verify (CLIProxyAPI binary missing).</summary>
     [Parameter] public bool CliProxyInstalled { get; set; }
+
+    /// <summary>Claude accounts. Null hides the section (non-Claude cards, or a failed load).</summary>
+    [Parameter] public IReadOnlyList<ClaudeAccount>? Accounts { get; set; }
+
+    /// <summary>True while the parent is listing, selecting, or removing an account.</summary>
+    [Parameter] public bool AccountsBusy { get; set; }
+
+    /// <summary>Selects the account name as the active Claude credential. No confirm.</summary>
+    [Parameter] public EventCallback<string> OnSelectAccount { get; set; }
+
+    /// <summary>Removes the account name (parent confirms; deletes that credential file).</summary>
+    [Parameter] public EventCallback<string> OnRemoveAccount { get; set; }
 
     /// <summary>Parent-managed: a Connect auth session is pending for this provider.</summary>
     [Parameter] public bool AuthPending { get; set; }
@@ -174,6 +359,12 @@
     /// <summary>Parent-managed per-provider busy flags.</summary>
     [Parameter] public bool ConnectBusy { get; set; }
     [Parameter] public bool VerifyBusy { get; set; }
+
+    /// <summary>True while this custom OpenAI provider is refreshing its model list.</summary>
+    [Parameter] public bool RefreshBusy { get; set; }
+
+    /// <summary>Lists models for a custom OpenAI-compatible provider and syncs slugs.</summary>
+    [Parameter] public EventCallback OnRefreshModels { get; set; }
 
     /// <summary>Optional pending device code / auth URL shown while <see cref="AuthPending"/>.</summary>
     [Parameter] public string? PendingUserCode { get; set; }
@@ -210,6 +401,10 @@
     [Parameter] public EventCallback<(DysonModelSlugEntity slug, string effort)> OnSetEffort { get; set; }
     [Parameter] public EventCallback<(DysonModelSlugEntity slug, List<string> modes)> OnModesChanged { get; set; }
     [Parameter] public EventCallback<(DysonModelSlugEntity slug, int delta)> OnStepContext { get; set; }
+
+    private string AccountRadioName => $"claude-account-{Provider.Id:N}";
+
+    private static string AccountRowKey(ClaudeAccount account) => account.Name + account.IsActive;
 
     private string SlugSummary
     {

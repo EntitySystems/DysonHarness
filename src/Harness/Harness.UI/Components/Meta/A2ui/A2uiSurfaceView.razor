@@ -1,0 +1,336 @@
+@namespace Harness.UI.Components.Meta.A2ui
+@using System.Text.Json.Nodes
+@using DysonHarness
+@using Harness.UI.Components.Meta
+@implements IAsyncDisposable
+@inject DysonFilePreviewStore Previews
+@inject IJSRuntime Js
+
+@* Renders one validated A2UI surface. Owns the local data model; all binding logic is DysonA2uiBinding (Engine). *@
+<div class="a2ui-surface">
+    @if (!string.IsNullOrWhiteSpace(Surface.LastError))
+    {
+        <div class="a2ui-error" role="alert">@Surface.LastError</div>
+    }
+    @if (Surface.Components.ContainsKey("root"))
+    {
+        <A2uiNode View="this" Id="root" Scope="" Depth="1" />
+    }
+    @if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <div class="a2ui-error" role="alert">@Error</div>
+    }
+    @* Escape closes the open modal only: it must not reach a host's own Escape handler (the HUD drawer collapses on it). *@
+    <div class="a2ui-surface__modals" @onkeydown:stopPropagation="true">
+        @if (UsesModel3D)
+        {
+            <A2uiModel3DModal Item="_model3d" OnClose="CloseModel3D" />
+        }
+        <A2uiImageModal View="this" Item="_image" OnClose="CloseImage" />
+        <A2uiDirectoryModal View="this" Item="_directory" OnClose="CloseDirectory" />
+    </div>
+</div>
+
+@code {
+    private JsonObject _model = [];
+    private string? _surfaceId;
+    private int _revision = -1;
+    private bool _render = true;
+    private DysonA2uiSurface? _lastSurface;
+    private (bool Locked, bool Busy, string? Error, bool OpenBusy, DysonUserQuestion? Question, int StateVersion) _last;
+    private IReadOnlyDictionary<Guid, DysonUserQuestion?>? _lastEmbedded;
+    private readonly A2uiEnter _enter = new();
+    private A2uiModel3DOpen? _model3d;
+    private string? _model3dPreviewId;
+    private A2uiImageOpen? _image;
+    private List<string> _imagePreviewIds = [];
+    private A2uiDirectoryOpen? _directory;
+    private readonly Dictionary<string, string> _directoryLast = new(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired] public DysonA2uiSurface Surface { get; set; } = default!;
+
+    /// <summary>Turn that holds the surface. Ignored by the host for derived <c>dyson_question_*</c> cards.</summary>
+    [Parameter] public Guid TurnId { get; set; }
+
+    /// <summary>Answered question: inputs and Buttons disabled. ActionButtons stay enabled.</summary>
+    [Parameter] public bool Locked { get; set; }
+
+    /// <summary>An action on this surface is in flight.</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    /// <summary>Host error for the last action on this surface.</summary>
+    [Parameter] public string? Error { get; set; }
+
+    /// <summary>Bound question, when any: drives the question-bound Button's disabled state.</summary>
+    [Parameter] public DysonUserQuestion? Question { get; set; }
+
+    [Parameter] public EventCallback<MetaChatA2uiAction> OnAction { get; set; }
+
+    /// <summary>ActionButton click with its built-in func key.</summary>
+    [Parameter] public EventCallback<string> OnOpen { get; set; }
+
+    [Parameter] public bool OpenBusy { get; set; }
+
+    /// <summary>Appended while the feed is on screen (the row's <c>--live</c> signal): components appear in sequence. Else static.</summary>
+    [Parameter] public bool Live { get; set; }
+
+    [Parameter] public IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedQuestions { get; set; } = MetaChatItems.NoEmbeddedQuestions;
+
+    /// <summary>Feed busy/error map for cards embedded by QuestionSlots.</summary>
+    [Parameter] public MetaChatA2uiState? State { get; set; }
+
+    internal JsonObject Model => _model;
+
+    /// <summary>True after a local edit since the last agent revision.</summary>
+    internal bool Dirty { get; private set; }
+
+    /// <summary>Entrance style for the node wrapper; null when this surface is not live or the node does not animate.</summary>
+    internal string? EnterStyle(string? id) => Live ? _enter.Style(id) : null;
+
+    internal JsonObject? Component(string? id) =>
+        id is not null && Surface.Components.TryGetValue(id, out var component) ? component : null;
+
+    /// <summary>
+    /// Two-way binding: writes <paramref name="value"/> at the input's <c>@path</c> (relative paths under
+    /// <paramref name="scope"/>). A literal value is not bound and is not written.
+    /// </summary>
+    internal void Write(JsonNode? binding, string scope, JsonNode? value)
+    {
+        if (value is null || Locked || Busy
+            || binding is not JsonObject o
+            || o["@path"] is not JsonValue pathValue
+            || !pathValue.TryGetValue<string>(out var path))
+        {
+            return;
+        }
+
+        var pointer = path.StartsWith('/') ? path : $"{scope.TrimEnd('/')}/{path}";
+        var written = DysonA2uiBinding.Write(_model, pointer, value);
+        if (written.IsError)
+            return;
+
+        _model = written.Value;
+        if (Question is { } bound && Surface.QuestionId == bound.Id)
+        {
+            _model = DysonA2uiQuestionBridge.ClearSelectionForCustom(bound, Surface, _model, pointer, value);
+            _model = DysonA2uiQuestionBridge.ClearCustomForSelection(bound, Surface, _model, pointer, value);
+        }
+        Dirty = true;
+        _render = true;
+        StateHasChanged();
+    }
+
+    internal Task ClickAsync(string componentId)
+    {
+        if (Locked || Busy)
+            return Task.CompletedTask;
+        return OnAction.InvokeAsync(new MetaChatA2uiAction(TurnId, Surface.SurfaceId, componentId, (JsonObject)_model.DeepClone()));
+    }
+
+    internal Task OpenAsync(string func) => OpenBusy ? Task.CompletedTask : OnOpen.InvokeAsync(func);
+
+    /// <summary>Set by a Model3D child once its viewer attached: dispose then drops this surface's viewers.</summary>
+    internal bool UsesModel3D { get; set; }
+
+    /// <summary>Opens the large Model3D view. It lives here (stable via <c>@key</c>), after the node tree, so revisions keep it.</summary>
+    internal void OpenModel3D(string nodeId, string title, DysonA2uiModel3DCard card)
+    {
+        ReleaseImage();
+        _directory = null;
+        Previews.Remove(_model3dPreviewId);
+        _model3dPreviewId = Previews.PutFile(card.AbsolutePath, card.ContentType);
+        _model3d = new A2uiModel3DOpen(nodeId, title, card, DysonFilePreviewStore.UrlFor(_model3dPreviewId));
+        UsesModel3D = true;
+        _render = true;
+        StateHasChanged();
+    }
+
+    /// <summary>Opens the large Image view (one expanded item at a time). It registers its own preview id, so an inline rebuild cannot orphan it.</summary>
+    internal void OpenImage(string nodeId, string alt, string? title, string caption, DysonA2uiImageCard card)
+    {
+        ReleaseImage();
+        var slide = new A2uiImageSlide(alt, title, caption, null, null, null, null);
+        OpenGallery(nodeId, "", [new A2uiSlideSource(slide, card)], 0, false);
+    }
+
+    /// <summary>
+    /// Opens the large Image view on one or more slides. It registers its own preview ids (one per path slide, released on close,
+    /// replace and dispose), so an inline rebuild cannot orphan them.
+    /// ponytail: an in-flight list change (A to B to A) can orphan path-only entries (a few hundred bytes each); not fixed.
+    /// </summary>
+    internal void OpenGallery(string nodeId, string title, IReadOnlyList<A2uiSlideSource> sources, int index, bool remoteConsented)
+    {
+        _model3d = null;
+        Previews.Remove(_model3dPreviewId);
+        _model3dPreviewId = null;
+        ReleaseImage();
+        _directory = null;
+        var slides = new List<A2uiImageSlide>(sources.Count);
+        foreach (var (slide, card) in sources)
+        {
+            if (card is null)
+            {
+                slides.Add(slide);
+                continue;
+            }
+
+            var id = Previews.PutFile(card.AbsolutePath, card.ContentType);
+            _imagePreviewIds.Add(id);
+            slides.Add(slide with { PreviewUrl = DysonFilePreviewStore.UrlFor(id), OpenFunc = card.OpenFunc });
+        }
+
+        if (slides.Count == 0)
+            return;
+        _image = new A2uiImageOpen(nodeId, title, slides, Math.Clamp(index, 0, slides.Count - 1), remoteConsented);
+        _render = true;
+        StateHasChanged();
+    }
+
+    /// <summary>Opens the folder modal at <paramref name="relativePath"/> (one expanded item at a time) and remembers it as this card's last folder.</summary>
+    internal void OpenDirectory(string nodeId, string title, string relativePath, string cardPath)
+    {
+        _model3d = null;
+        Previews.Remove(_model3dPreviewId);
+        _model3dPreviewId = null;
+        ReleaseImage();
+        _directoryLast[nodeId] = relativePath;
+        _directory = new A2uiDirectoryOpen(nodeId, title, relativePath, cardPath);
+        _render = true;
+        StateHasChanged();
+    }
+
+    /// <summary>The modal's current folder for a card; no re-render.</summary>
+    internal void RememberDirectory(string nodeId, string relativePath) => _directoryLast[nodeId] = relativePath;
+
+    /// <summary>Where the card's expand button opens: the last folder the modal showed for that node (so it returns there after a file open), else the card's folder.</summary>
+    internal string DirectoryStart(string? nodeId, string cardRelativePath) =>
+        nodeId is not null && _directoryLast.TryGetValue(nodeId, out var last) ? last : cardRelativePath;
+
+    /// <summary>The card's path changed: its remembered folder no longer applies.</summary>
+    internal void ForgetDirectory(string nodeId) => _directoryLast.Remove(nodeId);
+
+    private void CloseDirectory()
+    {
+        _directory = null;
+        _render = true;
+        StateHasChanged();
+    }
+
+    private void CloseImage()
+    {
+        ReleaseImage();
+        _render = true;
+        StateHasChanged();
+    }
+
+    private void ReleaseImage()
+    {
+        _image = null;
+        foreach (var id in _imagePreviewIds)
+            Previews.Remove(id);
+        _imagePreviewIds = [];
+    }
+
+    private void CloseModel3D()
+    {
+        _model3d = null;
+        Previews.Remove(_model3dPreviewId);
+        _model3dPreviewId = null;
+        _render = true;
+        StateHasChanged();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Previews.Remove(_model3dPreviewId);
+        _model3dPreviewId = null;
+        ReleaseImage();
+        if (!UsesModel3D)
+            return;
+
+        var module = await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
+            Js, "import", "./" + Assets["Components/Meta/A2ui/A2uiModel3D.razor.js"]);
+        if (module is null)
+            return;
+        await DysonCircuitJs.InvokeVoidAsync(module, "disposeSurface", $"{TurnId:N}/{Surface.SurfaceId}/");
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+        {
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        // An agent update (new revision) wins over local edits.
+        if (!string.Equals(Surface.SurfaceId, _surfaceId, StringComparison.Ordinal) || Surface.Revision != _revision)
+        {
+            _model = (JsonObject)Surface.DataModel.DeepClone();
+            _surfaceId = Surface.SurfaceId;
+            _revision = Surface.Revision;
+            Dirty = false;
+            _render = true;
+            if (Live)
+                _enter.Schedule(Surface, Environment.TickCount64);
+        }
+
+        // The open model's node is gone (deleteSurface, replaced component): close the large view.
+        if (_model3d is { } open && A2uiProps.Str(Component(open.NodeId)?["component"]) != DysonA2uiModel3D.ComponentName)
+        {
+            _model3d = null;
+            Previews.Remove(_model3dPreviewId);
+            _model3dPreviewId = null;
+            _render = true;
+        }
+
+        // The open image's node is gone (deleteSurface, replaced component): close the large view.
+        if (_image is { } openImage
+            && A2uiProps.Str(Component(openImage.NodeId)?["component"]) is not (DysonA2uiImage.ComponentName or DysonA2uiImageGallery.ComponentName))
+        {
+            ReleaseImage();
+            _render = true;
+        }
+
+        // The open folder's node is gone (deleteSurface, replaced component) or the agent re-pointed its path: close the modal.
+        if (_directory is { } openDirectory
+            && (A2uiProps.Str(Component(openDirectory.NodeId)?["component"]) != DysonA2uiDirectoryView.ComponentName
+                || A2uiProps.Str(Component(openDirectory.NodeId)?["path"]) != openDirectory.CardPath))
+        {
+            _directoryLast.Remove(openDirectory.NodeId);
+            _directory = null;
+            _render = true;
+        }
+
+        // Drop remembered folders of cards that no longer exist.
+        foreach (var stale in _directoryLast.Keys.Where(k => Component(k) is null).ToList())
+            _directoryLast.Remove(stale);
+
+        var current = (Locked, Busy, Error, OpenBusy, Question, State?.Version ?? 0);
+        if (!ReferenceEquals(Surface, _lastSurface) || current != _last || !SameEmbedded(EmbeddedQuestions, _lastEmbedded))
+            _render = true;
+        _lastSurface = Surface;
+        _last = current;
+        _lastEmbedded = EmbeddedQuestions;
+    }
+
+    protected override bool ShouldRender() => _render;
+
+    protected override void OnAfterRender(bool firstRender) => _render = false;
+
+    private static bool SameEmbedded(
+        IReadOnlyDictionary<Guid, DysonUserQuestion?> next,
+        IReadOnlyDictionary<Guid, DysonUserQuestion?>? previous)
+    {
+        if (previous is null || next.Count != previous.Count)
+            return false;
+        foreach (var (id, question) in next)
+        {
+            if (!previous.TryGetValue(id, out var old) || !ReferenceEquals(old, question))
+                return false;
+        }
+
+        return true;
+    }
+}

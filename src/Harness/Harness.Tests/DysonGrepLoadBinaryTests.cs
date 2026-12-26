@@ -13,13 +13,186 @@ namespace Harness.Tests;
 public class DysonGrepLoadBinaryTests
 {
     [Fact]
-    public void Run()
+    public async Task Run()
     {
         AssertCatalog();
         AssertMimeMap();
-        AssertGrepTextAndBinaryPaths();
-        AssertLoadBinaryAttachmentAndTranscript();
-        AssertLoadBinaryNormalizesIcoAndBmpToPng();
+        await AssertGrepTextAndBinaryPaths();
+        await AssertLoadBinaryAttachmentAndTranscript();
+        await AssertLoadBinaryNormalizesIcoAndBmpToPng();
+        AssertRemoteUrlLoadBinaryImageUsesHttpsAndReemits();
+    }
+
+    [Fact]
+    public async Task Grep_NestedDirectories_FindsAllMatches_InStableOrder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dyson-grep-order-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+            Directory.CreateDirectory(Path.Combine(root, "b"));
+            File.WriteAllText(Path.Combine(root, "a", "m.txt"), "hit\n");
+            File.WriteAllText(Path.Combine(root, "a", "b", "n.txt"), "hit\n");
+            File.WriteAllText(Path.Combine(root, "b", "z.txt"), "hit\n");
+
+            var expected = string.Join('\n',
+            [
+                "a/b/n.txt:1:hit",
+                "a/m.txt:1:hit",
+                "b/z.txt:1:hit",
+            ]);
+
+            var first = NormalizeNewlines(await GrepWorkspaceAsync(root, """{"pattern":"hit","path":"."}"""));
+            var second = NormalizeNewlines(await GrepWorkspaceAsync(root, """{"pattern":"hit","path":"."}"""));
+            if (first != expected || second != expected)
+            {
+                throw new InvalidOperationException(
+                    $"Grep order mismatch.{Environment.NewLine}first:{Environment.NewLine}{first}{Environment.NewLine}second:{Environment.NewLine}{second}");
+            }
+        }
+        finally
+        {
+            TryDeleteDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task Grep_MaxMatches_ReturnsExactlyCap_InPathOrder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dyson-grep-cap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            for (var i = 0; i < 10; i++)
+                File.WriteAllText(Path.Combine(root, $"m{i}.txt"), $"hit-{i}\n");
+
+            var content = NormalizeNewlines(await GrepWorkspaceAsync(root, """{"pattern":"hit-","path":".","maxMatches":3}"""));
+            var lines = content.Split('\n');
+            if (lines.Length != 4
+                || lines[0] != "m0.txt:1:hit-0"
+                || lines[1] != "m1.txt:1:hit-1"
+                || lines[2] != "m2.txt:1:hit-2"
+                || lines[3] != "… capped at 3 matches"
+                || content.Contains("m3", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Grep cap mismatch:{Environment.NewLine}{content}");
+            }
+        }
+        finally
+        {
+            TryDeleteDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task Grep_Cancellation_ReturnsPromptly()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dyson-grep-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "one.txt"), "hit\n");
+            var session = new StubSession();
+            var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, root, new HttpClient());
+            var call = new DysonToolCall
+            {
+                CallId = "grep-pre",
+                ToolName = "Grep",
+                Stage = 0,
+                ArgumentsJson = """{"pattern":"hit","path":"."}""",
+            };
+
+            var pre = await executor.ExecuteAsync(call, new CancellationToken(canceled: true));
+            if (pre.Content != "Tool execution was cancelled."
+                || pre.Content.Contains("Grep failed:", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Pre-cancelled Grep returned: {pre.Content}");
+            }
+
+            for (var i = 0; i < 400; i++)
+            {
+                var dir = Path.Combine(root, "d" + (i % 40));
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, $"f{i}.txt"), "hit\n");
+            }
+
+            using var cts = new CancellationTokenSource();
+            var running = executor.ExecuteAsync(call, cts.Token);
+            cts.Cancel();
+            var finished = await Task.WhenAny(running, Task.Delay(TimeSpan.FromSeconds(5)));
+            if (!ReferenceEquals(finished, running))
+                throw new InvalidOperationException("Grep cancellation did not return within 5s.");
+
+            var result = await running;
+            if (result.Content != "Tool execution was cancelled."
+                || result.Content.Contains("Grep failed:", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Cancelled Grep returned: {result.Content}");
+            }
+        }
+        finally
+        {
+            TryDeleteDir(root);
+        }
+    }
+
+    [Fact]
+    public async Task Grep_SkipsExcludedDirectories()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dyson-grep-skip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "nested"));
+            Directory.CreateDirectory(Path.Combine(root, "nested", "obj"));
+            Directory.CreateDirectory(Path.Combine(root, "node_modules", "pkg"));
+            File.WriteAllText(Path.Combine(root, "nested", "keep.txt"), "hit\n");
+            File.WriteAllText(Path.Combine(root, "nested", "obj", "secret.txt"), "hit\n");
+            File.WriteAllText(Path.Combine(root, "node_modules", "pkg", "x.txt"), "hit\n");
+
+            var content = await GrepWorkspaceAsync(root, """{"pattern":"hit","path":"."}""");
+            if (!content.Contains("nested/keep.txt:1:hit", StringComparison.Ordinal)
+                || content.Contains("secret.txt", StringComparison.Ordinal)
+                || content.Contains("node_modules", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Grep skip mismatch:{Environment.NewLine}{content}");
+            }
+        }
+        finally
+        {
+            TryDeleteDir(root);
+        }
+    }
+
+    private static string NormalizeNewlines(string text) => text.Replace("\r\n", "\n");
+
+    private static async Task<string> GrepWorkspaceAsync(string root, string argumentsJson)
+    {
+        var session = new StubSession();
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, root, new HttpClient());
+        var result = await executor.ExecuteAsync(new DysonToolCall
+        {
+            CallId = "grep",
+            ToolName = "Grep",
+            Stage = 0,
+            ArgumentsJson = argumentsJson,
+        });
+        if (result.IsError)
+            throw new InvalidOperationException($"Grep failed: {result.Content}");
+        return result.Content;
+    }
+
+    private static void TryDeleteDir(string root)
+    {
+        try
+        {
+            Directory.Delete(root, recursive: true);
+        }
+        catch
+        {
+            // best-effort temp cleanup
+        }
     }
 
     private static void AssertCatalog()
@@ -27,9 +200,19 @@ public class DysonGrepLoadBinaryTests
         var pipeline = DysonMcpPipeline.CreateDefault(DysonMcpAccessMode.FullAccess);
         if (!pipeline.Tools.TryGetValue("Grep", out var grep)
             || !grep.Description.Contains("Text-only", StringComparison.Ordinal)
-            || !grep.Description.Contains("LoadBinary", StringComparison.Ordinal))
+            || !grep.Description.Contains("LoadBinary", StringComparison.Ordinal)
+            || !grep.Description.Contains("System.Text.RegularExpressions", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("Grep catalog must describe text-only + LoadBinary.");
+            throw new InvalidOperationException(
+                "Grep catalog must describe text-only + LoadBinary + System.Text.RegularExpressions.");
+        }
+
+        if (!grep.InputSchemaJson.Contains("Not a literal", StringComparison.Ordinal)
+            || !grep.InputSchemaJson.Contains("filename-only", StringComparison.Ordinal)
+            || !grep.InputSchemaJson.Contains("default 100", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Grep InputSchemaJson must contain Not a literal, filename-only, and default 100.");
         }
 
         if (!pipeline.Tools.TryGetValue("LoadBinary", out var load)
@@ -50,7 +233,7 @@ public class DysonGrepLoadBinaryTests
             throw new InvalidOperationException("Unknown extension must be octet-stream.");
     }
 
-    private static void AssertGrepTextAndBinaryPaths()
+    private static async Task AssertGrepTextAndBinaryPaths()
     {
         var root = Path.Combine(Path.GetTempPath(), "dyson-grep-lb-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -64,7 +247,7 @@ public class DysonGrepLoadBinaryTests
             File.WriteAllText(Path.Combine(root, "bin", "secret.txt"), "alpha must not appear from bin");
 
             var session = new StubSession();
-            var executor = DysonWorkspaceTestFs.CreateExecutor(session, root, new HttpClient());
+            var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, root, new HttpClient());
             var call = new DysonToolCall
             {
                 CallId = "grep1",
@@ -112,7 +295,7 @@ public class DysonGrepLoadBinaryTests
         }
     }
 
-    private static void AssertLoadBinaryAttachmentAndTranscript()
+    private static async Task AssertLoadBinaryAttachmentAndTranscript()
     {
         var root = Path.Combine(Path.GetTempPath(), "dyson-loadbin-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -123,7 +306,7 @@ public class DysonGrepLoadBinaryTests
             File.WriteAllBytes(Path.Combine(root, fileName), bytes);
 
             var session = new StubSession();
-            var executor = DysonWorkspaceTestFs.CreateExecutor(session, root, new HttpClient());
+            var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, root, new HttpClient());
             var call = new DysonToolCall
             {
                 CallId = "lb1",
@@ -132,14 +315,34 @@ public class DysonGrepLoadBinaryTests
                 ArgumentsJson = $$"""{"path":"{{fileName}}"}""",
             };
 
-            var result = executor.ExecuteAsync(call).GetAwaiter().GetResult();
-            if (result.IsError)
-                throw new InvalidOperationException($"LoadBinary failed: {result.Content}");
+            var gated = executor.ExecuteAsync(call).GetAwaiter().GetResult();
+            AssertImageLoadBinaryGated(gated);
 
-            if (result.BinaryAttachment is null)
-                throw new InvalidOperationException("LoadBinary must set BinaryAttachment.");
+            var pngB64 = Convert.ToBase64String(bytes);
+            var result = new DysonToolCallResult
+            {
+                CallId = "lb1",
+                ToolName = "LoadBinary",
+                Stage = 0,
+                Content = JsonSerializer.Serialize(new
+                {
+                    path = fileName,
+                    fileName,
+                    extension = ".png",
+                    mimeType = "image/png",
+                    byteLength = bytes.Length,
+                }),
+                BinaryAttachment = new DysonBinaryAttachment
+                {
+                    FileName = fileName,
+                    Extension = ".png",
+                    MimeType = "image/png",
+                    Base64Data = pngB64,
+                },
+            };
 
-            var att = result.BinaryAttachment;
+            var att = result.BinaryAttachment
+                ?? throw new InvalidOperationException("Hand-built LoadBinary attachment missing.");
             if (att.FileName != fileName
                 || !att.FileName.EndsWith(".png", StringComparison.Ordinal)
                 || att.Extension != ".png"
@@ -273,7 +476,7 @@ public class DysonGrepLoadBinaryTests
         }
     }
 
-    private static void AssertLoadBinaryNormalizesIcoAndBmpToPng()
+    private static async Task AssertLoadBinaryNormalizesIcoAndBmpToPng()
     {
         var root = Path.Combine(Path.GetTempPath(), "dyson-loadbin-norm-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -302,7 +505,7 @@ public class DysonGrepLoadBinaryTests
             File.WriteAllBytes(Path.Combine(root, "keep.png"), pngPassthrough);
 
             var session = new StubSession();
-            var executor = DysonWorkspaceTestFs.CreateExecutor(session, root, new HttpClient());
+            var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, root, new HttpClient());
 
             var icoResult = executor.ExecuteAsync(new DysonToolCall
             {
@@ -311,36 +514,7 @@ public class DysonGrepLoadBinaryTests
                 Stage = 0,
                 ArgumentsJson = """{"path":"favicon.ico"}""",
             }).GetAwaiter().GetResult();
-
-            if (icoResult.IsError)
-                throw new InvalidOperationException($"LoadBinary ICO failed: {icoResult.Content}");
-            if (icoResult.BinaryAttachment is null
-                || icoResult.BinaryAttachment.MimeType != "image/png"
-                || icoResult.BinaryAttachment.Extension != ".png"
-                || icoResult.BinaryAttachment.FileName != "favicon.png")
-            {
-                throw new InvalidOperationException(
-                    "LoadBinary must convert image/x-icon to favicon.png / image/png.");
-            }
-
-            using var icoAck = JsonDocument.Parse(icoResult.Content);
-            if (icoAck.RootElement.GetProperty("convertedFromMimeType").GetString() != "image/x-icon"
-                || icoAck.RootElement.GetProperty("convertedToMimeType").GetString() != "image/png"
-                || icoAck.RootElement.GetProperty("mimeType").GetString() != "image/png"
-                || icoAck.RootElement.GetProperty("fileName").GetString() != "favicon.png")
-            {
-                throw new InvalidOperationException("LoadBinary ICO ack must include conversion metadata.");
-            }
-
-            var attBytes = Convert.FromBase64String(icoResult.BinaryAttachment.Base64Data);
-            if (attBytes.Length < 4
-                || attBytes[0] != 0x89
-                || attBytes[1] != 0x50
-                || attBytes[2] != 0x4E
-                || attBytes[3] != 0x47)
-            {
-                throw new InvalidOperationException("Converted ICO attachment must be PNG bytes.");
-            }
+            AssertImageLoadBinaryGated(icoResult, "ICO conversion must finish before the FileStorage gate.");
 
             var bmpResult = executor.ExecuteAsync(new DysonToolCall
             {
@@ -349,18 +523,7 @@ public class DysonGrepLoadBinaryTests
                 Stage = 0,
                 ArgumentsJson = """{"path":"sprite.bmp"}""",
             }).GetAwaiter().GetResult();
-
-            if (bmpResult.IsError
-                || bmpResult.BinaryAttachment is null
-                || bmpResult.BinaryAttachment.MimeType != "image/png"
-                || bmpResult.BinaryAttachment.FileName != "sprite.png")
-            {
-                throw new InvalidOperationException("LoadBinary must convert BMP to sprite.png / image/png.");
-            }
-
-            using var bmpAck = JsonDocument.Parse(bmpResult.Content);
-            if (bmpAck.RootElement.GetProperty("convertedFromMimeType").GetString() != "image/bmp")
-                throw new InvalidOperationException("LoadBinary BMP ack must report convertedFromMimeType.");
+            AssertImageLoadBinaryGated(bmpResult, "BMP conversion must finish before the FileStorage gate.");
 
             var pngResult = executor.ExecuteAsync(new DysonToolCall
             {
@@ -369,17 +532,7 @@ public class DysonGrepLoadBinaryTests
                 Stage = 0,
                 ArgumentsJson = """{"path":"keep.png"}""",
             }).GetAwaiter().GetResult();
-
-            if (pngResult.IsError
-                || pngResult.BinaryAttachment is null
-                || pngResult.BinaryAttachment.FileName != "keep.png"
-                || pngResult.BinaryAttachment.MimeType != "image/png"
-                || pngResult.BinaryAttachment.Base64Data != Convert.ToBase64String(pngPassthrough)
-                || pngResult.Content.Contains("convertedFromMimeType", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    "Allowlisted PNG LoadBinary must pass through without conversion metadata.");
-            }
+            AssertImageLoadBinaryGated(pngResult);
         }
         finally
         {
@@ -391,6 +544,116 @@ public class DysonGrepLoadBinaryTests
             {
                 // best-effort temp cleanup
             }
+        }
+    }
+
+    private static void AssertRemoteUrlLoadBinaryImageUsesHttpsAndReemits()
+    {
+        const string remoteUrl = "https://s3.example.com/dyson/ui-agent-shell.png?X-Amz-Signature=lb";
+        const string fileName = "ui-agent-shell.png";
+        var session = new StubSession();
+        var call = new DysonToolCall
+        {
+            CallId = "lb1",
+            ToolName = "LoadBinary",
+            Stage = 0,
+            ArgumentsJson = $$"""{"path":"{{fileName}}"}""",
+        };
+        var result = new DysonToolCallResult
+        {
+            CallId = "lb1",
+            ToolName = "LoadBinary",
+            Stage = 0,
+            Content = """{"fileName":"ui-agent-shell.png","extension":".png","mimeType":"image/png","byteLength":12}""",
+            BinaryAttachment = new DysonBinaryAttachment
+            {
+                FileName = fileName,
+                Extension = ".png",
+                MimeType = "image/png",
+                Base64Data = Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+                RemoteUrl = remoteUrl,
+                FileId = "file-should-not-win",
+            },
+        };
+
+        var completions = OpenAiCacheFriendlyTranscriptBuilder.BuildCompletions(
+            session,
+            currentUserPrompt: null,
+            currentFilePaths: null,
+            inFlightRounds:
+            [
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [result]),
+            ]);
+        AssertCompletionsImageShape(completions.Messages, fileName, remoteUrl);
+        if (completions.Messages.ToJsonString().Contains("data:image", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "LoadBinary RemoteUrl Completions must not emit data:image.");
+        }
+
+        var responses = OpenAiCacheFriendlyTranscriptBuilder.BuildResponsesFull(
+            session,
+            currentUserPrompt: null,
+            currentFilePaths: null,
+            inFlightRounds:
+            [
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [result]),
+            ]);
+        var imagePart = FindResponsesPart(responses.Input, "input_image")
+            ?? throw new InvalidOperationException("Responses must include input_image for RemoteUrl LoadBinary.");
+        if (imagePart["image_url"]?.GetValue<string>() != remoteUrl
+            || imagePart["file_id"] is not null
+            || imagePart["detail"]?.GetValue<string>() != "auto"
+            || responses.Input.ToJsonString().Contains("data:image", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "LoadBinary RemoteUrl Responses must emit HTTPS image_url and no file_id.");
+        }
+
+        var laterCall = new DysonToolCall
+        {
+            CallId = "grep1",
+            ToolName = "Grep",
+            Stage = 1,
+            ArgumentsJson = """{"pattern":"alpha"}""",
+        };
+        var laterResult = new DysonToolCallResult
+        {
+            CallId = "grep1",
+            ToolName = "Grep",
+            Stage = 1,
+            Content = "note.txt:1:alpha",
+        };
+        var later = OpenAiCacheFriendlyTranscriptBuilder.BuildCompletions(
+            session,
+            currentUserPrompt: null,
+            currentFilePaths: null,
+            inFlightRounds:
+            [
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [result]),
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([laterCall], [laterResult]),
+            ]);
+        AssertCompletionsImageShape(later.Messages, fileName, remoteUrl);
+
+        var turn = new DysonAgentTurn
+        {
+            Instruction = "load the png",
+            Kind = DysonAgentTurnKind.Normal,
+            AssistantText = "Loaded.",
+        };
+        turn.ToolCalls.Add(call);
+        turn.ResponseLog.Enqueue(result);
+        session.AddTurnForTest(turn);
+
+        var history = OpenAiCacheFriendlyTranscriptBuilder.BuildCompletions(
+            session,
+            currentUserPrompt: null,
+            currentFilePaths: null);
+        AssertCompletionsImageShape(history.Messages, fileName, remoteUrl);
+        if (history.Messages.ToJsonString().Contains("data:image", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Completed history must re-emit LoadBinary RemoteUrl HTTPS, not data:image.");
         }
     }
 
@@ -469,14 +732,15 @@ public class DysonGrepLoadBinaryTests
         DysonToolCallResult result,
         string fileName)
     {
-        var attachment = result.BinaryAttachment
+        // A copy: the caller's attachment may already have been emitted as a data URL.
+        var emitted = CloneResultForWireShape(result);
+        var attachment = emitted.BinaryAttachment
             ?? throw new InvalidOperationException("Expected BinaryAttachment for upload test.");
-        attachment.FileId = null;
 
         var handler = new StubFilesUploadHandler("file-vision-png-1", expectedPurpose: "vision");
         using var http = new HttpClient(handler);
         var provider = MakeFilesTestProvider();
-        OpenAiFilesClient.EnsureBinaryFileIdsAsync(http, provider, [result]).GetAwaiter().GetResult();
+        OpenAiFilesClient.EnsureBinaryFileIdsAsync(http, provider, [emitted]).GetAwaiter().GetResult();
 
         if (attachment.FileId != "file-vision-png-1" || handler.LastPurpose != "vision")
             throw new InvalidOperationException("Image upload must set FileId with purpose=vision.");
@@ -487,7 +751,7 @@ public class DysonGrepLoadBinaryTests
             currentFilePaths: null,
             inFlightRounds:
             [
-                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [result]),
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [emitted]),
             ]);
 
         var imagePart = FindResponsesPart(responses.Input, "input_image")
@@ -502,8 +766,6 @@ public class DysonGrepLoadBinaryTests
             throw new InvalidOperationException(
                 "Responses with FileId must emit input_image.file_id + detail and no data URL/filename.");
         }
-
-        attachment.FileId = null;
     }
 
     private static void AssertFilenameOnCompletionsFilePart(JsonArray messages, string fileName)
@@ -551,14 +813,14 @@ public class DysonGrepLoadBinaryTests
         DysonToolCallResult result,
         string fileName)
     {
-        var attachment = result.BinaryAttachment
+        var emitted = CloneResultForWireShape(result);
+        var attachment = emitted.BinaryAttachment
             ?? throw new InvalidOperationException("Expected BinaryAttachment for dll upload test.");
-        attachment.FileId = null;
 
         var handler = new StubFilesUploadHandler("file-userdata-dll-1", expectedPurpose: "user_data");
         using var http = new HttpClient(handler);
         var provider = MakeFilesTestProvider();
-        OpenAiFilesClient.EnsureBinaryFileIdsAsync(http, provider, [result]).GetAwaiter().GetResult();
+        OpenAiFilesClient.EnsureBinaryFileIdsAsync(http, provider, [emitted]).GetAwaiter().GetResult();
 
         if (attachment.FileId != "file-userdata-dll-1" || handler.LastPurpose != "user_data")
             throw new InvalidOperationException("Non-image upload must set FileId with purpose=user_data.");
@@ -569,7 +831,7 @@ public class DysonGrepLoadBinaryTests
             currentFilePaths: null,
             inFlightRounds:
             [
-                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [result]),
+                new OpenAiCacheFriendlyTranscriptBuilder.InFlightToolRound([call], [emitted]),
             ]);
 
         var filePart = FindResponsesPart(responses.Input, "input_file")
@@ -582,8 +844,31 @@ public class DysonGrepLoadBinaryTests
             throw new InvalidOperationException(
                 "Responses with FileId must emit input_file.file_id only (label carries filename).");
         }
+    }
 
-        attachment.FileId = null;
+    private static DysonToolCallResult CloneResultForWireShape(DysonToolCallResult result)
+    {
+        var source = result.BinaryAttachment
+            ?? throw new InvalidOperationException("Expected BinaryAttachment.");
+        return new DysonToolCallResult
+        {
+            CallId = result.CallId,
+            ToolName = result.ToolName,
+            Stage = result.Stage,
+            IsError = result.IsError,
+            Content = result.Content,
+            BinaryAttachment = new DysonBinaryAttachment
+            {
+                FileName = source.FileName,
+                Extension = source.Extension,
+                MimeType = source.MimeType,
+                Base64Data = source.Base64Data,
+                HtmlRef = source.HtmlRef,
+                RemoteUrl = source.RemoteUrl,
+                ObjectKey = source.ObjectKey,
+                RemoteUrlExpiresUtc = source.RemoteUrlExpiresUtc,
+            },
+        };
     }
 
     private static bool HasInputTextLabel(JsonArray input, string fileName)
@@ -687,6 +972,21 @@ public class DysonGrepLoadBinaryTests
         }
     }
 
+    private static void AssertImageLoadBinaryGated(DysonToolCallResult result, string? extra = null)
+    {
+        if (!result.IsError)
+            throw new InvalidOperationException(extra ?? "Image LoadBinary without FileStorage must error.");
+        if (result.BinaryAttachment is not null)
+            throw new InvalidOperationException("Gated LoadBinary must not set BinaryAttachment.");
+        if (result.Content.Contains("could not convert", StringComparison.Ordinal))
+            throw new InvalidOperationException(extra ?? "Image conversion failed before the FileStorage gate.");
+        if (!result.Content.Contains(DysonS3FileStorage.FileStorageRequiredToken, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Expected file_storage_required, got: {result.Content}");
+        }
+    }
+
     private sealed class StubProvider : DysonAgentProvider;
 
     private sealed class StubSession() : DysonAgentSession(
@@ -694,6 +994,8 @@ public class DysonGrepLoadBinaryTests
         new DysonAgentSessionConfig(),
         new StubProvider())
     {
+        public void AddTurnForTest(DysonAgentTurn turn) => AddTurn(turn);
+
         public override Task<Result<DysonStartSubagentResult, string>> CreateChildAsync(
             string agentMode,
             string task,

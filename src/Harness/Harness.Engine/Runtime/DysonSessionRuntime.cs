@@ -13,7 +13,7 @@ namespace DysonHarness;
 /// is not drained or executed here. Auto-turns and task-lifecycle evaluation stay
 /// on the host.
 /// </summary>
-public sealed class DysonSessionRuntime : IAsyncDisposable
+public sealed partial class DysonSessionRuntime : IAsyncDisposable
 {
     private readonly IDysonSessionRepository _sessions;
     private readonly IDysonAgentSessionRuntimeFactory _sessionFactory;
@@ -22,6 +22,12 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
     private readonly ConcurrentDictionary<DysonAgentSession, byte> _hookedSessions = new();
     private readonly ConcurrentDictionary<DysonAgentSession, IDisposable> _sessionEventTokens = new();
     private readonly DysonSessionEventPublisher? _sessionEvents;
+    private readonly DysonMessageBus? _bus;
+    private readonly IDisposable? _slugContextSubscription;
+    private readonly DysonWorkDirectoryFocus? _focus;
+    private readonly DysonVoiceMode? _voice;
+    private readonly DysonVersionControlRegistry? _versionControl;
+    private readonly IDysonWorkDirectoryRepository? _workDirectories;
     private readonly ConcurrentDictionary<Guid, DysonAgentSessionRuntimeLease> _leasesById = new();
     private readonly ConcurrentDictionary<Guid, EventHandler<DysonToolCallStatusChangedEventArgs>> _toolHandlers = new();
     private readonly ConcurrentDictionary<Guid, byte> _busySessions = new();
@@ -30,6 +36,25 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
     private readonly Dictionary<Guid, Queue<DysonQueuedPrompt>> _promptQueues = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _promptGates = new();
     private readonly ConcurrentDictionary<CancellationTokenSource, Guid> _livePromptCts = new();
+    // Gate holders only. Gate-waiters stay in _livePromptCts and are not cancelled by InterruptWithPrompt.
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _runningPromptCts = new();
+    private readonly ConcurrentDictionary<CancellationTokenSource, byte> _supersededPromptCts = new();
+
+    /// <summary>
+    /// Returned when a running prompt is cancelled by <see cref="InterruptWithPrompt"/>.
+    /// A plain <see cref="CancelPrompt"/> still returns the run's own cancel result.
+    /// </summary>
+    public const string PromptSupersededError = "Prompt was interrupted by a newer voice message.";
+
+    /// <summary>
+    /// Returned when <see cref="ExecutePromptAsync"/> refuses to start because the session already
+    /// has a background run (child <c>KickOffChildPrompt</c> / parent inject). The caller requeues
+    /// the turn; it is not a failure to surface.
+    /// </summary>
+    public const string PromptDeferredError = "Prompt deferred: a background run is active on this session.";
+
+    /// <summary><see cref="EnqueuePrompt"/> refused an automatic turn: the session's report was accepted.</summary>
+    public const string ReportAcceptedDroppedError = "Turn dropped: the session already submitted its report.";
     private readonly ConcurrentDictionary<int, Task> _persistTasks = new();
     private readonly ConcurrentDictionary<int, Task> _executionTasks = new();
     private readonly SemaphoreSlim _graphGate = new(1, 1);
@@ -48,12 +73,30 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         IDysonSubjectContext subjectContext,
         IDysonSessionRepository sessions,
         IDysonAgentSessionRuntimeFactory sessionFactory,
-        DysonSessionEventPublisher? sessionEvents = null)
+        DysonSessionEventPublisher? sessionEvents = null,
+        DysonWorkDirectoryFocus? focus = null,
+        DysonVoiceMode? voice = null,
+        DysonMessageBus? bus = null,
+        DysonVersionControlRegistry? versionControl = null,
+        IDysonWorkDirectoryRepository? workDirectories = null)
     {
         ArgumentNullException.ThrowIfNull(subjectContext);
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
         _sessionEvents = sessionEvents;
+        _focus = focus;
+        _voice = voice;
+        _bus = bus;
+        _versionControl = versionControl;
+        _workDirectories = workDirectories;
+        if (bus is not null)
+        {
+            var sub = bus.Subscribe<DysonSlugDefaultMaxTargetContextChangedEvent>(
+                DysonBusScopes.Wildcard,
+                OnSlugDefaultMaxTargetContextChanged);
+            if (sub.IsSuccess)
+                _slugContextSubscription = sub.Value;
+        }
 
         var normalized = DysonSessionRuntimeRegistry.NormalizeSubjectId(subjectContext.SubjectId);
         if (normalized.IsError)
@@ -67,6 +110,51 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
     /// so a later rebound scoped context cannot change this runtime's identity.
     /// </summary>
     public string SubjectId => _subjectId;
+
+    /// <summary>Subject work-directory focus from the retained scope. Null when the host did not supply one.</summary>
+    public DysonWorkDirectoryFocus? Focus => _focus;
+
+    /// <summary>Subject voice service from the retained scope. Null off Windows.</summary>
+    public DysonVoiceMode? Voice => _voice;
+
+    /// <summary>
+    /// A slug default context was saved. Copy it onto live sessions of that slug and their provider.
+    /// Does not cancel, change status, switch models, or publish a limit event.
+    /// </summary>
+    private void OnSlugDefaultMaxTargetContextChanged(DysonSlugDefaultMaxTargetContextChangedEvent evt)
+    {
+        if (_disposed != 0 || evt.SlugId == Guid.Empty)
+            return;
+
+        foreach (var session in SnapshotLiveSessions())
+        {
+            if (session.SelectedProvider is OpenAiCompatibleAgentProvider selected
+                && selected.SlugId == evt.SlugId)
+            {
+                selected.SetDefaultMaxTargetContextTokens(evt.MaxTargetContextTokens);
+                session.SlugDefaultMaxTargetContextTokens = evt.MaxTargetContextTokens;
+                continue;
+            }
+
+            if (session.Provider is OpenAiCompatibleAgentProvider applied
+                && applied.SlugId == evt.SlugId)
+            {
+                applied.SetDefaultMaxTargetContextTokens(evt.MaxTargetContextTokens);
+                session.SlugDefaultMaxTargetContextTokens = evt.MaxTargetContextTokens;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Copy of the live session map. <see cref="ConcurrentDictionary{TKey,TValue}"/> is the only guard.
+    /// </summary>
+    public IReadOnlyList<DysonAgentSession> SnapshotLiveSessions()
+    {
+        if (_disposed != 0)
+            return [];
+
+        return _sessionsById.Values.ToArray();
+    }
 
     /// <summary>Current runtime-level error, if any. Circuit-local UI errors stay on the facade.</summary>
     public string? LastError { get; private set; }
@@ -203,11 +291,13 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
     /// <summary>
     /// Enqueues an already-built turn for a registered, persisted session. Copies
     /// <paramref name="filePaths"/> into an immutable snapshot. Does not execute the prompt.
+    /// <paramref name="atHead"/> puts it first (a deferred turn going back where it was), order of the rest kept.
     /// </summary>
     public Result<DysonQueuedPrompt, string> EnqueuePrompt(
         Guid sessionId,
         DysonAgentTurn turn,
-        IReadOnlyList<string>? filePaths = null)
+        IReadOnlyList<string>? filePaths = null,
+        bool atHead = false)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
@@ -222,6 +312,13 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
 
         if (!turn.AllowEnqueue)
             return Result<DysonQueuedPrompt, string>.AsError("TaskEndReflect cannot be enqueued.");
+
+        // A reported child takes no automatic turn until a deliberate reopen (plan 552).
+        if (!session.ShouldRunAutomaticTurn(turn))
+        {
+            session.AppendLog($"report accepted: dropped late {turn.Kind} turn");
+            return Result<DysonQueuedPrompt, string>.AsError(ReportAcceptedDroppedError);
+        }
 
         var entry = new DysonQueuedPrompt
         {
@@ -244,11 +341,59 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
                 _promptQueues[sessionId] = queue;
             }
 
-            queue.Enqueue(entry);
+            if (atHead)
+            {
+                var rebuilt = new Queue<DysonQueuedPrompt>();
+                rebuilt.Enqueue(entry);
+                while (queue.TryDequeue(out var queued))
+                    rebuilt.Enqueue(queued);
+                _promptQueues[sessionId] = rebuilt;
+            }
+            else
+            {
+                queue.Enqueue(entry);
+            }
         }
 
         RaiseChanged(DysonRuntimeChangeKind.Queue, sessionId);
         return Result<DysonQueuedPrompt, string>.AsValue(entry);
+    }
+
+    /// <summary>
+    /// Enqueues <paramref name="turn"/> and drains the queue through the same route the voice sidecar uses:
+    /// <see cref="MetaPromptDrainHook"/> when a host set it and accepts, else the runtime drain. For headless
+    /// callers (remote access). The session must be live; load a cold one with <see cref="LoadSessionAsync"/> first.
+    /// Returns once the queue is drained, so a long turn blocks the caller; queued turns return at once while
+    /// another drain runs. <paramref name="onQueued"/> runs right after a successful enqueue (before the drain),
+    /// so a caller that must not wait for the turn can still learn the turn was accepted.
+    /// </summary>
+    public async Task<VoidResult<string>> EnqueueAndDrainAsync(
+        Guid sessionId,
+        DysonAgentTurn turn,
+        CancellationToken cancellationToken = default,
+        Action? onQueued = null)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        var queued = EnqueuePrompt(sessionId, turn);
+        if (queued.IsError)
+            return VoidResult<string>.AsError(queued.Error);
+        onQueued?.Invoke();
+
+        if (!TryGetSession(sessionId, out var session))
+            return VoidResult<string>.AsError("Session is not registered with this runtime.");
+
+        return await DrainRoutedAsync(session, toSidecar: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Read-only FIFO snapshot (order kept) for display projections.</summary>
+    public IReadOnlyList<DysonQueuedPrompt> GetQueuedPrompts(Guid sessionId)
+    {
+        if (_disposed != 0 || sessionId == Guid.Empty)
+            return [];
+
+        lock (_promptQueueGate)
+            return _promptQueues.TryGetValue(sessionId, out var queue) ? [.. queue] : [];
     }
 
     public bool TryPeekPrompt(Guid sessionId, [NotNullWhen(true)] out DysonQueuedPrompt? prompt)
@@ -359,6 +504,108 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         return VoidResult<string>.Success;
     }
 
+    /// <summary>
+    /// Inserts <paramref name="turn"/> at the head of the session queue (existing order kept)
+    /// and cancels only the prompt that holds the gate, unless a summary is in flight.
+    /// Gate-waiters are not cancelled. No grace wait.
+    /// </summary>
+    public Result<DysonQueuedPrompt, string> InterruptWithPrompt(Guid sessionId, DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        if (_disposed != 0)
+            return Result<DysonQueuedPrompt, string>.AsError("Session runtime has been disposed.");
+
+        if (sessionId == Guid.Empty)
+            return Result<DysonQueuedPrompt, string>.AsError("Session id is required.");
+
+        if (!_sessionsById.TryGetValue(sessionId, out var session) || session.PersistenceId == Guid.Empty)
+            return Result<DysonQueuedPrompt, string>.AsError("Session is not registered with this runtime.");
+
+        if (!turn.AllowEnqueue)
+            return Result<DysonQueuedPrompt, string>.AsError("TaskEndReflect cannot be enqueued.");
+
+        var entry = new DysonQueuedPrompt
+        {
+            SessionId = sessionId,
+            Turn = turn,
+        };
+
+        lock (_promptQueueGate)
+        {
+            if (_disposed != 0)
+                return Result<DysonQueuedPrompt, string>.AsError("Session runtime has been disposed.");
+
+            if (!_sessionsById.TryGetValue(sessionId, out session))
+                return Result<DysonQueuedPrompt, string>.AsError("Session is not registered with this runtime.");
+
+            var rebuilt = new Queue<DysonQueuedPrompt>();
+            rebuilt.Enqueue(entry);
+            if (_promptQueues.TryGetValue(sessionId, out var existing))
+            {
+                while (existing.TryDequeue(out var queued))
+                    rebuilt.Enqueue(queued);
+            }
+
+            _promptQueues[sessionId] = rebuilt;
+        }
+
+        RaiseChanged(DysonRuntimeChangeKind.Queue, sessionId);
+
+        if (!session.HasAnySummarizingTurn && !session.IsSummaryInFlight
+            && _runningPromptCts.TryGetValue(sessionId, out var running))
+        {
+            _supersededPromptCts.TryAdd(running, 0);
+            try
+            {
+                running.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        return Result<DysonQueuedPrompt, string>.AsValue(entry);
+    }
+
+    /// <summary>
+    /// Removes one queued entry by id under the queue gate. False when it is already gone.
+    /// </summary>
+    public bool TryRemovePrompt(Guid sessionId, Guid queuedId)
+    {
+        if (_disposed != 0 || sessionId == Guid.Empty || queuedId == Guid.Empty)
+            return false;
+
+        var removed = false;
+        lock (_promptQueueGate)
+        {
+            if (!_promptQueues.TryGetValue(sessionId, out var queue))
+                return false;
+
+            var kept = new Queue<DysonQueuedPrompt>();
+            while (queue.TryDequeue(out var entry))
+            {
+                if (!removed && entry.Id == queuedId)
+                {
+                    removed = true;
+                    continue;
+                }
+
+                kept.Enqueue(entry);
+            }
+
+            if (kept.Count == 0)
+                _promptQueues.Remove(sessionId);
+            else
+                _promptQueues[sessionId] = kept;
+        }
+
+        if (removed)
+            RaiseChanged(DysonRuntimeChangeKind.Queue, sessionId);
+
+        return removed;
+    }
+
     public async Task<Result<DysonAgentSession, string>> CreateRootAsync(
         DysonAgentSessionRuntimeCreateRequest request,
         CancellationToken cancellationToken = default)
@@ -383,13 +630,57 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             if (created.IsError)
                 return FailSession(created.Error);
 
-            return await AdoptFactoryLeaseAsync(created.Value, parentSessionId: null, cancellationToken)
+            var adopted = await AdoptFactoryLeaseAsync(created.Value, parentSessionId: null, cancellationToken)
                 .ConfigureAwait(false);
+            if (adopted.IsSuccess)
+                AttachSharedVoice(adopted.Value);
+            return adopted;
         }
         finally
         {
             _graphGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Registers <paramref name="session"/> as the live instance for its persistence id
+    /// when none is mapped. Returns the already-mapped instance otherwise (same reference
+    /// or a different object). Does not construct or load a second session.
+    /// </summary>
+    public Result<DysonAgentSession, string> AdoptLiveSession(DysonAgentSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (_disposed != 0)
+            return Result<DysonAgentSession, string>.AsError("Session runtime has been disposed.");
+
+        if (session.PersistenceId == Guid.Empty)
+            return FailSession("Session is not persisted.");
+
+        var id = session.PersistenceId;
+        if (_sessionsById.TryGetValue(id, out var mapped))
+        {
+            AttachSharedVoice(mapped);
+            return Result<DysonAgentSession, string>.AsValue(mapped);
+        }
+
+        // ponytail: TryAdd so a racing adopt cannot replace the mapped graph. No merge.
+        if (!_sessionsById.TryAdd(id, session))
+        {
+            if (_sessionsById.TryGetValue(id, out mapped))
+            {
+                AttachSharedVoice(mapped);
+                return Result<DysonAgentSession, string>.AsValue(mapped);
+            }
+
+            return FailSession("Session is already registered.");
+        }
+
+        EnsureRegistered(session);
+        AttachSharedVoice(session);
+        ClearLastError();
+        RaiseChanged(DysonRuntimeChangeKind.SessionGraph, id);
+        return Result<DysonAgentSession, string>.AsValue(session);
     }
 
     public async Task<Result<DysonAgentSession, string>> LoadSessionAsync(
@@ -405,7 +696,10 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             return FailSession("Session id is required.");
 
         if (_sessionsById.TryGetValue(sessionId, out var live))
+        {
+            AttachSharedVoice(live);
             return Result<DysonAgentSession, string>.AsValue(live);
+        }
 
         await _graphGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -414,7 +708,10 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
                 return Result<DysonAgentSession, string>.AsError("Session runtime has been disposed.");
 
             if (_sessionsById.TryGetValue(sessionId, out live))
+            {
+                AttachSharedVoice(live);
                 return Result<DysonAgentSession, string>.AsValue(live);
+            }
 
             var loaded = await _sessionFactory.LoadAsync(sessionId, cancellationToken)
                 .ConfigureAwait(false);
@@ -427,8 +724,28 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             if (full.IsSuccess)
                 parentId = full.Value.Session.ParentSessionId;
 
-            return await AdoptFactoryLeaseAsync(loaded.Value, parentId, cancellationToken)
+            var adopted = await AdoptFactoryLeaseAsync(loaded.Value, parentId, cancellationToken)
                 .ConfigureAwait(false);
+            if (adopted.IsError)
+                return adopted;
+
+            AttachSharedVoice(adopted.Value);
+            var hydrated = await adopted.Value
+                .HydratePersistedChildrenAsync(
+                    LoadChildUnderGraphGateAsync,
+                    child =>
+                    {
+                        RememberParentId(child, child.Parent?.PersistenceId);
+                        EnsureRegistered(child);
+                    },
+                    // The runtime does not consume InterruptEnqueued; recovery already logged the parent report.
+                    // A UI host that hydrates the same tree afterwards runs the (idempotent) watch.
+                    runReportWatch: false,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (hydrated.IsError)
+                ReportError(hydrated.Error);
+            return adopted;
         }
         finally
         {
@@ -455,6 +772,9 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             if (_disposed != 0)
                 return VoidResult<string>.AsError("Session runtime has been disposed.");
 
+            if (await IsMetaAgentSessionAsync(sessionId, cancellationToken).ConfigureAwait(false))
+                return FailVoid(DysonSessionPolicy.CannotDeleteMessage);
+
             await UnregisterSessionTreeAsync(sessionId).ConfigureAwait(false);
 
             var deleted = await _sessions.DeleteSessionAsync(sessionId, cancellationToken)
@@ -470,6 +790,142 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         {
             _graphGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Unmaps <paramref name="sessionId"/> and its mapped descendants and disposes their leases,
+    /// without touching the database (provider-kind conversion reloads the same id afterwards).
+    /// Cancels their prompt tokens and clears their queues, so callers must only release idle sessions.
+    /// </summary>
+    public async Task ReleaseSessionTreeAsync(Guid sessionId)
+    {
+        if (_disposed != 0 || sessionId == Guid.Empty)
+            return;
+
+        await FlushPersistenceAsync().ConfigureAwait(false);
+        await _graphGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await UnregisterSessionTreeAsync(sessionId).ConfigureAwait(false);
+            RaiseChanged(DysonRuntimeChangeKind.SessionGraph, sessionId);
+        }
+        finally
+        {
+            _graphGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Before a work-directory delete: stops the live Meta Agent trees on
+    /// <paramref name="workDirectoryId"/> (subagents stopped, prompts cancelled, queues cleared),
+    /// waits up to <paramref name="stopTimeout"/> (default 10 s) for them to go idle, then flushes
+    /// persistence and unregisters the trees. Fails without unregistering when they will not stop.
+    /// </summary>
+    public async Task<VoidResult<string>> ReleaseWorkDirectoryMetaTreesAsync(
+        Guid workDirectoryId,
+        TimeSpan? stopTimeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_disposed != 0)
+            return VoidResult<string>.AsError("Session runtime has been disposed.");
+
+        var roots = await _sessions.ListSessionsAsync(workDirectoryId, rootsOnly: true, cancellationToken)
+            .ConfigureAwait(false);
+        if (roots.IsError)
+            return VoidResult<string>.AsError(roots.Error);
+
+        var metaRootIds = roots.Value
+            .Where(s => s.ParentSessionId is null && DysonSessionPolicy.IsMetaAgent(s.AgentMode))
+            .Select(s => s.Id)
+            .ToList();
+        if (metaRootIds.Count == 0)
+            return VoidResult<string>.Success;
+
+        const string reason = "Work directory deleted.";
+        var liveTrees = new List<DysonAgentSession>();
+        foreach (var rootId in metaRootIds)
+        {
+            if (TryGetSession(rootId, out var root))
+            {
+                liveTrees.Add(root);
+                root.ClearPendingTurns();
+                await StopLiveChildrenAsync(root, reason, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var id in CollectMappedDescendantIds(rootId))
+            {
+                if (ClearPromptQueue(id))
+                    RaiseChanged(DysonRuntimeChangeKind.Queue, id);
+                CancelPromptTokens(id);
+            }
+        }
+
+        var deadline = DateTime.UtcNow + (stopTimeout ?? TimeSpan.FromSeconds(10));
+        while (metaRootIds.Any(IsTreeRunning) || liveTrees.Any(HasRunningChild))
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                return FailVoid(
+                    "Could not stop the running agents for this work directory; nothing was deleted.");
+            }
+
+            await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+        }
+
+        await FlushPersistenceAsync().ConfigureAwait(false);
+        await _graphGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            foreach (var rootId in metaRootIds)
+            {
+                await UnregisterSessionTreeAsync(rootId).ConfigureAwait(false);
+                RaiseChanged(DysonRuntimeChangeKind.SessionGraph, rootId);
+            }
+        }
+        finally
+        {
+            _graphGate.Release();
+        }
+
+        return VoidResult<string>.Success;
+
+        bool IsTreeRunning(Guid rootId) =>
+            CollectMappedDescendantIds(rootId).Any(id => IsBusy(id) || HasLivePrompt(id));
+
+        static bool HasRunningChild(DysonAgentSession session) =>
+            session.SubSessions.Any(c => c.HasActiveBackgroundRun || HasRunningChild(c));
+    }
+
+    private static async Task StopLiveChildrenAsync(
+        DysonAgentSession session,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        foreach (var child in session.SubSessions.ToList())
+        {
+            if (child.Id > 0 && (!child.IsTerminal || child.HasActiveBackgroundRun))
+            {
+                await session.StopSubagentAsync(child.Id, reason, recursive: false, cancellationToken).ConfigureAwait(false);
+            }
+
+            await StopLiveChildrenAsync(child, reason, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Loaded live mode, else the persisted row. Missing rows are not Meta Agent
+    /// (delete then returns not-found).
+    /// </summary>
+    private async Task<bool> IsMetaAgentSessionAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetSession(sessionId, out var live))
+            return DysonSessionPolicy.IsMetaAgent(live.Mode);
+
+        var full = await _sessions.GetFullSessionAsync(sessionId, cancellationToken)
+            .ConfigureAwait(false);
+        return full.IsSuccess && DysonSessionPolicy.IsMetaAgent(full.Value.Session.AgentMode);
     }
 
     public void ReportError(string message)
@@ -499,10 +955,25 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
                 return;
 
             CancelAllPromptTokens();
+            DisposeVoiceSidecarSubscriptions();
+            DisposePipelineRelay();
+            _slugContextSubscription?.Dispose();
         }
         finally
         {
             _lifetimeGate.Release();
+        }
+
+        if (_voice is not null)
+        {
+            try
+            {
+                await _voice.StopAsync(DysonVoiceStopReason.AppExit).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // App exit still disposes sessions if the mic driver throws.
+            }
         }
 
         await FlushExecutionAsync().ConfigureAwait(false);
@@ -523,6 +994,8 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             foreach (var cts in _livePromptCts.Keys)
                 cts.Dispose();
 
+            _runningPromptCts.Clear();
+            _supersededPromptCts.Clear();
             _sessionsById.Clear();
             _parentSessionIdByChild.Clear();
             _hookedSessions.Clear();
@@ -540,6 +1013,39 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         {
             _graphGate.Release();
         }
+    }
+
+    /// <summary>
+    /// While voice is on, a root Meta session or its voice sidecar loaded or created later
+    /// gets the shared service. Same instance is a no-op inside <see cref="DysonAgentSession.SetVoiceMode"/>.
+    /// A root Meta session also kicks sidecar ensure off this call.
+    /// </summary>
+    private void AttachSharedVoice(DysonAgentSession session)
+    {
+        if (_voice is not { IsOn: true })
+            return;
+
+        var rootMeta = session.Parent is null && DysonSessionPolicy.IsMetaAgent(session.Mode);
+        if (!rootMeta && !session.IsVoiceSidecar)
+            return;
+
+        session.SetVoiceMode(_voice);
+        if (!rootMeta)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var ensured = await EnsureVoiceSidecarAsync(session).ConfigureAwait(false);
+                if (ensured.IsError)
+                    ReportError(ensured.Error);
+            }
+            catch (Exception ex)
+            {
+                ReportError(ex.Message);
+            }
+        });
     }
 
     internal IDysonSessionRepository Sessions => _sessions;
@@ -579,16 +1085,26 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         var token = linked.Token;
         var promptGate = _promptGates.GetOrAdd(sessionId, static _ => new SemaphoreSlim(1, 1));
         var gateHeld = false;
+        var sessionGateHeld = false;
 
         try
         {
             if (_disposed != 0)
                 return VoidResult<string>.AsError("Session runtime has been disposed.");
 
+            // A KickOff / inject background run on this session is not on the gate. Starting a second
+            // provider loop now emits the first loop's tool rounds twice (Claude 400). Hand the turn
+            // back so the host drain retries once that run detaches.
+            if (session.HasActiveBackgroundRun)
+                return VoidResult<string>.AsError(PromptDeferredError);
+
             try
             {
                 await promptGate.WaitAsync(token).ConfigureAwait(false);
                 gateHeld = true;
+                // Same per-session gate KickOff takes: an inject that cancels this run waits for it to unwind.
+                await session.EnterPromptGateAsync(token).ConfigureAwait(false);
+                sessionGateHeld = true;
             }
             catch (OperationCanceledException)
             {
@@ -598,37 +1114,59 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             if (_disposed != 0)
                 return VoidResult<string>.AsError("Session runtime has been disposed.");
 
+            // A KickOff attached while this prompt waited for the gates (it now waits on the session gate).
+            if (session.HasActiveBackgroundRun)
+                return VoidResult<string>.AsError(PromptDeferredError);
+
             _busySessions[sessionId] = 0;
+            _runningPromptCts[sessionId] = linked;
             RaiseChanged(DysonRuntimeChangeKind.Busy, sessionId);
 
             try
             {
                 VoidResult<string> result;
+                var turnsBefore = session.Turns.Count;
                 try
                 {
                     result = await run(session, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    return VoidResult<string>.AsError("Prompt was cancelled.");
+                    return SupersededOrCancelled(linked);
                 }
 
-                if (result.IsError)
+                if (result.IsError && _supersededPromptCts.ContainsKey(linked))
+                    return VoidResult<string>.AsError(PromptSupersededError);
+
+                // A report accepted during this prompt: automatic turns already copied into the FIFO go too.
+                RetainPrompts(sessionId, session.ShouldRunAutomaticTurn);
+
+                // A child no-report finish still reaches the watch below (hold / remind / synthesize).
+                if (result.IsError && !DysonChildReportWatch.IsHarnessNoReportError(result.Error))
                     return result;
 
-                var last = session.Turns.Count > 0 ? session.Turns[^1] : null;
-                if (last is not null)
+                // The turn this prompt ran, not Turns[^1]: a concurrent child turn may be newer and still running.
+                if (session.TryGetTurnRanSince(turnsBefore, out var last))
                 {
                     if (last.Kind == DysonAgentTurnKind.ShellExited)
                         DysonLongRunningShellExitedFlow.TrimInstructionAfterCompletion(last);
 
                     IReadOnlyList<DysonAgentTurn> dropped = [];
                     if (DysonFullSummarizeFlow.ShouldApplyAfterCompletion(last.Kind))
-                        dropped = DysonFullSummarizeFlow.ApplyAfterCompletion(session, last);
-
-                    foreach (var turn in session.Turns)
                     {
-                        if (turn.CompletedUtc is not null)
+                        dropped = DysonFullSummarizeFlow.ApplyAfterCompletion(session, last);
+                        // Children and a pre-prompt summary already cleared _pendingTurns inside RunAsync.
+                        // Classify the FIFO first: QueueFreshContinuationIfNeeded enqueues the fresh
+                        // continuation onto the session queue, and a host drain copies it in afterwards.
+                        var fifoDropped = RetainPrompts(sessionId, DysonQueuedTurnAfterSummary.KeepAfterSummary);
+                        if (session.Parent is null)
+                            DysonCompactionFlow.QueueFreshContinuationIfNeeded(session, resume: false, fifoDropped);
+                    }
+
+                    // Skip a turn a concurrent prompt is still running: it persists when it ends.
+                    foreach (var turn in session.Turns.ToArray())
+                    {
+                        if (turn.CompletedUtc is not null || session.IsTurnInFlight(turn.Id))
                             continue;
 
                         var complete = await PersistTurnCompletedAsync(session, turn, token)
@@ -642,19 +1180,31 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
                     if (persistDropped.IsError)
                         return persistDropped;
 
+                    await session.ApplyChildReportWatchAsync(token).ConfigureAwait(false);
+
+                    if (!token.IsCancellationRequested
+                        && DysonPostMessageReminderFlow.TryCreate(session, GetQueuedPromptCount(sessionId) > 0, out var reminder))
+                        EnqueuePrompt(sessionId, reminder);
+
                     RaiseChanged(DysonRuntimeChangeKind.SessionGraph, sessionId);
                 }
 
-                return VoidResult<string>.Success;
+                return result;
             }
             finally
             {
                 _busySessions.TryRemove(sessionId, out _);
+                if (_runningPromptCts.TryGetValue(sessionId, out var running) && ReferenceEquals(running, linked))
+                    _runningPromptCts.TryRemove(sessionId, out _);
+                _supersededPromptCts.TryRemove(linked, out _);
                 RaiseChanged(DysonRuntimeChangeKind.Busy, sessionId);
             }
         }
         finally
         {
+            if (sessionGateHeld)
+                session.ExitPromptGate();
+
             if (gateHeld)
                 promptGate.Release();
 
@@ -728,6 +1278,11 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         return VoidResult<string>.Success;
     }
 
+    private VoidResult<string> SupersededOrCancelled(CancellationTokenSource linked) =>
+        _supersededPromptCts.ContainsKey(linked)
+            ? VoidResult<string>.AsError(PromptSupersededError)
+            : VoidResult<string>.AsError("Prompt was cancelled.");
+
     private void CancelPromptTokens(Guid sessionId)
     {
         foreach (var kv in _livePromptCts)
@@ -776,6 +1331,25 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Child loader for <see cref="DysonAgentSession.HydratePersistedChildrenAsync"/>. Runs inside
+    /// <c>_graphGate</c>, so it must not call <see cref="LoadSessionAsync"/> (non-reentrant gate).
+    /// </summary>
+    private async Task<Result<DysonAgentSession, string>> LoadChildUnderGraphGateAsync(
+        Guid childId,
+        CancellationToken cancellationToken)
+    {
+        if (_sessionsById.TryGetValue(childId, out var live))
+            return Result<DysonAgentSession, string>.AsValue(live);
+
+        var loaded = await _sessionFactory.LoadAsync(childId, cancellationToken).ConfigureAwait(false);
+        if (loaded.IsError)
+            return Result<DysonAgentSession, string>.AsError(loaded.Error);
+
+        return await AdoptFactoryLeaseAsync(loaded.Value, parentSessionId: null, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async Task<Result<DysonAgentSession, string>> AdoptFactoryLeaseAsync(
@@ -837,9 +1411,11 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         }
 
         session.TurnAdded += OnTurnAdded;
+        session.TurnUpdated += OnTurnUpdated;
         session.LogAppended += OnLogAppended;
         session.TodosChanged += OnTodosChanged;
         session.SubagentSpawned += OnSubagentSpawned;
+        session.PersistenceIdAssigned += OnPersistenceIdAssigned;
         TryAttachSessionEvents(session);
 
         foreach (var turn in session.Turns)
@@ -971,9 +1547,11 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         TryDisposeSessionEventToken(session);
 
         session.TurnAdded -= OnTurnAdded;
+        session.TurnUpdated -= OnTurnUpdated;
         session.LogAppended -= OnLogAppended;
         session.TodosChanged -= OnTodosChanged;
         session.SubagentSpawned -= OnSubagentSpawned;
+        session.PersistenceIdAssigned -= OnPersistenceIdAssigned;
 
         foreach (var turn in session.Turns)
             UnhookTurn(turn);
@@ -1018,6 +1596,20 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         RefreshRegistryKey(session);
         HookTurn(turn);
         QueuePersist(() => PersistTurnStartedAsync(session, turn));
+        if (session.Config.PendingUserQuestions is not null
+            && session.PersistenceId != Guid.Empty
+            && DysonPendingUserQuestionHooks.IsPendingQuestionTurn(turn))
+            QueuePersist(() => InsertPendingQuestionAsync(session, turn));
+        RaiseChanged(DysonRuntimeChangeKind.SessionGraph, session.PersistenceId);
+    }
+
+    private void OnTurnUpdated(object? sender, DysonAgentTurn turn)
+    {
+        if (sender is not DysonAgentSession session)
+            return;
+
+        RefreshRegistryKey(session);
+        QueuePersist(() => PersistTurnUpdatedAsync(session, turn));
         RaiseChanged(DysonRuntimeChangeKind.SessionGraph, session.PersistenceId);
     }
 
@@ -1053,38 +1645,20 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
 
         RememberParentId(child, parent.PersistenceId == Guid.Empty ? null : parent.PersistenceId);
         EnsureRegistered(child);
-        if (child.PersistenceId == Guid.Empty)
-            _ = EnsureChildRegistryKeyAsync(child);
-        else
+        if (child.PersistenceId != Guid.Empty)
             EnsureSessionMapped(child);
         RaiseChanged(
             DysonRuntimeChangeKind.SessionGraph,
             child.PersistenceId == Guid.Empty ? parent.PersistenceId : child.PersistenceId);
     }
 
-    private async Task EnsureChildRegistryKeyAsync(DysonAgentSession child)
+    private void OnPersistenceIdAssigned(object? sender, EventArgs e)
     {
-        for (var i = 0; i < 40; i++)
-        {
-            if (_disposed != 0 || !_hookedSessions.ContainsKey(child))
-                return;
+        if (sender is not DysonAgentSession session)
+            return;
 
-            EnsureSessionMapped(child);
-            if (child.PersistenceId != Guid.Empty)
-            {
-                RaiseChanged(DysonRuntimeChangeKind.SessionGraph, child.PersistenceId);
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(25).ConfigureAwait(false);
-            }
-            catch
-            {
-                return;
-            }
-        }
+        EnsureSessionMapped(session);
+        RaiseChanged(DysonRuntimeChangeKind.SessionGraph, session.PersistenceId);
     }
 
     private void EnsureSessionMapped(DysonAgentSession session)
@@ -1109,10 +1683,29 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         var entity = DysonTurnPersistence.ToEntity(turn, sessionId, sequence);
         var upsert = await PersistAsync(() => _sessions.UpsertTurnAsync(entity)).ConfigureAwait(false);
         if (upsert.IsError)
+        {
+            ReportError(upsert.Error);
             return;
+        }
 
         var started = DysonTurnPersistence.CreateTurnStartedLog(sessionId, turn);
         await PersistAsync(() => _sessions.AppendLogAsync(started)).ConfigureAwait(false);
+    }
+
+    private async Task PersistTurnUpdatedAsync(DysonAgentSession session, DysonAgentTurn turn)
+    {
+        if (session.PersistenceId == Guid.Empty)
+            return;
+
+        var sessionId = session.PersistenceId;
+        var sequence = IndexOfTurn(session, turn);
+        if (sequence < 0)
+            sequence = Math.Max(0, session.Turns.Count - 1);
+
+        var entity = DysonTurnPersistence.ToEntity(turn, sessionId, sequence);
+        var upsert = await PersistAsync(() => _sessions.UpsertTurnAsync(entity)).ConfigureAwait(false);
+        if (upsert.IsError)
+            ReportError(upsert.Error);
     }
 
     private async Task OnToolStatusAsync(
@@ -1137,7 +1730,10 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
 
         var sequence = IndexOfTurn(session, turn);
         var entity = DysonTurnPersistence.ToEntity(turn, sessionId, sequence);
-        await PersistAsync(() => _sessions.UpsertTurnAsync(entity)).ConfigureAwait(false);
+        var upsert = await PersistAsync(() => _sessions.UpsertTurnAsync(entity)).ConfigureAwait(false);
+        if (upsert.IsError)
+            ReportError(upsert.Error);
+
         RaiseChanged(DysonRuntimeChangeKind.SessionGraph, sessionId);
     }
 
@@ -1167,6 +1763,13 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
         }
 
         return -1;
+    }
+
+    private async Task InsertPendingQuestionAsync(DysonAgentSession session, DysonAgentTurn turn)
+    {
+        var inserted = await DysonPendingUserQuestionHooks.InsertAsync(session, turn).ConfigureAwait(false);
+        if (inserted.IsError)
+            ReportError(inserted.Error);
     }
 
     private void QueuePersist(Func<Task> action)
@@ -1229,6 +1832,40 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             return _promptQueues.Remove(sessionId);
     }
 
+    /// <summary>
+    /// Drops prompts already copied into this session's FIFO that <paramref name="keep"/> rejects: harness
+    /// follow-ups after a successful summary, or automatic turns after an accepted report. Order kept.
+    /// Raises <see cref="DysonRuntimeChangeKind.Queue"/> when the queue changes.
+    /// </summary>
+    private int RetainPrompts(Guid sessionId, Func<DysonAgentTurn, bool> keep)
+    {
+        var dropped = 0;
+        lock (_promptQueueGate)
+        {
+            if (!_promptQueues.TryGetValue(sessionId, out var queue))
+                return 0;
+
+            var kept = new Queue<DysonQueuedPrompt>();
+            while (queue.TryDequeue(out var entry))
+            {
+                if (keep(entry.Turn))
+                    kept.Enqueue(entry);
+                else
+                    dropped++;
+            }
+
+            if (kept.Count == 0)
+                _promptQueues.Remove(sessionId);
+            else
+                _promptQueues[sessionId] = kept;
+        }
+
+        if (dropped > 0)
+            RaiseChanged(DysonRuntimeChangeKind.Queue, sessionId);
+
+        return dropped;
+    }
+
     private static IReadOnlyList<string> CopyFilePaths(IReadOnlyList<string>? filePaths)
     {
         if (filePaths is null || filePaths.Count == 0)
@@ -1266,5 +1903,7 @@ public sealed class DysonSessionRuntime : IAsyncDisposable
             Kind = kind,
             Version = version,
         });
+        if (kind is DysonRuntimeChangeKind.SessionGraph or DysonRuntimeChangeKind.Busy)
+            SchedulePipelineRelaySync();
     }
 }

@@ -13,13 +13,12 @@
         <main class="app-shell__main">
             @Main
         </main>
-        @if (ShowRailBackdrop)
-        {
-            <div class="app-shell__rail-backdrop"
+        <DysonTransition Item="ShowRailBackdrop" ExitMs="140" Context="railBackdrop">
+            <div class="app-shell__rail-backdrop dyson-fade @railBackdrop.StateClass"
                  tabindex="-1"
-                 @onclick="CloseRail"
+                 @onclick="() => { if (!railBackdrop.IsExiting) CloseRail(); }"
                  @onkeydown="OnBackdropKeyDown"></div>
-        }
+        </DysonTransition>
         <aside id="app-shell-rail"
                class="app-shell__rail"
                aria-hidden="@(!RailOpen)">
@@ -45,13 +44,15 @@
     private DotNetObjectReference<AppShell>? _selfRef;
     private IJSObjectReference? _viewport;
 
-    public bool RailOpen => _railOpen;
+    private bool HasRail => Rail is not null;
+
+    public bool RailOpen => _railOpen && HasRail;
 
     public bool SidebarOpen => _sidebarOpen;
 
     public bool IsNarrow => _narrow;
 
-    private bool ShowRailBackdrop => _hydrated && _narrow && _railOpen;
+    private bool ShowRailBackdrop => _hydrated && _narrow && RailOpen;
 
     private string ShellClass
     {
@@ -60,7 +61,7 @@
             var css = "app-shell";
             if (_hydrated)
                 css += " app-shell--rail-hydrated";
-            css += _railOpen ? " app-shell--rail-open" : " app-shell--rail-closed";
+            css += RailOpen ? " app-shell--rail-open" : " app-shell--rail-closed";
             css += _sidebarOpen ? " app-shell--sidebar-open" : " app-shell--sidebar-collapsed";
             return css;
         }
@@ -71,25 +72,17 @@
         if (!firstRender || _hydrated)
             return;
 
-        try
-        {
-            _narrow = await Js.InvokeAsync<bool>("dysonUi.isNarrow", NarrowBreakpointPx);
-            await LoadChromePrefsAsync();
-            // Desktop: restore saved rail. Narrow: closed drawer (avoid overlay flash).
-            _railOpen = _narrow ? false : _savedRailOpen;
-            _selfRef = DotNetObjectReference.Create(this);
-            _viewport = await Js.InvokeAsync<IJSObjectReference>(
-                "dysonUi.watchNarrow",
-                NarrowBreakpointPx,
-                _selfRef);
-        }
-        catch (JSException)
-        {
-            // Keep desktop-expanded defaults if JS is unavailable.
-            _narrow = false;
-            await LoadChromePrefsAsync();
-            _railOpen = _savedRailOpen;
-        }
+        _narrow = await DysonCircuitJs.InvokeAsync<bool>(Js, "dysonUi.isNarrow", NarrowBreakpointPx);
+        await LoadChromePrefsAsync();
+        // Desktop: restore saved rail. Narrow: closed drawer (avoid overlay flash).
+        // A failed measure returns false, which is the desktop default.
+        _railOpen = _narrow ? false : _savedRailOpen;
+        _selfRef = DotNetObjectReference.Create(this);
+        _viewport = await DysonCircuitJs.InvokeAsync<IJSObjectReference>(
+            Js,
+            "dysonUi.watchNarrow",
+            NarrowBreakpointPx,
+            _selfRef);
 
         _hydrated = true;
         await InvokeAsync(StateHasChanged);
@@ -171,10 +164,15 @@
     {
         if (_viewport is not null)
         {
-            try { await _viewport.InvokeVoidAsync("dispose"); }
-            catch (JSDisconnectedException) { /* circuit gone */ }
-            try { await _viewport.DisposeAsync(); }
-            catch (JSDisconnectedException) { /* circuit gone */ }
+            await DysonCircuitJs.InvokeVoidAsync(_viewport, "dispose");
+            try
+            {
+                await _viewport.DisposeAsync();
+            }
+            catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+            {
+            }
+
             _viewport = null;
         }
 

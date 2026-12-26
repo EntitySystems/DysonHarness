@@ -1,13 +1,13 @@
 @namespace Harness.UI.Components.Chat
 @using System.Globalization
 @using DysonHarness
-@using Harness.UI.Demo
+@using Harness.UI.UiHost
 @inject IJSRuntime Js
 @inject DysonUiHost Host
 
 <div class="chat-panel" style="--tools-col-width: @(Host.ToolPanelWidthPercent.ToString("0.##", CultureInfo.InvariantCulture))%">
     <div @ref="_turnsEl"
-         class="chat-panel__turns">
+         class="chat-panel__turns @(_swapActive ? "chat-panel__turns--swap" : null)">
         @{
             var lastTurnId = Turns.Count > 0 ? Turns[^1].Id : (Guid?)null;
         }
@@ -34,18 +34,22 @@
                 <div class="empty-state empty-state--session">
                     <p class="empty-state__message">Welcome Operator. What's the mission?</p>
                     <div class="btn-row empty-state__actions">
-                        <button type="button"
-                                class="btn"
-                                disabled="@SessionBusy"
-                                @onclick="OnCreatePlanAsync">
-                            Create plan
-                        </button>
-                        <button type="button"
-                                class="btn"
-                                disabled="@SessionBusy"
-                                @onclick="OnAskQuestionAsync">
-                            Ask question
-                        </button>
+                        @* These switch to Plan / Ask; a Meta Agent session never changes mode. *@
+                        @if (!DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode))
+                        {
+                            <button type="button"
+                                    class="btn"
+                                    disabled="@SessionBusy"
+                                    @onclick="OnCreatePlanAsync">
+                                Create plan
+                            </button>
+                            <button type="button"
+                                    class="btn"
+                                    disabled="@SessionBusy"
+                                    @onclick="OnAskQuestionAsync">
+                                Ask question
+                            </button>
+                        }
                         <button type="button"
                                 class="btn"
                                 disabled="@SessionBusy"
@@ -72,6 +76,7 @@
                                Turn="turn"
                                SessionBusy="SessionBusy"
                                IsLatestTurn="@(lastTurnId == turn.Id)"
+                               Enter="@_enteringTurnIds.Contains(turn.Id)"
                                IsExpanded="@(!_collapsedIds.Contains(turn.Id))"
                                OnToggleExpand="() => ToggleExpand(turn.Id)"
                                OnCancel="OnCancelPrompt"
@@ -115,9 +120,18 @@
     private bool _lastStreamingActive;
     private int _renderVersion;
     private int _lastScrolledRenderVersion = -1;
+    private readonly HashSet<Guid> _seenTurnIds = [];
+    private readonly HashSet<Guid> _enteringTurnIds = [];
+    private Guid? _lastSessionId;
+    private bool _initialLoad = true;
+    private bool _swapPending;
+    private bool _swapActive;
 
     private const string CreatePlanDisplayInfo = "Let's harness your ideas, tell me your goals";
     private const string AskQuestionDisplayInfo = "Ask me anything";
+
+    /// <summary>Matches --motion-slow, so the class outlives the animation it triggers.</summary>
+    private const int SessionSwapFadeMs = 320;
 
     [Parameter] public IReadOnlyList<DysonAgentTurn> Turns { get; set; } = [];
     [Parameter] public bool Disabled { get; set; }
@@ -177,12 +191,13 @@
 
     protected override void OnParametersSet()
     {
+        TrackSessionSwap();
+
         var firstId = Turns.Count > 0 ? Turns[0].Id : (Guid?)null;
         var identityChanged = firstId != _firstTurnId || Turns.Count != _lastTurnCount;
         if (identityChanged)
         {
-            if (Turns.Count > _lastTurnCount)
-                _forceStick = true;
+            // No re-pin on a new turn: a reader scrolled up stays put. Session swap and submit re-pin.
             _firstTurnId = firstId;
             _lastTurnCount = Turns.Count;
             RebuildCollapsedDefaults();
@@ -206,6 +221,44 @@
         }
     }
 
+    /// <summary>
+    /// Session switch keeps this component and the <c>.chat-panel__turns</c> element alive (there is
+    /// no <c>@key</c> on session id, deliberately — keying it would cost the element's scroll and
+    /// stick state), so CSS has no insert to animate and the crossfade needs an explicit trigger.
+    /// Fades <c>.chat-panel__turns</c> rather than <c>.session-main-stage</c>: the latter holds the
+    /// absolutely-positioned <c>.session-overview-actions</c> chips, which would fade along with it.
+    /// <para>
+    /// The same pass decides which turns get an entrance fade. The batch that arrives with a new
+    /// session is marked seen-but-not-entering, so neither a session load nor the
+    /// empty-state → timeline swap animates per-turn; the container crossfade covers those.
+    /// </para>
+    /// </summary>
+    private void TrackSessionSwap()
+    {
+        var sessionId = Host.ActiveSessionId;
+        var sessionChanged = _initialLoad || sessionId != _lastSessionId;
+        if (sessionChanged)
+        {
+            _lastSessionId = sessionId;
+            _forceStick = true;
+            _seenTurnIds.Clear();
+            _enteringTurnIds.Clear();
+            // Cold boot is covered by the splash; only a real switch crossfades.
+            _swapPending = !_initialLoad;
+            _swapActive = _swapPending;
+            _initialLoad = false;
+        }
+
+        // Entering ids are never dropped mid-session: the class has to survive the whole
+        // animation, and renders land every ~75ms while streaming. The CSS animation only
+        // fires on the element's first style pass, so keeping the class is free afterwards.
+        foreach (var turn in Turns)
+        {
+            if (_seenTurnIds.Add(turn.Id) && !sessionChanged)
+                _enteringTurnIds.Add(turn.Id);
+        }
+    }
+
     private void RebuildCollapsedDefaults()
     {
         _collapsedIds.Clear();
@@ -226,31 +279,49 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        var attached = _attached;
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _turnsEl) is null)
+        {
+            _attached = true;
+            attached = true;
+        }
+
+        if (attached && _forceStick)
+        {
+            _forceStick = false;
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.setStick", _turnsEl, true);
+        }
+
+        if (attached && _renderVersion != _lastScrolledRenderVersion)
+        {
+            _lastScrolledRenderVersion = _renderVersion;
+            // JS owns stick; no-op when user has scrolled away.
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _turnsEl);
+        }
+
+        // Scroll first (above), fade second: scrollToBottom reads scrollHeight synchronously, and
+        // an opacity animation leaves layout alone, so the transcript never jumps after the fade.
+        if (_swapPending)
+        {
+            _swapPending = false;
+            _ = EndSessionSwapFadeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Drops the crossfade class once the animation is over. Timed, not <c>animationend</c>-driven:
+    /// reduced motion suppresses that event. No reduced-motion check is needed here either — the
+    /// class only carries an <c>animation</c>, which the blanket rule in <c>app.css</c> neutralizes.
+    /// </summary>
+    private async Task EndSessionSwapFadeAsync()
+    {
         try
         {
-            if (!_attached)
-            {
-                await Js.InvokeVoidAsync("dysonChat.attach", _turnsEl);
-                _attached = true;
-            }
-
-            if (_forceStick)
-            {
-                _forceStick = false;
-                await Js.InvokeVoidAsync("dysonChat.setStick", _turnsEl, true);
-            }
-
-            if (_renderVersion != _lastScrolledRenderVersion)
-            {
-                _lastScrolledRenderVersion = _renderVersion;
-                // JS owns stick; no-op when user has scrolled away.
-                await Js.InvokeVoidAsync("dysonChat.scrollToBottom", _turnsEl);
-            }
+            await Task.Delay(SessionSwapFadeMs);
+            _swapActive = false;
+            await InvokeAsync(StateHasChanged);
         }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is ObjectDisposedException or TaskCanceledException)
         {
         }
     }

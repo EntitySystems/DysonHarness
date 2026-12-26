@@ -4,6 +4,7 @@
 @using Harness.UI.Components.Chat
 @using Harness.UI.Components.Files
 @using Harness.UI.Demo
+@using Harness.UI.UiHost
 @using Harness.UI.Files
 @using Microsoft.Extensions.Logging
 @implements IAsyncDisposable
@@ -18,6 +19,8 @@
 @inject ThemeService Theme
 @inject IJSRuntime Js
 @inject ILogger<Home> Logger
+@inject IServiceProvider Services
+@inject Harness.UI.Services.ConfirmDialogService ConfirmDialog
 
 <AppShell>
     <Sidebar>
@@ -36,7 +39,8 @@
                              OnResume="ResumeAsync"
                              OnDelete="DeleteAsync"
                              OnDeleteInactive="DeleteInactiveAsync"
-                             OnRefresh="RefreshSessionsAsync" />
+                             OnRefresh="RefreshSessionsAsync"
+                             OnOpenMetaAgent="OpenMetaAgentMode" />
             </SessionList>
         </Sidebar>
     </Sidebar>
@@ -52,10 +56,11 @@
                 <SessionSubagentOverview Session="Host.Session" />
                 <SessionVisualizationOverview Session="Host.Session" />
             </div>
-            @if (!string.IsNullOrEmpty(Host.LastError))
-            {
-                <ErrorToast @key="Host.LastError" Message="@Host.LastError" />
-            }
+            <DysonTransition TItem="string" Item="LastErrorToast" ExitMs="140" Context="errorToast">
+                <ErrorToast @key="errorToast.Item"
+                            Message="@errorToast.Item"
+                            MotionClass="@errorToast.StateClass" />
+            </DysonTransition>
             <ChatPanel Turns="@(Host.Session?.Turns ?? Array.Empty<DysonAgentTurn>())"
                        Disabled="@(Host.Session is null)"
                        SessionBusy="Host.IsBusy"
@@ -75,7 +80,9 @@
         </div>
     </Main>
     <Rail>
-        <RailSidePanel ActiveWorkDirectoryId="_activeWorkDirectoryId" ActiveSessionId="Host.ActiveSessionId" />
+        <RailSidePanel ActiveWorkDirectoryId="_activeWorkDirectoryId"
+                       ActiveSessionId="Host.ActiveSessionId"
+                       ActiveWorkRootPath="_operatorWorkspacePath" />
         <div class="tool-panel" style="border-top:1px solid var(--border);">
             <div class="tool-panel__title">Session log</div>
             <div class="session-log">
@@ -125,14 +132,21 @@
     private string? _lastSyncedSessionMode;
     private IReadOnlyList<DysonSessionLogRow> _sessionLogRows = [];
     private Guid? _activeWorkDirectoryId;
+    private string? _registeredWorkDirectoryPath;
+    private string? _operatorWorkspacePath;
     private string? _gitBranch;
     private bool _workdirHydrated;
     private bool _booted;
     private Guid? _pendingBootWorkDirectoryId;
     private string? _pendingBootWorkDirectoryPath;
     private WorkDirectorySwitcher? _workdirSwitcher;
+    private Func<Task>? _openPanelHook;
+    private Func<Guid, Task>? _switchHook;
     private DotNetObjectReference<DysonUiHost>? _chatLinksRef;
     private IDisposable? _hostSub;
+
+    /// <summary>Toast gate. Null (not empty) is what clears <c>DysonTransition</c>, so normalize here.</summary>
+    private string? LastErrorToast => string.IsNullOrEmpty(Host.LastError) ? null : Host.LastError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -151,6 +165,9 @@
         SyncSelectedSlugFromSession();
         SyncReasoningEffortFromHost();
         SyncContextTokensFromHost();
+        // "Open full session" lands here with the session already focused; without this the composer
+        // keeps the Work default and the next send would switch the session's mode.
+        SyncSelectedAgentModeFromSession();
         RefreshSessionLogRows();
 
         if (_selectedSlugId is null)
@@ -167,6 +184,7 @@
         {
             await Theme.InitializeAsync();
             await InstallChatExternalLinksAsync();
+            BindFocusHooks();
         }
 
         // Prerender is a separate component instance. Hydrating it runs git/DB work
@@ -221,7 +239,12 @@
     {
         try
         {
-            await Js.InvokeAsync<bool>("dysonBoot.waitUntilResponsive", ClientReadyMaxWaitMs);
+            await DysonCircuitJs.InvokeAsync<bool>(
+                Js,
+                "dysonBoot.waitUntilResponsive",
+                TimeSpan.FromMilliseconds(ClientReadyMaxWaitMs),
+                CancellationToken.None,
+                ClientReadyMaxWaitMs);
         }
         catch (Exception)
         {
@@ -232,43 +255,69 @@
     private async Task InstallChatExternalLinksAsync()
     {
         _chatLinksRef ??= DotNetObjectReference.Create(Host);
-        try
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChatLinks.install", _chatLinksRef);
+    }
+
+    /// <summary>Q10: reopen the last remote Meta page when its PC connects within 5 s; otherwise the local work directory as usual.</summary>
+    private async Task<bool> TryRestoreRemoteAsync(string? remoteKey)
+    {
+        var stored = DysonRemoteTurnMapper.ParseRestoreKey(remoteKey);
+        if (stored is not { } remote || Services.GetService<DysonRemotePeerConnector>() is not { } connector)
+            return false;
+
+        using var cts = new CancellationTokenSource();
+        var connect = Task.Run(() => connector.ConnectAsync(remote.PeerId, cts.Token));
+        if (await Task.WhenAny(connect, Task.Delay(TimeSpan.FromSeconds(5))) != connect)
         {
-            await Js.InvokeVoidAsync("dysonChatLinks.install", _chatLinksRef);
+            cts.Cancel();
+            return false;
         }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
+
+        var connected = await connect;
+        if (connected.IsError || connector.GetState(remote.PeerId) != DysonMachineConnectionState.Connected)
+            return false;
+
+        await DysonCircuitJs.NavigateAsync(Js, $"/remote/{remote.PeerId}/meta/{remote.WorkDirectoryId}");
+        return true;
     }
 
     private async Task HydrateWorkDirectoryAsync()
     {
+        var remoteKey = await DysonCircuitJs.InvokeAsync<string?>(Js, "dysonWorkdir.getRemote");
+        if (await TryRestoreRemoteAsync(remoteKey))
+            return;
+
         try
         {
-            var stored = await Js.InvokeAsync<string?>("dysonWorkdir.get");
-            if (!string.IsNullOrWhiteSpace(stored) && Guid.TryParse(stored, out var id))
+            await HydrateLocalWorkDirectoryAsync();
+        }
+        finally
+        {
+            // The boot fallback persists a local work directory, which clears the key; keep it so the next start tries again.
+            if (!string.IsNullOrWhiteSpace(remoteKey))
+                await DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.setRemote", remoteKey);
+        }
+    }
+
+    private async Task HydrateLocalWorkDirectoryAsync()
+    {
+        var stored = await DysonCircuitJs.InvokeAsync<string?>(Js, "dysonWorkdir.get");
+        if (!string.IsNullOrWhiteSpace(stored) && Guid.TryParse(stored, out var id))
+        {
+            var get = await WorkDirs.GetAsync(id);
+            if (get.IsSuccess)
             {
-                var get = await WorkDirs.GetAsync(id);
-                if (get.IsSuccess)
-                {
-                    _activeWorkDirectoryId = id;
-                    Host.SetComposerWorkDirectoryId(id);
-                    _pendingBootWorkDirectoryId = id;
-                    _pendingBootWorkDirectoryPath = get.Value.AbsolutePath;
-                    await RefreshSessionsAsync();
-                    StateHasChanged();
-                    return;
-                }
+                _activeWorkDirectoryId = id;
+                Host.Focus?.SetActive(id);
+                _registeredWorkDirectoryPath = get.Value.AbsolutePath;
+                Host.SetComposerWorkDirectoryId(id);
+                _pendingBootWorkDirectoryId = id;
+                _pendingBootWorkDirectoryPath = get.Value.AbsolutePath;
+                await ApplyOperatorWorkspaceAsync();
+                await RefreshSessionsAsync();
+                StateHasChanged();
+                return;
             }
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
         }
 
         var list = await WorkDirs.ListAsync();
@@ -280,6 +329,7 @@
         }
         else
         {
+            Host.Focus?.SetActive(null);
             await RefreshGitBranchAsync(null);
             await RefreshSessionsAsync();
         }
@@ -293,8 +343,7 @@
         {
             _ = await WorkDirs.TouchOpenedAsync(id);
             _ = await WorkDirectoryService.RefreshGitOriginAsync(id);
-            if (!string.IsNullOrWhiteSpace(absolutePath))
-                await RefreshGitBranchAsync(absolutePath);
+            await ApplyOperatorWorkspaceAsync();
             await InvokeAsync(StateHasChanged);
         }
         catch
@@ -303,7 +352,7 @@
         }
     }
 
-    private void OnHostChanged(DysonHostStateChangedEvent evt) => _ = InvokeAsync(() =>
+    private void OnHostChanged(DysonHostStateChangedEvent evt) => _ = InvokeAsync(async () =>
     {
         _ = evt;
         try
@@ -316,6 +365,7 @@
             SyncSelectedAgentModeIfSessionModeChanged();
             _sessions = OverlayLiveTitle(_sessions);
             UpdateActiveTitle();
+            await ApplyOperatorWorkspaceAsync();
             StateHasChanged();
         }
         catch (Exception ex)
@@ -328,7 +378,9 @@
 
     private async Task OnSelectedSlugIdChangedAsync(Guid? id)
     {
-        var result = await Host.SetSessionModelSlugAsync(id);
+        var result = await Host.ProviderConversionTargetAsync(id) is { } target
+            ? await ModelSlugConversion.ConfirmAndConvertAsync(Host, ConfirmDialog, id!.Value, target)
+            : await Host.SetSessionModelSlugAsync(id);
         if (result.IsError)
         {
             SyncSelectedSlugFromSession();
@@ -361,9 +413,9 @@
 
     private void SyncSelectedSlugFromSession()
     {
-        if (Host.Session?.Provider is OpenAiCompatibleAgentProvider oai)
+        if (Host.Session?.SelectedProvider is OpenAiCompatibleAgentProvider oai)
             _selectedSlugId = oai.SlugId;
-        else if (Host.Session?.Provider is DemoDysonAgentProvider demo)
+        else if (Host.Session?.SelectedProvider is DemoDysonAgentProvider demo)
             _selectedSlugId = demo.SlugId;
     }
 
@@ -420,13 +472,15 @@
                 return;
             }
 
-            await SetActiveWorkDirectoryAsync(wd, get.Value.AbsolutePath);
+            await SetActiveWorkDirectoryAsync(wd, get.Value.AbsolutePath, openMeta: true);
         }
         else
         {
             _activeWorkDirectoryId = null;
+            Host.Focus?.SetActive(null);
+            _registeredWorkDirectoryPath = null;
             Host.SetComposerWorkDirectoryId(null);
-            await RefreshGitBranchAsync(null);
+            await ApplyOperatorWorkspaceAsync();
             await PersistWorkDirectoryAsync(null);
             await RefreshSessionsAsync();
         }
@@ -439,24 +493,71 @@
         await RefreshSessionsAsync();
     }
 
-    private async Task SetActiveWorkDirectoryAsync(Guid id, string absolutePath)
+    private async Task SetActiveWorkDirectoryAsync(Guid id, string absolutePath, bool openMeta = false)
     {
         _activeWorkDirectoryId = id;
+        Host.Focus?.SetActive(id);
+        _registeredWorkDirectoryPath = absolutePath;
         Host.SetComposerWorkDirectoryId(id);
 
-        var tree = await FileTree.SetActiveAsync(id, Subject.SubjectId);
-        var git = await GitChanges.SetActiveAsync(id, Subject.SubjectId);
-
-        await RefreshGitBranchAsync(absolutePath);
+        await ApplyOperatorWorkspaceAsync();
         await PersistWorkDirectoryAsync(id);
         await RefreshSessionsAsync();
+        // Only an explicit user pick of a work directory lands on Meta. Hydrate, the
+        // first-listed fallback, and any session load that re-sets the workdir stay put.
+        if (HomeMetaNavigation.ShouldRedirectToMeta(openMeta))
+            await DysonCircuitJs.NavigateAsync(Js, $"/meta/{id}");
+    }
+
+    private string? ResolveOperatorWorkspacePath()
+    {
+        if (_activeWorkDirectoryId is Guid id
+            && Host.ActiveWorkDirectoryId == id
+            && !string.IsNullOrWhiteSpace(Host.FocusedSessionWorkRootPath))
+        {
+            return Host.FocusedSessionWorkRootPath;
+        }
+
+        return _registeredWorkDirectoryPath;
+    }
+
+    private async Task ApplyOperatorWorkspaceAsync()
+    {
+        if (_activeWorkDirectoryId is not Guid id)
+        {
+            _operatorWorkspacePath = null;
+            await FileTree.SetActiveAsync(null, Subject.SubjectId);
+            await GitChanges.SetActiveAsync(null, Subject.SubjectId);
+            await RefreshGitBranchAsync(null);
+            return;
+        }
+
+        var path = ResolveOperatorWorkspacePath();
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        if (FileTree.Active is { } tree
+            && tree.WorkDirectoryId == id
+            && DysonWorkspaceRootKey.SamePath(tree.AbsolutePath, path)
+            && GitChanges.Active is { } git
+            && git.WorkDirectoryId == id
+            && DysonWorkspaceRootKey.SamePath(git.WorkAbsolutePath, path))
+        {
+            _operatorWorkspacePath = path;
+            return;
+        }
+
+        _operatorWorkspacePath = path;
+        var treeResult = await FileTree.SetActiveAsync(id, path);
+        var gitResult = await GitChanges.SetActiveAsync(id, path);
+        await RefreshGitBranchAsync(path);
 
         if (string.IsNullOrEmpty(_listError))
         {
-            if (tree.IsError)
-                _listError = tree.Error;
-            else if (git.IsError)
-                _listError = git.Error;
+            if (treeResult.IsError)
+                _listError = treeResult.Error;
+            else if (gitResult.IsError)
+                _listError = gitResult.Error;
         }
     }
 
@@ -470,27 +571,14 @@
 
         var fs = await DysonWorkspaceFileSystems.CreateLocalAsync(absolutePath);
 
-        // DysonGitInfo spawns git and blocks on WaitForExit plus a sync pipe drain
-        // (GetResult). Running that on the Blazor sync context deadlocks the circuit.
-        var branch = await Task.Run(() => fs.IsError
-            ? DysonGitInfo.TryGetBranch(absolutePath)
-            : DysonGitInfo.TryGetBranch(fs.Value));
+        var branch = fs.IsError
+            ? await DysonGitInfo.TryGetBranchAsync(absolutePath)
+            : await DysonGitInfo.TryGetBranchAsync(fs.Value);
         _gitBranch = branch.IsSuccess ? branch.Value : null;
     }
 
-    private async Task PersistWorkDirectoryAsync(Guid? id)
-    {
-        try
-        {
-            await Js.InvokeVoidAsync("dysonWorkdir.set", id?.ToString());
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
-    }
+    private Task PersistWorkDirectoryAsync(Guid? id) =>
+        DysonCircuitJs.InvokeVoidAsync(Js, "dysonWorkdir.set", id?.ToString()).AsTask();
 
     private async Task RefreshSessionsAsync()
     {
@@ -556,6 +644,17 @@
             _activeTitle = null;
     }
 
+    private async Task OpenMetaAgentMode()
+    {
+        if (_activeWorkDirectoryId is not Guid id)
+        {
+            _workdirSwitcher?.Open();
+            return;
+        }
+
+        await DysonCircuitJs.NavigateAsync(Js, $"/meta/{id}");
+    }
+
     private async Task StartNewAsync()
     {
         if (_activeWorkDirectoryId is null)
@@ -609,7 +708,8 @@
 
     private async Task PromptAsync(string prompt)
     {
-        await Host.PromptAsync(prompt, _selectedAgentMode);
+        // A Meta Agent session keeps its mode: send without a mode so a stale composer pick cannot block the send.
+        await Host.PromptAsync(prompt, DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode) ? null : _selectedAgentMode);
         SyncSelectedAgentModeFromSession();
         await RefreshSessionsAsync();
     }
@@ -628,24 +728,40 @@
 
     private Task CancelPrompt() => Host.StopAllExecution();
 
+    private void BindFocusHooks()
+    {
+        var focus = Host.Focus;
+        if (focus is null)
+            return;
+
+        _openPanelHook ??= () => InvokeAsync(() => _workdirSwitcher?.Open());
+        _switchHook ??= id => InvokeAsync(async () =>
+        {
+            if (_workdirSwitcher is not null)
+                await _workdirSwitcher.SelectAsync(id);
+        });
+        focus.OpenPanel = _openPanelHook;
+        focus.SwitchTo = _switchHook;
+    }
+
+    private void UnbindFocusHooks()
+    {
+        var focus = Host.Focus;
+        if (focus is null)
+            return;
+        if (ReferenceEquals(focus.OpenPanel, _openPanelHook))
+            focus.OpenPanel = null;
+        if (ReferenceEquals(focus.SwitchTo, _switchHook))
+            focus.SwitchTo = null;
+    }
+
     public async ValueTask DisposeAsync()
     {
+        UnbindFocusHooks();
         _hostSub?.Dispose();
         _hostSub = null;
         Theme.Changed -= OnThemeChanged;
-        try
-        {
-            await Js.InvokeVoidAsync("dysonChatLinks.uninstall");
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
-        catch (JSDisconnectedException)
-        {
-        }
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChatLinks.uninstall");
 
         _chatLinksRef?.Dispose();
         _chatLinksRef = null;

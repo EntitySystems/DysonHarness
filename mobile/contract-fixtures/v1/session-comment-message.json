@@ -1,0 +1,81 @@
+{
+  "cases": [
+    {
+      "name": "three-items-two-turns-mixed-from",
+      "sessionId": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+      "comments": [
+        {
+          "turnId": "0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c",
+          "fromAgent": false,
+          "selection": "Build the mobile viewer first",
+          "comment": "Actually do desktop first."
+        },
+        {
+          "turnId": "9e8d7c6b-5a49-4382-a716-1f2e3d4c5b6a",
+          "fromAgent": true,
+          "selection": "I started drone 12 on the plan.",
+          "comment": "Which model did it get?"
+        },
+        {
+          "turnId": "0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c",
+          "fromAgent": false,
+          "selection": "keep the composer untouched",
+          "comment": "Still true."
+        }
+      ],
+      "message": "# Session comments on `metasession:3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c`\n\nEach comment quotes a message from this Meta chat. Turn is that message's turn id: for the user's messages it matches a [turnId=…] header in your history; for your own posts it matches the turnId returned by the tool call that posted it.\n\n**Turn:** `0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c` · user\n\n**On:** Build the mobile viewer first\n\nActually do desktop first.\n\n---\n\n**Turn:** `9e8d7c6b-5a49-4382-a716-1f2e3d4c5b6a` · Meta Agent\n\n**On:** I started drone 12 on the plan.\n\nWhich model did it get?\n\n---\n\n**Turn:** `0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c` · user\n\n**On:** keep the composer untouched\n\nStill true.\n"
+    },
+    {
+      "name": "single-item",
+      "sessionId": "44444444-aaaa-4bbb-8ccc-0123456789ab",
+      "comments": [
+        {
+          "turnId": "44444444-aaaa-4bbb-8ccc-0123456789ab",
+          "fromAgent": true,
+          "selection": "Plan 7 is ready.",
+          "comment": "Ship it."
+        }
+      ],
+      "message": "# Session comments on `metasession:44444444-aaaa-4bbb-8ccc-0123456789ab`\n\nEach comment quotes a message from this Meta chat. Turn is that message's turn id: for the user's messages it matches a [turnId=…] header in your history; for your own posts it matches the turnId returned by the tool call that posted it.\n\n**Turn:** `44444444-aaaa-4bbb-8ccc-0123456789ab` · Meta Agent\n\n**On:** Plan 7 is ready.\n\nShip it.\n"
+    },
+    {
+      "name": "selection-with-crlf-lines",
+      "sessionId": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+      "comments": [
+        {
+          "turnId": "9e8d7c6b-5a49-4382-a716-1f2e3d4c5b6a",
+          "fromAgent": true,
+          "selection": "  first line\r\nsecond line\r\nthird line  \r\n",
+          "comment": "merge these into one sentence"
+        }
+      ],
+      "message": "# Session comments on `metasession:3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c`\n\nEach comment quotes a message from this Meta chat. Turn is that message's turn id: for the user's messages it matches a [turnId=…] header in your history; for your own posts it matches the turnId returned by the tool call that posted it.\n\n**Turn:** `9e8d7c6b-5a49-4382-a716-1f2e3d4c5b6a` · Meta Agent\n\n**On:** first line second line third line\n\nmerge these into one sentence\n"
+    },
+    {
+      "name": "selection-longer-than-120-chars",
+      "sessionId": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+      "comments": [
+        {
+          "turnId": "0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c",
+          "fromAgent": false,
+          "selection": "0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 tail that is cut",
+          "comment": "too wordy"
+        }
+      ],
+      "message": "# Session comments on `metasession:3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c`\n\nEach comment quotes a message from this Meta chat. Turn is that message's turn id: for the user's messages it matches a [turnId=…] header in your history; for your own posts it matches the turnId returned by the tool call that posted it.\n\n**Turn:** `0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c` · user\n\n**On:** 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789\n\ntoo wordy\n"
+    },
+    {
+      "name": "comment-with-whitespace-and-inner-newlines",
+      "sessionId": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+      "comments": [
+        {
+          "turnId": "0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c",
+          "fromAgent": false,
+          "selection": "some text",
+          "comment": "  \n  First paragraph.\n\nSecond paragraph.  \n\n"
+        }
+      ],
+      "message": "# Session comments on `metasession:3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c`\n\nEach comment quotes a message from this Meta chat. Turn is that message's turn id: for the user's messages it matches a [turnId=…] header in your history; for your own posts it matches the turnId returned by the tool call that posted it.\n\n**Turn:** `0b6f6c1e-2d4a-4c55-9a51-7d3e0f1a2b3c` · user\n\n**On:** some text\n\nFirst paragraph.\n\nSecond paragraph.\n"
+    }
+  ]
+}

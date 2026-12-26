@@ -1,5 +1,6 @@
 using DysonHarness;
-using Harness.UI.Demo;
+using Harness.UI.Components.Meta.Local;
+using Harness.UI.UiHost;
 
 namespace Harness.Tests;
 
@@ -72,10 +73,27 @@ public class DysonSubagentHostLogicTests
             title: "Drone A");
 
         if (!eventPrompt.Contains("eventId: 11111111-2222-3333-4444-555555555555", StringComparison.Ordinal)
-            || !eventPrompt.Contains("RespondToSubagentEvent", StringComparison.Ordinal)
-            || !eventPrompt.Contains("{\"ok\":true}", StringComparison.Ordinal))
+            || !eventPrompt.Contains("subagentId: 3", StringComparison.Ordinal)
+            || !eventPrompt.Contains("Ack a status", StringComparison.Ordinal)
+            || !eventPrompt.Contains("Answer a question", StringComparison.Ordinal)
+            || !eventPrompt.Contains("RespondToSubagentEvent(subagentId, eventId, reply)", StringComparison.Ordinal)
+            || !eventPrompt.Contains("{\"ok\":true}", StringComparison.Ordinal)
+            || eventPrompt.Contains("PostConversationMessage", StringComparison.Ordinal)
+            || eventPrompt.Contains("TriggerParentEvent", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("Event continuation prompt missing expected fields.");
+        }
+
+        AssertParentEventReplyContracts();
+
+        var parentEventTurn = DysonSubagentHostLogic.CreateTurn(eventPrompt);
+        if (parentEventTurn.Kind != DysonAgentTurnKind.ParentEvent
+            || parentEventTurn.Instruction is not { } instruction
+            || !instruction.Contains("eventId:", StringComparison.Ordinal)
+            || !instruction.Contains("RespondToSubagentEvent", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "CreateTurn must be ParentEvent and keep eventId: and RespondToSubagentEvent.");
         }
 
         AssertAskUiRouting();
@@ -83,6 +101,7 @@ public class DysonSubagentHostLogicTests
         AssertKickOffFailureSummaries();
         AssertPromptQueueFifo();
         AssertCompletionAutoTurnSuppression();
+        AssertNestedAgentRows();
     }
 
     private static void AssertCompletionAutoTurnSuppression()
@@ -209,10 +228,21 @@ public class DysonSubagentHostLogicTests
 
         if (!DysonSubagentHostLogic.TryBuildAskUi(DysonAskQuestion.AskQuestionKind, validQuestions, out var qs)
             || qs.Count != 1
-            || DysonSubagentHostLogic.RequiresParentAutoTurn(DysonAskQuestion.AskQuestionKind, validQuestions))
+            || DysonSubagentHostLogic.RequiresParentAutoTurn(DysonAskQuestion.AskQuestionKind, validQuestions)
+            || DysonSubagentHostLogic.RequiresParentAutoTurn(
+                DysonAskQuestion.AskQuestionKind, validQuestions, DysonAgentModes.Work))
         {
             throw new InvalidOperationException(
                 "Valid askQuestion questions JSON should open Ask UI and skip auto-turn.");
+        }
+
+        if (!DysonSubagentHostLogic.RequiresParentAutoTurn(
+                DysonAskQuestion.AskQuestionKind, validQuestions, DysonAgentModes.MetaAgent)
+            || !DysonSubagentHostLogic.RequiresParentAutoTurn(
+                DysonAskQuestion.AskQuestionKind, validQuestions, DysonAgentModes.MetaAgentDrone))
+        {
+            throw new InvalidOperationException(
+                "Meta parents must auto-turn valid askQuestion JSON.");
         }
 
         const string plainText = "What should the sleepy robot's name be?";
@@ -245,6 +275,78 @@ public class DysonSubagentHostLogicTests
         {
             throw new InvalidOperationException(
                 "Plain-text askQuestion auto-turn prompt must include eventId + RespondToSubagentEvent.");
+        }
+    }
+
+    private static void AssertParentEventReplyContracts()
+    {
+        var interrupt = new DysonAgentInterrupt
+        {
+            Kind = DysonAgentInterruptKind.SubagentEvent,
+            SubagentId = 3,
+            EventId = Guid.Parse("11111111-2222-3333-4444-555555555555"),
+            EventKind = "status",
+            Payload = "{\"ok\":true}",
+        };
+
+        var meta = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
+            interrupt, "Drone A", DysonAgentModes.MetaAgent);
+        var metaAgain = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
+            interrupt, "Drone A", DysonAgentModes.MetaAgent);
+        if (!string.Equals(meta, metaAgain, StringComparison.Ordinal))
+            throw new InvalidOperationException("Meta Agent continuation must be stable across calls.");
+
+        if (!meta.Contains("PostConversationMessage the status", StringComparison.Ordinal)
+            || !meta.Contains("PostUserQuestion the question", StringComparison.Ordinal)
+            || !meta.Contains("The answer arrives on the next user turn", StringComparison.Ordinal)
+            || !meta.Contains("only the user can decide", StringComparison.Ordinal)
+            || !meta.Contains("Do not start another drone", StringComparison.Ordinal)
+            || !meta.Contains("RespondToSubagentEvent(subagentId, eventId, reply)", StringComparison.Ordinal)
+            || !meta.Contains("subagentId: 3", StringComparison.Ordinal)
+            || !meta.Contains("eventId: 11111111-2222-3333-4444-555555555555", StringComparison.Ordinal)
+            || meta.Contains("PostConversationMessage the question", StringComparison.Ordinal)
+            || meta.Contains("TriggerParentEvent", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Meta Agent continuation missing reply contract.");
+        }
+
+        var drone = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
+            interrupt, "Drone A", DysonAgentModes.MetaAgentDrone);
+        if (!drone.Contains("short ack", StringComparison.Ordinal)
+            || !drone.Contains("TriggerParentEvent", StringComparison.Ordinal)
+            || !drone.Contains("You cannot PostConversationMessage", StringComparison.Ordinal)
+            || !drone.Contains("askQuestion", StringComparison.Ordinal)
+            || !drone.Contains("RespondToSubagentEvent(subagentId, eventId, reply)", StringComparison.Ordinal)
+            || !drone.Contains("subagentId: 3", StringComparison.Ordinal)
+            || !drone.Contains("eventId: 11111111-2222-3333-4444-555555555555", StringComparison.Ordinal)
+            || drone.Contains("PostConversationMessage the status", StringComparison.Ordinal)
+            || drone.Contains("PostConversationMessage the question", StringComparison.Ordinal)
+            || drone.Contains("PostUserQuestion the question", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Meta Agent Drone continuation missing reply contract.");
+        }
+
+        var work = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
+            interrupt, "Drone A", DysonAgentModes.Work);
+        if (!work.Contains("Ack a status", StringComparison.Ordinal)
+            || !work.Contains("Answer a question", StringComparison.Ordinal)
+            || !work.Contains("RespondToSubagentEvent(subagentId, eventId, reply)", StringComparison.Ordinal)
+            || !work.Contains("subagentId: 3", StringComparison.Ordinal)
+            || !work.Contains("eventId: 11111111-2222-3333-4444-555555555555", StringComparison.Ordinal)
+            || work.Contains("PostConversationMessage", StringComparison.Ordinal)
+            || work.Contains("PostUserQuestion", StringComparison.Ordinal)
+            || work.Contains("TriggerParentEvent", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Work continuation must stay generic.");
+        }
+
+        var reminder = DysonSubagentHostLogic.BuildParkedParentEventReminder(interrupt, "Drone A");
+        if (!reminder.Contains(
+                "Still pending. The user message is their answer. Call RespondToSubagentEvent with that answer for this same eventId. Do not ask again.",
+                StringComparison.Ordinal)
+            || !reminder.Contains(meta, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Parked reminder must embed the Meta Agent continuation.");
         }
     }
 
@@ -319,6 +421,63 @@ public class DysonSubagentHostLogicTests
             throw new InvalidOperationException("Drain should pop front in enqueue order.");
     }
 
+    private static void AssertNestedAgentRows()
+    {
+        var empty = DysonSubagentHostLogic.CapNestedRows(Array.Empty<int>());
+        if (empty.Visible.Count != 0 || empty.HiddenCount != 0 || !ReferenceEquals(empty.Visible, Array.Empty<int>()))
+            throw new InvalidOperationException("Empty nested rows should stay the same list with nothing hidden.");
+
+        var three = new[] { 3, 2, 1 };
+        var cappedThree = DysonSubagentHostLogic.CapNestedRows(three);
+        if (cappedThree.HiddenCount != 0 || !ReferenceEquals(cappedThree.Visible, three))
+            throw new InvalidOperationException("Three nested rows should stay the same list with nothing hidden.");
+
+        var four = new[] { 4, 3, 2, 1 };
+        var cappedFour = DysonSubagentHostLogic.CapNestedRows(four);
+        if (cappedFour.HiddenCount != 1
+            || cappedFour.Visible.Count != 3
+            || cappedFour.Visible[0] != 4
+            || cappedFour.Visible[1] != 3
+            || cappedFour.Visible[2] != 2)
+        {
+            throw new InvalidOperationException("Four nested rows should keep the first three and hide one, without reordering.");
+        }
+
+        AssertRosterMenuRules();
+    }
+
+    private static void AssertRosterMenuRules()
+    {
+        if (DysonSubagentHostLogic.CanViewReport(null)
+            || DysonSubagentHostLogic.CanViewReport("  ")
+            || !DysonSubagentHostLogic.CanViewReport("Stopped by user.")
+            || !DysonSubagentHostLogic.CanViewReport("done"))
+        {
+            throw new InvalidOperationException("View report is enabled only for a non-empty last report.");
+        }
+
+        if (!DysonSubagentHostLogic.CanCancelExecution(DysonSessionStatus.Active)
+            || DysonSubagentHostLogic.CanCancelExecution(DysonSessionStatus.Completed)
+            || DysonSubagentHostLogic.CanCancelExecution(DysonSessionStatus.Stopped)
+            || DysonSubagentHostLogic.CanCancelExecution(DysonSessionStatus.Failed)
+            || DysonSubagentHostLogic.CanCancelExecution(DysonSessionStatus.Interrupted))
+        {
+            throw new InvalidOperationException("Cancel is enabled only while the session is not terminal.");
+        }
+
+        var inside = DysonSubagentHostLogic.ClampMenuToViewport(20, 30, 100, 40, 800, 600);
+        if (inside.Left != 20 || inside.Top != 30)
+            throw new InvalidOperationException("A menu that fits should stay at the cursor.");
+
+        var flip = DysonSubagentHostLogic.ClampMenuToViewport(790, 590, 100, 40, 800, 600);
+        if (flip.Left != 690 || flip.Top != 550)
+            throw new InvalidOperationException($"Menu near the far edge should flip, got {flip.Left},{flip.Top}.");
+
+        var tiny = DysonSubagentHostLogic.ClampMenuToViewport(0, 0, 500, 500, 100, 80);
+        if (tiny.Left != 8 || tiny.Top != 8)
+            throw new InvalidOperationException($"Oversized menu should pin to the margin, got {tiny.Left},{tiny.Top}.");
+    }
+
     private static void AssertHasActiveDescendant()
     {
         var root = new StubSession();
@@ -349,6 +508,86 @@ public class DysonSubagentHostLogicTests
             throw new InvalidOperationException("Interrupted descendants should not report as active.");
     }
 
+    [Fact]
+    public void AffectsAgentsList_spawn_requires_matching_parent_and_nonempty_child()
+    {
+        var parent = Guid.NewGuid();
+        var child = Guid.NewGuid();
+        var other = Guid.NewGuid();
+
+        Assert.True(DysonSubagentHostLogic.AffectsAgentsList(
+            parent,
+            new DysonSubagentSpawnedEvent(parent, child, 1, "child", DysonAgentModes.Drone)));
+        Assert.False(DysonSubagentHostLogic.AffectsAgentsList(
+            parent,
+            new DysonSubagentSpawnedEvent(parent, Guid.Empty, 1, "child", DysonAgentModes.Drone)));
+        Assert.False(DysonSubagentHostLogic.AffectsAgentsList(
+            parent,
+            new DysonSubagentSpawnedEvent(other, child, 1, "child", DysonAgentModes.Drone)));
+        Assert.False(DysonSubagentHostLogic.AffectsAgentsList(
+            Guid.Empty,
+            new DysonSubagentSpawnedEvent(parent, child, 1, "child", DysonAgentModes.Drone)));
+    }
+
+    [Fact]
+    public void AffectsAgentsList_status_requires_matching_parent_and_nonempty_child()
+    {
+        var parent = Guid.NewGuid();
+        var child = Guid.NewGuid();
+
+        Assert.True(DysonSubagentHostLogic.AffectsAgentsList(
+            parent,
+            new DysonSubagentStatusChangedEvent(
+                child, parent, 1, DysonSessionStatus.Active, true, null)));
+        Assert.False(DysonSubagentHostLogic.AffectsAgentsList(
+            parent,
+            new DysonSubagentStatusChangedEvent(
+                child, null, 1, DysonSessionStatus.Active, true, null)));
+    }
+
+    [Fact]
+    public async Task IsParentEventClosed_rules()
+    {
+        var parent = new StubSession();
+        var child = new StubSession();
+        parent.RegisterForTest(child);
+
+        var answered = child.TriggerParentEventAsync("message", "q");
+        var evt = Assert.Single(parent.PendingOrRecentParentEvents);
+        var interrupt = new DysonAgentInterrupt
+        {
+            Kind = DysonAgentInterruptKind.SubagentEvent,
+            SubagentId = child.Id,
+            EventId = evt.EventId,
+        };
+        Assert.False(DysonSubagentHostLogic.IsParentEventClosed(parent, interrupt));
+        Assert.True(parent.RespondToSubagentEvent(child.Id, evt.EventId, "a").IsSuccess);
+        await answered.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(DysonSubagentHostLogic.IsParentEventClosed(parent, interrupt));
+
+        var failed = child.TriggerParentEventAsync("message", "q2");
+        var evt2 = parent.PendingOrRecentParentEvents.First(e => e.Status == DysonParentEventStatus.Pending);
+        Assert.True(parent.FailPendingParentEvent(evt2.EventId, "gone").IsSuccess);
+        await failed.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(DysonSubagentHostLogic.IsParentEventClosed(
+            parent,
+            new DysonAgentInterrupt
+            {
+                Kind = DysonAgentInterruptKind.SubagentEvent,
+                SubagentId = child.Id,
+                EventId = evt2.EventId,
+            }));
+
+        Assert.False(DysonSubagentHostLogic.IsParentEventClosed(
+            parent,
+            new DysonAgentInterrupt
+            {
+                Kind = DysonAgentInterruptKind.SubagentEvent,
+                SubagentId = child.Id,
+                EventId = Guid.NewGuid(),
+            }));
+    }
+
     private sealed class StubProvider : DysonAgentProvider;
 
     private sealed class StubSession(string mode = DysonAgentModes.Work) : DysonAgentSession(
@@ -357,6 +596,8 @@ public class DysonSubagentHostLogicTests
         new StubProvider())
     {
         public void RegisterForTest(DysonAgentSession child) => RegisterSubagent(child);
+
+        public void SetPersistenceIdForTest(Guid persistenceId) => SetPersistenceId(persistenceId);
 
         public override Task<Result<DysonStartSubagentResult, string>> CreateChildAsync(
             string agentMode,

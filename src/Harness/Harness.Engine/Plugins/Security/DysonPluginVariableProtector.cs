@@ -28,30 +28,101 @@ public sealed class DysonPluginVariableProtector
             return Result<byte[], string>.AsError("Protected plugin variable scope is invalid.");
         if (plaintext is null)
             return Result<byte[], string>.AsError("Plugin variable value is required.");
-        byte[]? clear = null;
         try
         {
-            var key = GetOrCreateKey();
-            clear = Encoding.UTF8.GetBytes(plaintext);
-            var nonce = RandomNumberGenerator.GetBytes(NonceSize);
-            var tag = new byte[TagSize];
-            var cipher = new byte[clear.Length];
-            using (var aes = new AesGcm(key, TagSize))
-                aes.Encrypt(nonce, clear, cipher, tag, BuildAssociatedData(subjectId, installationId, variableName));
-            var envelope = new byte[1 + NonceSize + TagSize + cipher.Length];
-            envelope[0] = EnvelopeVersion;
-            nonce.CopyTo(envelope, 1);
-            tag.CopyTo(envelope, 1 + NonceSize);
-            cipher.CopyTo(envelope, 1 + NonceSize + TagSize);
-            return Result<byte[], string>.AsValue(envelope);
+            return Result<byte[], string>.AsValue(Seal(BuildAssociatedData(subjectId, installationId, variableName), plaintext));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         {
             return Result<byte[], string>.AsError("Failed to protect plugin variable value.");
         }
+    }
+
+    /// <summary>
+    /// Generic AES-256-GCM seal with associated data <c>"{purpose}|{scope}"</c> (same key file and envelope v1).
+    /// The associated data can never equal the plugin-variable form, so envelopes are not interchangeable.
+    /// </summary>
+    public Result<byte[], string> Protect(string purpose, string scope, string plaintext)
+    {
+        if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(scope))
+            return Result<byte[], string>.AsError("Protected value scope is invalid.");
+        if (plaintext is null)
+            return Result<byte[], string>.AsError("Protected value is required.");
+        try
+        {
+            return Result<byte[], string>.AsValue(Seal(BuildAssociatedData(purpose, scope), plaintext));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            return Result<byte[], string>.AsError("Failed to protect value.");
+        }
+    }
+
+    /// <summary>Opens an envelope created by <see cref="Protect(string, string, string)"/> under the same purpose and scope.</summary>
+    public Result<string, string> Unprotect(string purpose, string scope, byte[] envelope)
+    {
+        if (string.IsNullOrWhiteSpace(purpose) || string.IsNullOrWhiteSpace(scope))
+            return Result<string, string>.AsError("Protected value scope is invalid.");
+        if (envelope is null || envelope.Length < 1 + NonceSize + TagSize || envelope[0] != EnvelopeVersion)
+            return Result<string, string>.AsError("Protected value authentication failed.");
+        byte[]? clear = null;
+        try
+        {
+            clear = Open(BuildAssociatedData(purpose, scope), envelope);
+            return Result<string, string>.AsValue(Encoding.UTF8.GetString(clear));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or DecoderFallbackException)
+        {
+            return Result<string, string>.AsError("Protected value authentication failed.");
+        }
         finally
         {
             if (clear is not null) CryptographicOperations.ZeroMemory(clear);
+        }
+    }
+
+    private byte[] Seal(byte[] associatedData, string plaintext)
+    {
+        var key = GetOrCreateKey();
+        var clear = Encoding.UTF8.GetBytes(plaintext);
+        try
+        {
+            var nonce = RandomNumberGenerator.GetBytes(NonceSize);
+            var tag = new byte[TagSize];
+            var cipher = new byte[clear.Length];
+            using (var aes = new AesGcm(key, TagSize))
+                aes.Encrypt(nonce, clear, cipher, tag, associatedData);
+            var envelope = new byte[1 + NonceSize + TagSize + cipher.Length];
+            envelope[0] = EnvelopeVersion;
+            nonce.CopyTo(envelope, 1);
+            tag.CopyTo(envelope, 1 + NonceSize);
+            cipher.CopyTo(envelope, 1 + NonceSize + TagSize);
+            return envelope;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+        }
+    }
+
+    /// <summary>Caller owns (and must zero) the returned plaintext bytes.</summary>
+    private byte[] Open(byte[] associatedData, byte[] envelope)
+    {
+        var key = GetOrCreateKey();
+        var nonce = envelope.AsSpan(1, NonceSize);
+        var tag = envelope.AsSpan(1 + NonceSize, TagSize);
+        var cipher = envelope.AsSpan(1 + NonceSize + TagSize);
+        var clear = new byte[cipher.Length];
+        try
+        {
+            using (var aes = new AesGcm(key, TagSize))
+                aes.Decrypt(nonce, cipher, tag, clear, associatedData);
+            return clear;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(clear);
+            throw;
         }
     }
 
@@ -64,13 +135,7 @@ public sealed class DysonPluginVariableProtector
         byte[]? clear = null;
         try
         {
-            var key = GetOrCreateKey();
-            var nonce = envelope.AsSpan(1, NonceSize);
-            var tag = envelope.AsSpan(1 + NonceSize, TagSize);
-            var cipher = envelope.AsSpan(1 + NonceSize + TagSize);
-            clear = new byte[cipher.Length];
-            using (var aes = new AesGcm(key, TagSize))
-                aes.Decrypt(nonce, cipher, tag, clear, BuildAssociatedData(subjectId, installationId, variableName));
+            clear = Open(BuildAssociatedData(subjectId, installationId, variableName), envelope);
             var secret = new DysonPluginSecretValue(clear);
             clear = null;
             return Result<DysonPluginSecretValue, string>.AsValue(secret);
@@ -120,6 +185,9 @@ public sealed class DysonPluginVariableProtector
 
     private static byte[] BuildAssociatedData(string subjectId, Guid installationId, string variableName) =>
         Encoding.UTF8.GetBytes($"DysonHarness.PluginVariable.v1\n{subjectId}\n{installationId:D}\n{variableName}");
+
+    private static byte[] BuildAssociatedData(string purpose, string scope) =>
+        Encoding.UTF8.GetBytes($"{purpose}|{scope}");
 }
 
 public sealed class DysonPluginSecretValue : IDisposable

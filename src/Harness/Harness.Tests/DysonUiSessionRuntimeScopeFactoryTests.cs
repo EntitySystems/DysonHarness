@@ -349,6 +349,12 @@ public class DysonUiSessionRuntimeScopeFactoryTests
             CancellationToken cancellationToken = default) =>
             UnusedVoid();
 
+        public Task<VoidResult<string>> DeleteTurnsAsync(
+            Guid sessionId,
+            IReadOnlyList<Guid> turnIds,
+            CancellationToken ct = default) =>
+            UnusedVoid();
+
         public Task<VoidResult<string>> AppendLogAsync(
             DysonSessionLogEntry entry,
             CancellationToken cancellationToken = default) =>
@@ -369,6 +375,22 @@ public class DysonUiSessionRuntimeScopeFactoryTests
             Guid sessionId,
             CancellationToken cancellationToken = default) =>
             Unused<DysonPersistedSession>();
+
+        public Task<Result<Guid?, string>> GetCompactionPendingTurnIdAsync(
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Unused<Guid?>();
+
+        public Task<Result<bool, string>> GetHudManualAsync(
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Unused<bool>();
+
+        public Task<VoidResult<string>> SetHudManualAsync(
+            Guid sessionId,
+            bool manual,
+            CancellationToken cancellationToken = default) =>
+            UnusedVoid();
 
         public Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>>
             ListActiveSessionsWithUnfinishedTurnsAsync(

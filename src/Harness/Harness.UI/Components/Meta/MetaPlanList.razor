@@ -1,0 +1,301 @@
+@namespace Harness.UI.Components.Meta
+@using DysonHarness
+
+<div class="meta-plan-list">
+    <div class="sidebar__section-label meta-plan-list__label">Plans <span class="meta-plan-list__count">@_plans.Count</span></div>
+
+    @if (!string.IsNullOrEmpty(Error))
+    {
+        <div class="error-banner">@Error</div>
+    }
+
+    @if (_plans.Count == 0 && _archived.Count == 0 && string.IsNullOrEmpty(Error))
+    {
+        <div class="meta-plan-list__empty">
+            <p class="meta-plan-list__empty-title">No plans yet</p>
+            <p class="meta-plan-list__empty-hint">Plans appear here once a drone submits one.</p>
+        </div>
+    }
+    else if (_plans.Count > 0)
+    {
+        <div class="meta-plan-list__rows">
+            @foreach (var plan in _plans)
+            {
+                var status = ParseStatus(plan.Status);
+                var canBuild = DysonMetaPlanDisplayPath.CanBuild(status, CanBuildPlans);
+                var buildTitle = status == DysonPlanStatus.Building
+                    ? "A build is already live"
+                    : CanBuildPlans
+                        ? "Ask the meta agent to begin this plan"
+                        : "Meta agent session is not ready";
+                <div @key="plan.Id"
+                     class="meta-plan-row"
+                     role="button"
+                     tabindex="0"
+                     title="@plan.Title"
+                     @onclick="() => OpenAsync(plan)"
+                     @onkeydown="e => OnRowKeyDown(e, plan)">
+                    <div class="meta-plan-row__header">
+                        <div class="meta-plan-row__title">
+                            @(string.IsNullOrWhiteSpace(plan.Title) ? "Untitled" : plan.Title)
+                        </div>
+                        <button type="button"
+                                class="btn meta-plan-row__build"
+                                disabled="@(!canBuild || _busy)"
+                                title="@buildTitle"
+                                @onclick="() => BuildAsync(plan)"
+                                @onclick:stopPropagation="true">
+                            Build
+                        </button>
+                    </div>
+                    @RowMeta(plan)
+                </div>
+            }
+        </div>
+    }
+
+    @if (_archived.Count > 0)
+    {
+        <div class="meta-plan-list__archived">
+            <button type="button"
+                    class="meta-plan-list__archived-toggle"
+                    aria-expanded="@(_archivedOpen ? "true" : "false")"
+                    @onclick="() => _archivedOpen = !_archivedOpen">
+                <span class="meta-plan-list__archived-chevron @(_archivedOpen ? "is-open" : "")" aria-hidden="true">▸</span>
+                Archived (@_archived.Count)
+            </button>
+
+            @if (_archivedOpen)
+            {
+                <div class="meta-plan-list__rows meta-plan-list__rows--archived">
+                    @foreach (var plan in _archived)
+                    {
+                        <div @key="plan.Id"
+                             class="meta-plan-row meta-plan-row--archived"
+                             role="button"
+                             tabindex="0"
+                             title="@($"{plan.Title} — right-click to restore")"
+                             @onclick="() => OpenAsync(plan)"
+                             @onkeydown="e => OnRowKeyDown(e, plan)"
+                             @oncontextmenu="e => OnArchivedContextMenu(e, plan)"
+                             @oncontextmenu:preventDefault="true"
+                             @oncontextmenu:stopPropagation="true">
+                            <div class="meta-plan-row__header">
+                                <div class="meta-plan-row__title">
+                                    @(string.IsNullOrWhiteSpace(plan.Title) ? "Untitled" : plan.Title)
+                                </div>
+                            </div>
+                            @RowMeta(plan)
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<DysonTransition Item="_menuPlan" ExitMs="90" RestoreFocus="true" OnEntered="FocusMenuBackdropAsync" Context="ctx">
+    <div class="meta-plan-menu__backdrop"
+         tabindex="-1"
+         @ref="_menuBackdropEl"
+         @onclick="() => { if (!ctx.IsExiting) CloseMenu(); }"
+         @onkeydown="OnMenuBackdropKeyDown"></div>
+    <div class="meta-plan-menu dyson-pop @ctx.StateClass"
+         role="menu"
+         aria-label="Archived plan actions"
+         style="left:@(_menuX.ToString(System.Globalization.CultureInfo.InvariantCulture))px;top:@(_menuY.ToString(System.Globalization.CultureInfo.InvariantCulture))px;--dyson-pop-origin:top left;"
+         @onclick:stopPropagation="true">
+        <button type="button"
+                class="meta-plan-menu__item"
+                role="menuitem"
+                disabled="@(ctx.IsExiting || _busy)"
+                @onclick="() => RestoreAsync(ctx.Item!)">
+            Restore
+        </button>
+    </div>
+</DysonTransition>
+
+@code {
+    /// <summary>Plans incl. archived, in display order (split on <see cref="PlanDto.ArchivedUtc"/> here).</summary>
+    [Parameter] public IReadOnlyList<PlanDto> Items { get; set; } = [];
+
+    /// <summary>Load or action error the host page owns; shown as a banner.</summary>
+    [Parameter] public string? Error { get; set; }
+
+    /// <summary>True when the focused Meta Agent session runtime is attached.</summary>
+    [Parameter] public bool CanBuildPlans { get; set; }
+
+    [Parameter] public EventCallback<PlanDto> OnOpen { get; set; }
+
+    [Parameter] public EventCallback<PlanDto> OnBuild { get; set; }
+
+    /// <summary>Restore an archived plan. The host refreshes <see cref="Items"/> afterwards.</summary>
+    [Parameter] public EventCallback<PlanDto> OnRestore { get; set; }
+
+    private IReadOnlyList<PlanDto>? _source;
+    private IReadOnlyList<PlanDto> _plans = [];
+    private IReadOnlyList<PlanDto> _archived = [];
+    private bool _archivedOpen;
+    private PlanDto? _menuPlan;
+    private double _menuX;
+    private double _menuY;
+    private ElementReference _menuBackdropEl;
+    private bool _busy;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Items, _source))
+            return;
+
+        _source = Items;
+        _plans = Items.Where(p => p.ArchivedUtc is null).ToList();
+        _archived = Items.Where(p => p.ArchivedUtc is not null).ToList();
+    }
+
+    private static DysonPlanStatus ParseStatus(string status) =>
+        Enum.TryParse<DysonPlanStatus>(status, out var parsed) ? parsed : DysonPlanStatus.Draft;
+
+    private Task OnRowKeyDown(KeyboardEventArgs e, PlanDto plan)
+    {
+        if (e.Key == "Enter")
+            return OpenAsync(plan);
+        return Task.CompletedTask;
+    }
+
+    private async Task OpenAsync(PlanDto plan)
+    {
+        if (_busy)
+            return;
+
+        _busy = true;
+        try
+        {
+            await OnOpen.InvokeAsync(plan);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task BuildAsync(PlanDto plan)
+    {
+        if (_busy || !DysonMetaPlanDisplayPath.CanBuild(ParseStatus(plan.Status), CanBuildPlans))
+            return;
+
+        _busy = true;
+        try
+        {
+            await OnBuild.InvokeAsync(plan);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void OnArchivedContextMenu(MouseEventArgs e, PlanDto plan)
+    {
+        _menuX = e.ClientX;
+        _menuY = e.ClientY;
+        _menuPlan = plan;
+    }
+
+    private void CloseMenu() => _menuPlan = null;
+
+    private void OnMenuBackdropKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            CloseMenu();
+    }
+
+    /// <summary>Escape is handled on the backdrop, so focus has to land there when the menu opens.</summary>
+    private async Task FocusMenuBackdropAsync()
+    {
+        try
+        {
+            await _menuBackdropEl.FocusAsync();
+        }
+        catch
+        {
+            // Menu may already be gone.
+        }
+    }
+
+    private async Task RestoreAsync(PlanDto plan)
+    {
+        CloseMenu();
+        if (_busy)
+            return;
+
+        _busy = true;
+        try
+        {
+            await OnRestore.InvokeAsync(plan);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private RenderFragment RowMeta(PlanDto plan) =>
+        @<div class="meta-plan-row__meta">
+            <span class="meta-plan-row__id mono" title="Plan @plan.Id" aria-label="Plan @plan.Id">#@plan.Id</span>
+            <span class="meta-plan-row__status @StatusClass(ParseStatus(plan.Status))"
+                  title="@plan.Status">
+                @StatusIndicator(ParseStatus(plan.Status))
+                <span>@plan.Status</span>
+            </span>
+            <span class="meta-plan-row__time mono">@FormatRelative(plan.UpdatedUtc)</span>
+        </div>;
+
+    private static string StatusClass(DysonPlanStatus status) => status switch
+    {
+        DysonPlanStatus.Building => "meta-plan-row__status--building",
+        DysonPlanStatus.Completed => "meta-plan-row__status--completed",
+        DysonPlanStatus.Stale => "meta-plan-row__status--stale",
+        _ => "meta-plan-row__status--draft",
+    };
+
+    private static RenderFragment StatusIndicator(DysonPlanStatus status) => status switch
+    {
+        // Spinner keys off Status only — BuildAgentId can linger after a build ends.
+        DysonPlanStatus.Building => SpinnerIndicator,
+        DysonPlanStatus.Completed => CompletedIndicator,
+        DysonPlanStatus.Stale => StaleIndicator,
+        _ => DraftIndicator,
+    };
+
+    private static readonly RenderFragment SpinnerIndicator = @<span class="subagent-card__spinner" aria-hidden="true"></span>;
+
+    private static readonly RenderFragment DraftIndicator = @<svg class="meta-plan-row__icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M4 2.5h5.2L12.5 6v7.5H4z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+        <path d="M9.2 2.5V6H12.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+        <path d="M6 8.5h4M6 11h3" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" />
+    </svg>;
+
+    private static readonly RenderFragment CompletedIndicator = @<svg class="meta-plan-row__icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.25" />
+        <path d="M5.2 8.2 7.1 10.1 10.8 6.2" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>;
+
+    private static readonly RenderFragment StaleIndicator = @<svg class="meta-plan-row__icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M4 2.5h5.2L12.5 6v7.5H4z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+        <path d="M9.2 2.5V6H12.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+        <path d="M3.25 3.25 12.75 12.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    </svg>;
+
+    private static string FormatRelative(DateTime utc)
+    {
+        var when = utc.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(utc, DateTimeKind.Utc)
+            : utc.ToUniversalTime();
+        var elapsed = DateTime.UtcNow - when;
+        if (elapsed.TotalSeconds < 45) return "just now";
+        if (elapsed.TotalMinutes < 60) return $"{Math.Max(1, (int)elapsed.TotalMinutes)}m ago";
+        if (elapsed.TotalHours < 24) return $"{(int)elapsed.TotalHours}h ago";
+        if (elapsed.TotalDays < 7) return $"{(int)elapsed.TotalDays}d ago";
+        return when.ToLocalTime().ToString("d");
+    }
+}

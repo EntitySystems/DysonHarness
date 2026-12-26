@@ -1,0 +1,116 @@
+# XcodeGen spec. The .xcodeproj is generated (scripts/mac-build.sh runs `xcodegen generate`) and git-ignored.
+name: DysonRemote
+options:
+  bundleIdPrefix: co.entitysystems
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    DEVELOPMENT_TEAM: HCDTA26Z5A
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  DysonRemote:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - target: DysonKit
+      # Embedded into DysonRemote.app/PlugIns (XcodeGen's default for an app-extension dependency).
+      - target: DysonShare
+    settings:
+      base:
+        PRODUCT_NAME: DysonRemote
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/DysonRemote.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+  DysonKit:
+    type: framework
+    platform: iOS
+    sources:
+      - path: DysonKit
+    settings:
+      base:
+        PRODUCT_NAME: DysonKit
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.kit
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SKIP_INSTALL: YES
+        # Linked by the share extension: no extension-unavailable API in DysonKit.
+        APPLICATION_EXTENSION_API_ONLY: YES
+  DysonShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DysonShare
+    dependencies:
+      # Linked only: the app embeds DysonKit.framework, the extension finds it via @executable_path/../../Frameworks.
+      - target: DysonKit
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: DysonShare
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.share
+        INFOPLIST_FILE: DysonShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DysonShare/DysonShare.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+  DysonKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DysonKitTests
+      # Folder references: the bundle gets contract-fixtures/v1/*.json and strings/v1/strings.json.
+      - path: ../contract-fixtures
+        type: folder
+        buildPhase: resources
+      - path: ../strings
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: DysonRemote
+      - target: DysonKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.kittests
+        GENERATE_INFOPLIST_FILE: YES
+        # Hosted in the app so Keychain tests run with the app's entitlements (simulator ad-hoc signing).
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/DysonRemote.app/DysonRemote
+        BUNDLE_LOADER: $(TEST_HOST)
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+  DysonRemoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: DysonRemoteUITests
+    dependencies:
+      - target: DysonRemote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.entitysystems.dysonremote.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DysonRemote
+schemes:
+  DysonRemote:
+    build:
+      targets:
+        DysonRemote: all
+    test:
+      targets:
+        - DysonKitTests
+        - DysonRemoteUITests

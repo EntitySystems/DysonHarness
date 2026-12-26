@@ -1,0 +1,6 @@
+{
+  "type": "about:blank",
+  "title": "rate_limited",
+  "status": 429,
+  "detail": "Too many requests."
+}

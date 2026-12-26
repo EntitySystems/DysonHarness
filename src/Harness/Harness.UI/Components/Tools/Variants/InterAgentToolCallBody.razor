@@ -1,6 +1,6 @@
 @namespace Harness.UI.Components.Tools.Variants
 @using System.Text.Json
-@using Harness.UI.Demo
+@using Harness.UI.UiHost
 
 @if (ToolName is "AskQuestion" or "AskQuestionFromParent")
 {
@@ -110,12 +110,11 @@ else if (ToolName == "TriggerSubagentEvent")
 {
     var id = DysonToolCallUi.GetInt(ArgumentsJson, "subagentId");
     var payload = DysonToolCallUi.GetString(ArgumentsJson, "payload");
-    var interrupt = DysonToolCallUi.GetBool(ArgumentsJson, "interruptSubagent");
     <div class="tool-section">
         <div class="tool-section__label">
             Inject
             <span class="tool-chip">#@(id?.ToString() ?? "?")</span>
-            <span class="tool-chip">@(interrupt ? "interrupt" : "queue")</span>
+            <span class="tool-chip">@DysonToolCallUi.InjectTimeoutLabel(ArgumentsJson)</span>
         </div>
         <pre class="tool-scroll tool-scroll--tall mono">@(payload ?? "")</pre>
     </div>

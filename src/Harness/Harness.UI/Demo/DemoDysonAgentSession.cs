@@ -8,7 +8,8 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
     private readonly IDysonSessionRepository? _store;
     private readonly IDysonModelRepository? _models;
     private Guid _workDirectoryId;
-    private readonly string? _workDirectoryPath;
+    private string? _workDirectoryPath;
+    private readonly string? _registeredWorkDirectoryPath;
 
     public DemoDysonAgentSession(
         string agentMode,
@@ -18,7 +19,8 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         Guid workDirectoryId = default,
         IDysonModelRepository? models = null,
         string? systemPromptSuffix = null,
-        string? workDirectoryAbsolutePath = null)
+        string? workDirectoryAbsolutePath = null,
+        string? registeredWorkDirectoryAbsolutePath = null)
         : base(agentMode, config, provider, systemPromptSuffix)
     {
         _store = store;
@@ -28,11 +30,22 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         _workDirectoryPath = string.IsNullOrWhiteSpace(workDirectoryAbsolutePath)
             ? null
             : Path.GetFullPath(workDirectoryAbsolutePath);
+        _registeredWorkDirectoryPath = string.IsNullOrWhiteSpace(registeredWorkDirectoryAbsolutePath)
+            ? _workDirectoryPath
+            : Path.GetFullPath(registeredWorkDirectoryAbsolutePath);
+        RegisteredWorkDirectoryAbsolutePath = _registeredWorkDirectoryPath;
     }
 
     public Guid WorkDirectoryId => _workDirectoryId;
 
     public string? WorkDirectoryPath => _workDirectoryPath;
+
+    /// <summary>Rebinds native workspace root (registered checkout vs session worktree).</summary>
+    public override void RebindWorkDirectoryPath(string absolutePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(absolutePath);
+        _workDirectoryPath = Path.GetFullPath(absolutePath);
+    }
 
     /// <summary>
     /// Creates a new persisted root session and assigns <see cref="DysonAgentSession.PersistenceId"/>.
@@ -46,6 +59,7 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         string? title = null,
         IDysonModelRepository? models = null,
         string? workDirectoryAbsolutePath = null,
+        bool worktreeEnabled = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -57,12 +71,19 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         config ??= new DysonAgentSessionConfig();
         var providerKind = DysonProviderKinds.EffectiveKind(
             provider.ProviderKind, provider.BaseUrl, provider.ApiKey);
-        var suffix = await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
-                models, providerKind, workDirectoryAbsolutePath, cancellationToken)
-            .ConfigureAwait(false);
+        var suffix = DysonAgentSystemPrompts.JoinSystemPromptSuffix(
+            await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
+                    models, providerKind, workDirectoryAbsolutePath, agentMode, cancellationToken)
+                .ConfigureAwait(false),
+            DysonAgentSystemPrompts.BuildWorktreePromptBlock(
+                worktreeEnabled,
+                worktreeAbsolutePath: null,
+                worktreeBranch: null,
+                workDirectoryAbsolutePath ?? ""));
         var session = new DemoDysonAgentSession(
             agentMode, config, provider, store, workDirectoryId, models, suffix,
             workDirectoryAbsolutePath);
+        session.WorktreeEnabled = worktreeEnabled;
         session.ConfigureRootInterAgentTools();
         session.SlugDefaultMaxTargetContextTokens = provider.DefaultMaxTargetContextTokens;
         var initialTitle = title ?? "New session";
@@ -81,6 +102,7 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
                 Title = initialTitle,
                 SystemPromptSnapshot = session.SystemPrompt,
                 Status = DysonSessionStatus.Active,
+                WorktreeEnabled = worktreeEnabled,
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -112,6 +134,7 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         IDysonModelRepository? models = null,
         bool appendResumeLog = true,
         string? workDirectoryAbsolutePath = null,
+        string? registeredWorkDirectoryAbsolutePath = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -127,11 +150,18 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
             McpAccessMode = state.Session.McpAccessMode,
         };
 
+        var registered = registeredWorkDirectoryAbsolutePath ?? workDirectoryAbsolutePath ?? "";
         var providerKind = DysonProviderKinds.EffectiveKind(
             provider.ProviderKind, provider.BaseUrl, provider.ApiKey);
-        var suffix = await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
-                models, providerKind, workDirectoryAbsolutePath, cancellationToken)
-            .ConfigureAwait(false);
+        var suffix = DysonAgentSystemPrompts.JoinSystemPromptSuffix(
+            await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
+                    models, providerKind, workDirectoryAbsolutePath, state.Session.AgentMode, cancellationToken)
+                .ConfigureAwait(false),
+            DysonAgentSystemPrompts.BuildWorktreePromptBlock(
+                state.Session.WorktreeEnabled,
+                state.Session.WorktreeAbsolutePath,
+                state.Session.WorktreeBranch,
+                registered));
         var session = new DemoDysonAgentSession(
             state.Session.AgentMode,
             config,
@@ -140,7 +170,8 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
             state.Session.WorkDirectoryId ?? Guid.Empty,
             models,
             suffix,
-            workDirectoryAbsolutePath);
+            workDirectoryAbsolutePath,
+            registeredWorkDirectoryAbsolutePath: registeredWorkDirectoryAbsolutePath ?? workDirectoryAbsolutePath);
         session.RestoreFromPersisted(state);
         session.SlugDefaultMaxTargetContextTokens = provider.DefaultMaxTargetContextTokens;
         if (state.Session.ParentSessionId is null)
@@ -160,6 +191,18 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
 
         return Result<DemoDysonAgentSession, string>.AsValue(session);
     }
+
+    /// <summary>
+    /// Cancels the fire-and-forget demo echo <see cref="CreateChildAsync"/> starts.
+    /// Does not mark the child terminal. Demo scripting only.
+    /// </summary>
+    public void CancelDemoBackgroundRun() => CancelBackgroundRun();
+
+    /// <summary>
+    /// Demo scripting only: Meta Agent Drone children stay on the registered checkout instead of
+    /// forking a git worktree (the demo sandbox is a plain temp folder, not a repository).
+    /// </summary>
+    public bool SuppressDroneWorktrees { get; set; }
 
     public override async Task<Result<DysonStartSubagentResult, string>> CreateChildAsync(
         string agentMode,
@@ -194,28 +237,57 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
 
         var childProvider = resolved.Value;
 
-        var firstTurn = DysonSessionInitialization.CreateTurn(BuildChildFirstPrompt(agentMode, task, context));
+        var firstTurn = DysonSessionInitialization.CreateTurn(BuildChildFirstPrompt(Mode, agentMode, task, context));
         var attached = await AttachContextFilesToChildTurnAsync(
                 firstTurn,
                 contextFiles,
                 _workDirectoryPath,
                 Config.PluginContributions,
-                cancellationToken)
+                cancellationToken,
+                Mode)
             .ConfigureAwait(false);
         if (attached.IsError)
             return Result<DysonStartSubagentResult, string>.AsError(attached.Error);
 
+        var (isolateWorktree, suppressWorktree) = SuppressDroneWorktrees
+            && string.Equals(agentMode, DysonAgentModes.MetaAgentDrone, StringComparison.OrdinalIgnoreCase)
+                ? (false, true)
+                : ResolveMetaAgentDroneWorktree(agentMode);
+        var childWorktreeEnabled = suppressWorktree ? false : isolateWorktree || WorktreeEnabled;
+        var childWorktreePath = suppressWorktree || isolateWorktree ? null : WorktreeAbsolutePath;
+        var childWorktreeBranch = suppressWorktree || isolateWorktree ? null : WorktreeBranch;
+
         var providerKind = childProvider is DemoDysonAgentProvider demoKind
             ? DysonProviderKinds.EffectiveKind(demoKind.ProviderKind, demoKind.BaseUrl, demoKind.ApiKey)
             : DysonProviderKinds.Demo;
-        var suffix = await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
-                _models, providerKind, _workDirectoryPath, cancellationToken)
-            .ConfigureAwait(false);
+        var registered = _registeredWorkDirectoryPath ?? _workDirectoryPath ?? "";
+        var childWorkDirectory = suppressWorktree && !string.IsNullOrWhiteSpace(registered)
+            ? ResolveMetaAgentDroneSuppressWorkDirectory(registered)
+            : _workDirectoryPath;
+        var worktreePrompt = suppressWorktree
+            ? MetaAgentDroneSuppressPromptBlock()
+            : DysonAgentSystemPrompts.BuildWorktreePromptBlock(
+                childWorktreeEnabled, childWorktreePath, childWorktreeBranch, registered);
+        var suffix = DysonAgentSystemPrompts.JoinSystemPromptSuffix(
+            await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
+                    _models, providerKind, childWorkDirectory, agentMode, cancellationToken)
+                .ConfigureAwait(false),
+            worktreePrompt);
 
         var child = new DemoDysonAgentSession(
             agentMode, Config, childProvider, _store, _workDirectoryId, _models, suffix,
-            _workDirectoryPath);
+            childWorkDirectory,
+            registeredWorkDirectoryAbsolutePath: _registeredWorkDirectoryPath);
+        child.WorktreeEnabled = childWorktreeEnabled;
+        child.WorktreeAbsolutePath = childWorktreePath;
+        child.WorktreeBranch = childWorktreeBranch;
         RegisterSubagent(child);
+
+        async Task<Result<DysonStartSubagentResult, string>> FailRegisteredChild(string error)
+        {
+            await AbandonRegisteredChildAsync(child, cancellationToken).ConfigureAwait(false);
+            return Result<DysonStartSubagentResult, string>.AsError(error);
+        }
 
         var title = TitleFromTask(task);
         child.SetDisplayTitle(title);
@@ -240,19 +312,54 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
                 Title = title,
                 SystemPromptSnapshot = child.SystemPrompt,
                 Status = DysonSessionStatus.Active,
+                WorktreeEnabled = childWorktreeEnabled,
+                WorktreeAbsolutePath = childWorktreePath,
+                WorktreeBranch = childWorktreeBranch,
             },
             cancellationToken).ConfigureAwait(false);
 
         if (create.IsError)
-            return Result<DysonStartSubagentResult, string>.AsError(create.Error);
+            return await FailRegisteredChild(create.Error).ConfigureAwait(false);
 
         child.SetPersistenceId(create.Value);
+
+        if (isolateWorktree)
+        {
+            var bound = await child.BindOwnWorktreeAsync(registered, cancellationToken)
+                .ConfigureAwait(false);
+            if (bound.IsError)
+                return await FailRegisteredChild(bound.Error).ConfigureAwait(false);
+
+            var reboundSuffix = DysonAgentSystemPrompts.JoinSystemPromptSuffix(
+                await DysonAgentSystemPrompts.BuildSessionSystemPromptSuffixAsync(
+                        _models, providerKind, child.WorkDirectoryPath, agentMode, cancellationToken)
+                    .ConfigureAwait(false),
+                DysonAgentSystemPrompts.BuildWorktreePromptBlock(
+                    true, child.WorktreeAbsolutePath, child.WorktreeBranch, registered));
+            child.ReplaceSystemPromptSuffix(reboundSuffix);
+
+            var persist = await _store.UpdateSessionMetaAsync(
+                    new DysonSessionMetaUpdate
+                    {
+                        SessionId = child.PersistenceId,
+                        UpdateWorktreeEnabled = true,
+                        WorktreeEnabled = true,
+                        UpdateWorktreeLocation = true,
+                        WorktreeAbsolutePath = child.WorktreeAbsolutePath,
+                        WorktreeBranch = child.WorktreeBranch,
+                        SystemPromptSnapshot = child.SystemPrompt,
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (persist.IsError)
+                return await FailRegisteredChild(persist.Error).ConfigureAwait(false);
+        }
 
         if (initialTodos is { Count: > 0 })
         {
             var seeded = await child.ReplaceTodosAsync(initialTodos, cancellationToken).ConfigureAwait(false);
             if (seeded.IsError)
-                return Result<DysonStartSubagentResult, string>.AsError(seeded.Error);
+                return await FailRegisteredChild(seeded.Error).ConfigureAwait(false);
         }
 
         var createdLog = DysonSessionLogPayload.CreateEntry(
@@ -262,7 +369,7 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
 
         var append = await _store.AppendLogAsync(createdLog, cancellationToken).ConfigureAwait(false);
         if (append.IsError)
-            return Result<DysonStartSubagentResult, string>.AsError(append.Error);
+            return await FailRegisteredChild(append.Error).ConfigureAwait(false);
 
         var runCts = new CancellationTokenSource();
         child.AttachBackgroundRun(runCts);
@@ -411,14 +518,16 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
         return PromptWithTurnAsync(turn, turn.Instruction ?? planRelativePath, cancellationToken);
     }
 
-    public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
+    public override async Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
         DysonAgentInterrupt interrupt,
         string? title = null,
         CancellationToken cancellationToken = default)
     {
+        MarkChildReportDelivered(interrupt.SubagentId);
+        await RecordSubagentReportAsync(interrupt, title, cancellationToken).ConfigureAwait(false);
         var turn = DysonSubagentReportPrompt.CreateTurn(interrupt, title);
         SeedDemoTools(turn);
-        return PromptWithTurnAsync(turn, turn.Instruction ?? "Subagent report", cancellationToken);
+        return await PromptWithTurnAsync(turn, turn.Instruction ?? "Subagent report", cancellationToken).ConfigureAwait(false);
     }
 
     public override Task<VoidResult<string>> PromptSubagentReportProcessingAsync(
@@ -503,34 +612,49 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
     private async Task<VoidResult<string>> PromptWithTurnAsync(
         DysonAgentTurn turn,
         string promptForReply,
-        CancellationToken cancellationToken,
-        bool allowDropContextInject = true)
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        ApplyUiTheme(Config.UiTheme);
-
-        OptimizeContextIfNeeded();
-
-        if (allowDropContextInject
-            && turn.Kind != DysonAgentTurnKind.DropContext
-            && turn.Kind != DysonAgentTurnKind.FullSummarize
-            && DysonDropContextFlow.TryBeginInject(this))
+        // Same as OpenAiCompatibleAgentSession: a host-run child turn gets a linked run CTS so
+        // inject sees it as busy and StopSubagent cancels it.
+        CancellationTokenSource? hostRunCts = null;
+        if (Parent is not null && !HasActiveBackgroundRun)
         {
-            var dropTurn = CreateDropContextTurn();
-            var drop = await PromptWithTurnAsync(
-                    dropTurn,
-                    dropTurn.Instruction ?? "Drop context",
-                    cancellationToken,
-                    allowDropContextInject: false)
-                .ConfigureAwait(false);
-            if (drop.IsError)
-                return drop;
+            hostRunCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            AttachBackgroundRun(hostRunCts);
+            cancellationToken = hostRunCts.Token;
         }
 
+        try
+        {
+            return await PromptWithTurnCoreAsync(turn, promptForReply, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (hostRunCts is not null)
+            {
+                DetachBackgroundRun(hostRunCts);
+                hostRunCts.Dispose();
+            }
+        }
+    }
+
+    private async Task<VoidResult<string>> PromptWithTurnCoreAsync(
+        DysonAgentTurn turn,
+        string promptForReply,
+        CancellationToken cancellationToken)
+    {
+        ApplyUiTheme(Config.UiTheme);
+
+        await OptimizeContextIfEnabledAsync(cancellationToken).ConfigureAwait(false);
+
         AppendLog($"prompt: {Truncate(turn.Instruction ?? turn.Kind.ToString(), 120)}");
+        var wasTerminal = IsTerminal;
         AddTurn(turn);
         using var inFlightPrompt = BeginInFlightPrompt(turn);
+        if (wasTerminal && !IsTerminal)
+            await PersistReopenAsync("new in-flight prompt").ConfigureAwait(false);
 
         try
         {
@@ -554,6 +678,9 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
                     "ExpandThoughtProcess" =>
                         "# Expanding thought process\n\n" +
                         "ExpandThoughtProcess was called; this turn ends. A reformulation turn will run next.",
+                    "ResumeCurrentTask" =>
+                        "# Resuming task\n\n" +
+                        "ResumeCurrentTask was called; this turn ends. A continuation turn with the provided instructions will run next.",
                     _ =>
                         "# Turn ended\n\n" +
                         "An end-turn tool was called; this turn ends.",
@@ -745,7 +872,7 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
             }
 
             if (string.Equals(call.ToolName, "ListSubagents", StringComparison.OrdinalIgnoreCase))
-                return ToolOk(call, FormatListSubagentsJson());
+                return ToolOk(call, await FormatListSubagentsJsonAsync(cancellationToken).ConfigureAwait(false));
 
             if (string.Equals(call.ToolName, "WaitForSubagent", StringComparison.OrdinalIgnoreCase))
             {
@@ -782,10 +909,12 @@ public sealed class DemoDysonAgentSession : DysonAgentSession
                 var reason = root.TryGetProperty("reason", out var reasonProp)
                     ? reasonProp.GetString()
                     : null;
+                var recursive = !root.TryGetProperty("recursive", out var recursiveProp)
+                    || recursiveProp.ValueKind != JsonValueKind.False;
                 if (!TryGetSubagent(stopId, out var child))
                     return ToolError(call, $"Unknown subagentId {stopId}.");
 
-                var stopped = await StopSubagentAsync(stopId, reason, cancellationToken)
+                var stopped = await StopSubagentAsync(stopId, reason, recursive, cancellationToken)
                     .ConfigureAwait(false);
                 if (stopped.IsError)
                     return ToolError(call, stopped.Error);

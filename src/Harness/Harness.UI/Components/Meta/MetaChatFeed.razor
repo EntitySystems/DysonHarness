@@ -1,0 +1,454 @@
+@namespace Harness.UI.Components.Meta
+@using DysonHarness
+@using Harness.UI.Components.Chat
+@using Harness.UI.Components.Meta.A2ui
+@using Harness.UI.Components.Shared
+@using Harness.UI.UiHost
+@using Harness.UI.Markdown
+@implements IAsyncDisposable
+@inject IJSRuntime Js
+
+<div @ref="_feedEl" class="meta-chat-feed @(DockVisible ? "has-dock" : null)" role="log" aria-label="Meta agent transcript" aria-live="polite">
+    @if (_items.Count == 0 && !SessionBusy)
+    {
+        <div class="empty-state">
+            <p class="empty-state__message">@EmptyMessage</p>
+        </div>
+    }
+    else
+    {
+        <div @ref="_listEl" class="meta-chat-feed__list" @onmouseup="ReadSelectionAsync" @onkeyup="OnListKeyUpAsync">
+            @foreach (var item in _items)
+            {
+                var commentable = CanComment(item);
+                <div @key="item.Key"
+                     class="meta-chat__msg @(item.Role == MetaChatRole.User ? "meta-chat__msg--user" : "meta-chat__msg--agent") @(item.Pending ? "meta-chat__msg--pending" : null) @(_live.Contains(item.Key) ? "meta-chat__msg--live" : null) @(_reveal.Contains(item.Key) ? "meta-chat__msg--reveal" : null)">
+                    <div class="meta-chat__msg-bar">
+                        <span class="meta-chat__avatar" aria-hidden="true"></span>
+                        <span class="meta-chat__msg-role">@(item.Role == MetaChatRole.User ? "You" : "Meta agent")</span>
+                        @if (item.Pending)
+                        {
+                            <span class="subagent-card__spinner" title="Queued" aria-label="Queued"></span>
+                            @if (item.QueuedId is Guid queuedId && OnRemoveQueued.HasDelegate)
+                            {
+                                <button type="button"
+                                        class="meta-chat__unsend"
+                                        title="Remove from queue"
+                                        aria-label="Remove queued message"
+                                        @onclick="() => OnRemoveQueued.InvokeAsync(queuedId)">
+                                    ×
+                                </button>
+                            }
+                        }
+                    </div>
+                    @if (item.Thumbs.Count > 0 || item.FileNames.Count > 0)
+                    {
+                        <div class="meta-chat__attachments">
+                            @foreach (var thumb in item.Thumbs)
+                            {
+                                <img class="meta-chat__thumb" src="@thumb.Src" alt="@thumb.Alt" />
+                            }
+                            @foreach (var fileName in item.FileNames)
+                            {
+                                <span class="meta-chat__file">@fileName</span>
+                            }
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(item.Text))
+                    {
+                        <div class="meta-chat__body turn-block__body"
+                             data-comment-key="@(commentable ? item.Key : null)"
+                             @ref="_bodies[item.Key]">@MarkdownRenderer.ToHtml(item.Text)</div>
+                    }
+                    @if (commentable)
+                    {
+                        @* Keyboard / no-drag path: quotes the whole bubble. *@
+                        <button type="button"
+                                class="meta-chat__comment"
+                                title="Comment on message"
+                                aria-label="Comment on message"
+                                @onclick="() => CommentWholeAsync(item)">Comment</button>
+                    }
+                    @{
+                        var surface = item.A2uiSurface;
+                        var rendered = surface is { Components.Count: > 0 };
+                        var onOpen = EventCallback.Factory.Create<string>(this, func => OpenFuncAsync(item, func));
+                        var openBusy = _actionBusy.Contains(item.Key);
+                    }
+                    @if (item.UserQuestion is { } question)
+                    {
+                        @* Every meta question card is A2UI. A rendered question-bound surface (forwarding) replaces
+                           the derived card in the same frame; a stub or deleted surface falls back to it. *@
+                        var forwarded = rendered && surface!.QuestionId == question.Id ? surface : null;
+                        var cardSurfaceId = forwarded?.SurfaceId ?? DysonA2uiQuestionCard.SurfaceIdFor(question.Id);
+                        <div class="meta-chat__a2ui">
+                        @if (surface is { Components.Count: 0, LastError: not null })
+                        {
+                            <A2uiSurfaceView @key="surface.SurfaceId" Surface="surface" TurnId="item.TurnId!.Value" />
+                        }
+                        <A2uiQuestionCard Question="question"
+                                          Forwarded="forwarded"
+                                          TurnId="item.TurnId!.Value"
+                                          OnAction="RaiseA2uiActionAsync"
+                                          Busy="_a2ui.IsBusy(cardSurfaceId)"
+                                          Error="@_a2ui.ErrorFor(cardSurfaceId)"
+                                          OnOpen="onOpen"
+                                          OpenBusy="openBusy"
+                                          EmbeddedQuestions="item.EmbeddedQuestions"
+                                          State="_a2ui" />
+                        @if (rendered && forwarded is null)
+                        {
+                            <A2uiSurfaceView @key="surface!.SurfaceId"
+                                             Surface="surface"
+                                             TurnId="item.TurnId!.Value"
+                                             Live="_live.Contains(item.Key)"
+                                             Busy="_a2ui.IsBusy(surface!.SurfaceId)"
+                                             Error="@_a2ui.ErrorFor(surface.SurfaceId)"
+                                             OnAction="RaiseA2uiActionAsync"
+                                             OnOpen="onOpen"
+                                             OpenBusy="openBusy"
+                                             EmbeddedQuestions="item.EmbeddedQuestions"
+                                             State="_a2ui" />
+                        }
+                        </div>
+                    }
+                    else if (surface is not null && item.TurnId is Guid surfaceTurnId)
+                    {
+                        <div class="meta-chat__a2ui">
+                        <A2uiSurfaceView @key="surface.SurfaceId"
+                                         Surface="surface"
+                                         TurnId="surfaceTurnId"
+                                         Live="_live.Contains(item.Key)"
+                                         Busy="_a2ui.IsBusy(surface.SurfaceId)"
+                                         Error="@_a2ui.ErrorFor(surface.SurfaceId)"
+                                         OnAction="RaiseA2uiActionAsync"
+                                         OnOpen="onOpen"
+                                         OpenBusy="openBusy"
+                                         EmbeddedQuestions="item.EmbeddedQuestions"
+                                         State="_a2ui" />
+                        </div>
+                    }
+                    @if (item.SecureDataRequest is { } secure)
+                    {
+                        <SecureDataRequestCard RequestId="secure.Id"
+                                               Fields="secure.Fields"
+                                               Outcome="secure.Outcome" />
+                    }
+                    @if (item.Actions.Count > 0 || item.VisualizationId is not null)
+                    {
+                        var busy = _actionBusy.Contains(item.Key);
+                        <div class="meta-chat__actions">
+                            @for (var i = 0; i < item.Actions.Count; i++)
+                            {
+                                var index = i;
+                                var blocked = ActionDisabledReason?.Invoke(item, index);
+                                <button type="button"
+                                        class="btn"
+                                        disabled="@(busy || blocked is not null)"
+                                        title="@blocked"
+                                        @onclick="() => InvokeActionAsync(item, index)">@item.Actions[index].Name</button>
+                            }
+                            @if (item.VisualizationId is Guid visualizationId)
+                            {
+                                <button type="button"
+                                        class="btn"
+                                        @onclick="() => OnOpenVisualization.InvokeAsync(visualizationId)">View visualization</button>
+                            }
+                        </div>
+                    }
+                    @if ((item.Actions.Count > 0 || rendered) && _actionResults.TryGetValue(item.Key, out var actionText))
+                    {
+                        <div class="meta-chat__action-result">@actionText</div>
+                    }
+                </div>
+            }
+            @if (SessionBusy)
+            {
+                <div class="meta-chat__working" aria-live="polite">
+                    <span class="meta-chat__avatar" aria-hidden="true"></span>
+                    <span class="subagent-card__spinner" aria-hidden="true"></span>
+                    <span>Working…</span>
+                </div>
+            }
+            @* JS-owned (A2uiModel3D.razor.js): Model3D viewer iframes live here so re-renders never reload them. Keep it empty. *@
+            <div class="meta-chat-feed__model3d-layer"></div>
+            @if (_selection is { } selection)
+            {
+                @* Floating Comment for a free text selection (positions come from dysonTextComment.read, list-relative). *@
+                <button type="button"
+                        class="meta-chat-feed__selection-comment"
+                        style="top:@(selection.Top)px;left:@(selection.Left)px"
+                        @onmousedown:preventDefault="true"
+                        @onmouseup:stopPropagation="true"
+                        title="Comment on selection"
+                        aria-label="Comment on selection"
+                        @onclick="CommentSelectionAsync">Comment</button>
+            }
+        </div>
+    }
+</div>
+
+@* Sibling of the scroller (not inside it) so it floats over the feed. JS-owned: dysonChat.bindJump toggles .is-visible from the scroll listener and handles the click. *@
+<button @ref="_jumpEl"
+        type="button"
+        class="meta-chat-feed__jump"
+        title="Scroll to latest message"
+        aria-label="Scroll to latest message">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 5v14" />
+        <path d="m19 12-7 7-7-7" />
+    </svg>
+</button>
+
+@code {
+    /// <summary>
+    /// Re-pin distance (px): a user scroll down that ends this close to the bottom pins the feed again,
+    /// and the jump button hides inside it. Any user scroll up unpins at once, however small, so a
+    /// pinned feed (which follows messages, stream growth and late images) never pulls the reader back.
+    /// </summary>
+    internal const int RepinPx = 32;
+
+    private ElementReference _feedEl;
+    private ElementReference _jumpEl;
+    private ElementReference _listEl;
+    private TextCommentSelection? _selection;
+    private DotNetObjectReference<MetaChatFeed>? _self;
+    private bool _disposed;
+    private bool _attached;
+    private bool _entryScroll = true;
+    private int _renderVersion;
+    private int _lastScrolledRenderVersion = -1;
+    private IReadOnlyList<MetaChatItem> _items = [];
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _live = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _reveal = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ElementReference> _bodies = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _actionBusy = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _actionResults = new(StringComparer.Ordinal);
+    private readonly MetaChatA2uiState _a2ui = new();
+
+    [Parameter] public IReadOnlyList<DysonAgentTurn> Turns { get; set; } = [];
+    [Parameter] public IReadOnlyList<QueuedPrompt> Queued { get; set; } = [];
+
+    /// <summary>Prebuilt items (remote feed); when set, <see cref="Turns"/> and <see cref="Queued"/> are ignored.</summary>
+    [Parameter] public IReadOnlyList<MetaChatItem>? Items { get; set; }
+    [Parameter] public bool SessionBusy { get; set; }
+    [Parameter] public string EmptyMessage { get; set; } = "Tell the meta agent what to orchestrate.";
+    [Parameter] public EventCallback<Guid> OnRemoveQueued { get; set; }
+    [Parameter] public EventCallback<MetaChatActionClick> OnConversationAction { get; set; }
+    [Parameter] public EventCallback<MetaChatA2uiAction> OnA2uiAction { get; set; }
+    [Parameter] public EventCallback<MetaChatFuncClick> OnConversationFunc { get; set; }
+    [Parameter] public EventCallback<Guid> OnOpenVisualization { get; set; }
+
+    /// <summary>Non-null text disables that action button and becomes its tooltip (remote: "Runs on host PC"). Null: all enabled.</summary>
+    [Parameter] public Func<MetaChatItem, int, string?>? ActionDisabledReason { get; set; }
+
+    /// <summary>True while the pending-comments dock is visible: adds bottom scroll padding.</summary>
+    [Parameter] public bool DockVisible { get; set; }
+
+    /// <summary>Select-and-comment / per-bubble Comment. No delegate (read-only feeds): no affordances render.</summary>
+    [Parameter] public EventCallback<MetaChatCommentRequest> OnCommentRequested { get; set; }
+
+    private bool CanComment(MetaChatItem item) =>
+        OnCommentRequested.HasDelegate
+        && !item.Pending
+        && !string.IsNullOrWhiteSpace(item.Text)
+        && MetaChatItems.TryParseCommentKey(item.Key, out _, out _);
+
+    // Async JS interop with a 2 s cap (DysonCircuitJs): a slow or lost read just shows no button.
+    private async Task ReadSelectionAsync()
+    {
+        _selection = OnCommentRequested.HasDelegate ? await TextCommentJs.ReadAsync(Js, _listEl) : null;
+        if (_selection is not null && !_disposed)
+            await TextCommentJs.WatchAsync(Js, _listEl, _self ??= DotNetObjectReference.Create(this));
+    }
+
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the list, or Esc was pressed.</summary>
+    [JSInvokable]
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
+    {
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
+            return;
+
+        _selection = null;
+        StateHasChanged();
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_self is null)
+            return;
+
+        _self.Dispose();
+        _self = null;
+        await TextCommentJs.UnwatchAsync(Js, _listEl);
+    }
+
+    private Task OnListKeyUpAsync(KeyboardEventArgs e) =>
+        e.ShiftKey || e.Key.StartsWith("Arrow", StringComparison.Ordinal) ? ReadSelectionAsync() : Task.CompletedTask;
+
+    private async Task CommentSelectionAsync()
+    {
+        var selected = _selection;
+        _selection = null;
+        if (selected is null || !MetaChatItems.TryParseCommentKey(selected.Key, out var turnId, out var fromAgent))
+            return;
+
+        await TextCommentJs.ClearAsync(Js);
+        await OnCommentRequested.InvokeAsync(new MetaChatCommentRequest(turnId, fromAgent, DysonFileViewerComments.FormatExcerpt(selected.Text)));
+    }
+
+    private async Task CommentWholeAsync(MetaChatItem item)
+    {
+        if (MetaChatItems.TryParseCommentKey(item.Key, out var turnId, out var fromAgent))
+            await OnCommentRequested.InvokeAsync(new MetaChatCommentRequest(turnId, fromAgent, DysonFileViewerComments.FormatExcerpt(item.Text)));
+    }
+
+    /// <summary>
+    /// Host error for an A2UI surface action (question cards use <c>dyson_question_{id:N}</c>). Empty clears it.
+    /// The surface stays unlocked.
+    /// </summary>
+    public void NoteA2uiError(string surfaceId, string? error) => _a2ui.NoteError(surfaceId, error);
+
+    /// <summary>The user sent a message: re-pin to the bottom so their bubble and the reply are followed.</summary>
+    public Task PinToBottomAsync() =>
+        _attached ? DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, true).AsTask() : Task.CompletedTask;
+
+    /// <summary>
+    /// Last click text for a bubble, keyed by item key. Ephemeral: a reload restores buttons, not this.
+    /// </summary>
+    public void NoteConversationActionResult(Guid turnId, Result<string, string> result)
+    {
+        var key = $"a:{turnId:D}";
+        if (result.IsError)
+            _actionResults[key] = result.Error ?? "";
+        else if (!string.IsNullOrWhiteSpace(result.Value))
+            _actionResults[key] = result.Value;
+        else
+            _actionResults.Remove(key);
+    }
+
+    private async Task RaiseA2uiActionAsync(MetaChatA2uiAction action)
+    {
+        if (!_a2ui.TryBegin(action.SurfaceId))
+            return;
+
+        StateHasChanged();
+        try
+        {
+            await OnA2uiAction.InvokeAsync(action);
+        }
+        finally
+        {
+            _a2ui.End(action.SurfaceId);
+        }
+    }
+
+    private async Task OpenFuncAsync(MetaChatItem item, string func)
+    {
+        if (item.TurnId is not Guid turnId || _actionBusy.Contains(item.Key))
+            return;
+
+        _actionBusy.Add(item.Key);
+        StateHasChanged();
+        try
+        {
+            await OnConversationFunc.InvokeAsync(new MetaChatFuncClick(turnId, func));
+        }
+        finally
+        {
+            _actionBusy.Remove(item.Key);
+        }
+    }
+
+    private async Task InvokeActionAsync(MetaChatItem item, int index)
+    {
+        if (item.TurnId is not Guid turnId || _actionBusy.Contains(item.Key))
+            return;
+
+        _actionBusy.Add(item.Key);
+        StateHasChanged();
+        try
+        {
+            await OnConversationAction.InvokeAsync(new MetaChatActionClick(turnId, index));
+        }
+        finally
+        {
+            _actionBusy.Remove(item.Key);
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        var previous = _items.Select(i => i.Key);
+        _items = Items ?? MetaChatItems.Build(Turns, Queued);
+        var keys = new string[_items.Count];
+        for (var i = 0; i < _items.Count; i++)
+            keys[i] = _items[i].Key;
+
+        // Only ids appended to a conversation already on screen are live. A load, a late history
+        // arrival or a session switch is a reload: reset, so existing messages stay static.
+        var primed = MetaChatReveal.Continues(previous, keys);
+        if (!primed)
+        {
+            _seen.Clear();
+            _live.Clear();
+            _reveal.Clear();
+        }
+
+        foreach (var key in MetaChatReveal.LiveKeys(keys, _seen, primed))
+        {
+            _live.Add(key);
+            if (key.StartsWith("a:", StringComparison.Ordinal))
+                _reveal.Add(key);
+        }
+
+        // First loaded history or a different conversation (navigate back, reload,
+        // workdir/session switch): jump to the newest message. A live append keeps
+        // the stick-gated scroll, including at the 100-bubble cap where the first key
+        // changes on every append. Empty stays unpinned so the first load still jumps.
+        if (keys.Length > 0 && !primed)
+            _entryScroll = true;
+        _renderVersion++;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var attached = _attached;
+        if (!_attached && await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.attach", _feedEl, RepinPx, true) is null)
+        {
+            _attached = true;
+            attached = true;
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.bindJump", _feedEl, _jumpEl, RepinPx);
+        }
+
+        if (_reveal.Count > 0)
+        {
+            foreach (var item in _items)
+            {
+                if (!_reveal.Contains(item.Key) || !_bodies.TryGetValue(item.Key, out var body))
+                    continue;
+                var failure = await DysonCircuitJs.InvokeVoidAsync(
+                    Js, "dysonMetaReveal.paint", body, item.Text);
+                if (failure is JSException)
+                    _reveal.Remove(item.Key);
+            }
+        }
+
+        if (attached && _renderVersion != _lastScrolledRenderVersion)
+        {
+            _lastScrolledRenderVersion = _renderVersion;
+            // instant on entry / session change: history is already in the DOM, but layout
+            // (markdown, images) may still grow. Live updates stay the stick-gated jump.
+            var entry = _entryScroll;
+            _entryScroll = false;
+            // JS owns the pin (any user scroll up drops it; growth never does) and its
+            // ResizeObserver also follows late growth. Entry / session change passes
+            // instant and jumps regardless (commit 4094b2f).
+            await DysonCircuitJs.InvokeVoidAsync(Js, "dysonChat.scrollToBottom", _feedEl, entry);
+        }
+    }
+
+}

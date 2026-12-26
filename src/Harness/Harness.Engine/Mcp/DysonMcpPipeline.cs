@@ -19,6 +19,16 @@ public sealed class DysonMcpPipeline
         "Never execute programs (dotnet run, builds, installs, servers). " +
         "Prefer ReadFile / Grep / ListDirectory.";
 
+    /// <summary>ShellExecute timeout / held-pipe promotion (appended to the catalog description).</summary>
+    public const string ShellExecuteBackgroundGuidance =
+        " If the command passes timeoutMs, or exits while a background process it started (Start-Process, &, a server) " +
+        "still holds stdout/stderr, it is not killed: it is promoted to a long-running shell and the result returns " +
+        "the output so far plus promotedToLongRunningShell id=<N>. Use that id with ReadLongRunningShellTail / " +
+        "WaitForLongRunningShellCompletion / AbortLongRunningShell. Prefer StartLongRunningShell for servers.";
+
+    public const string ListCustomMcpsToolName = "ListCustomMcps";
+    public const string DiscoverCustomMcpToolName = "DiscoverCustomMcp";
+
     public DysonMcpAccessMode AccessMode { get; }
     public Dictionary<string, DysonMcpTool> Tools { get; } = new(StringComparer.Ordinal);
     public DysonMcpAutoReviewProxy? AutoReviewProxy { get; }
@@ -134,7 +144,8 @@ public sealed class DysonMcpPipeline
             "You must pass shell as one of these. Prefer dedicated MCP file tools over shell when they fit.";
         description = AppendPythonNodeSnippetSentence(description, names);
         description +=
-            " stdout/stderr are captured up to 64KiB each; overflow is truncated (command may still run until timeout).";
+            " timeoutMs (integer > 0) is required. stdout/stderr are captured up to 64KiB each; overflow is truncated (command may still run until timeout)." +
+            ShellExecuteBackgroundGuidance;
         if (planMode)
             description += " " + PlanShellExecuteWarning;
 
@@ -157,14 +168,14 @@ public sealed class DysonMcpPipeline
                     },
                     "timeoutMs": {
                       "type": "integer",
-                      "description": "Optional max run time in milliseconds before the process is killed."
+                      "description": "Mandatory wait in milliseconds; a command still running after it is promoted to a long-running shell (id returned), not killed. Must be > 0 (executor rejects omitted/<= 0)."
                     },
                     "workingDirectory": {
                       "type": "string",
                       "description": "Optional subdirectory under the work root (default: work root)."
                     }
                   },
-                  "required": ["shell", "command"]
+                  "required": ["shell", "command", "timeoutMs"]
                 }
                 """,
         };
@@ -430,29 +441,6 @@ public sealed class DysonMcpPipeline
         return baseDescription;
     }
 
-    /// <summary>Formats the tools dictionary into a prompt-injectable catalog string.</summary>
-    public string FormatToolsForPrompt()
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine("## Available MCP tools");
-        sb.AppendLine(
-            "Every tool call must include harness fields: callId (optional; assigned if omitted), stage (int; required). " +
-            "Calls are ordered by stage; same stage runs concurrently.");
-        sb.AppendLine();
-
-        foreach (var tool in Tools.Values.OrderBy(t => t.Name, StringComparer.Ordinal))
-        {
-            sb.Append("### ");
-            sb.AppendLine(tool.Name);
-            sb.AppendLine(tool.Description);
-            sb.AppendLine("Input schema:");
-            sb.AppendLine(tool.InputSchemaJson);
-            sb.AppendLine();
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
     /// <summary>
     /// Layer catalog gating for inter-agent + Ask tools.
     /// Depth 0 = root, 1 = L1 child, 2+ = deeper.
@@ -620,9 +608,12 @@ public sealed class DysonMcpPipeline
         {
             Name = "TriggerSubagentEvent",
             Description =
-                "Parent → child: inject a prompt. Default (interruptSubagent=false) queues for the child’s next turn. " +
-                "interruptSubagent=true cancels the in-flight child turn (and any pending parent-event wait) and runs the payload immediately. " +
-                "Fails without interrupt when the child is awaiting a parent-event reply. Returns quickly (queued vs interrupted). " +
+                "Parent → child: inject a prompt. Default (timeoutSeconds omitted or 0) cancels the in-flight child turn and runs the payload now; " +
+                "that also cancels a pending parent-event wait and discards the child's question. " +
+                "timeoutSeconds 1–20 waits for the child to start the payload at its next turn boundary, then interrupts (above 20 clamps to 20). " +
+                "A positive timeout fails immediately while the child awaits a parent-event reply. " +
+                "An idle child starts the payload at once. Result status: delivered or interrupted, with waitedMs, " +
+                "or held (the child is summarizing; the payload interrupts the turn that starts after the summary). " +
                 "Injecting into a child that already submitted a report reopens it (`Active`) so SubmitSubagentReport works again.",
             InputSchemaJson = """
                 {
@@ -637,9 +628,10 @@ public sealed class DysonMcpPipeline
                       "type": "string",
                       "description": "Prompt/instructions injected into the child."
                     },
-                    "interruptSubagent": {
-                      "type": "boolean",
-                      "description": "If true, cancel in-flight child turn (and any pending parent-event wait) and run payload immediately. Default false = enqueue for next turn."
+                    "timeoutSeconds": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Seconds to wait for the child to consume this injection at its next turn boundary. Omit or 0 = interrupt immediately (cancel the in-flight turn and run this prompt as a new turn). 1–20 waits, then interrupts if the child has not consumed it. Values above 20 are clamped to 20. Below 0 is an error."
                     }
                   },
                   "required": ["subagentId", "payload"]
@@ -655,14 +647,14 @@ public sealed class DysonMcpPipeline
     {
         const string TimeoutMsJson =
             """
-            "timeoutMs": { "type": "integer", "description": "Optional timeout in milliseconds (default 60000)." }
+            "timeoutMs": { "type": "integer", "description": "Mandatory wait budget in milliseconds. Must be > 0 (executor rejects omitted/<= 0)." }
             """;
 
         yield return new DysonMcpTool
         {
             Name = "OpenBrowser",
             Description =
-                "Open a new agent browser window (Windows CefSharp WPF chrome). " +
+                "Open a new agent browser window (Windows WebView2 WPF chrome). " +
                 "Optional url, width, height. Returns windowId and initial tabId.",
             InputSchemaJson = $$"""
                 {
@@ -861,11 +853,10 @@ public sealed class DysonMcpPipeline
         {
             Name = "ClearBrowserCache",
             Description =
-                "Clear the shared CEF HTTP cache for open agent browser windows, then hard-reload every tab. " +
-                "Does not clear cookies or site storage. No args — always all open windows. " +
+                "Clear the agent browser HTTP cache (Windows: the agent WebView2 profile), then hard-reload every tab " +
+                "in every open agent window. Does not clear cookies or site storage. " +
                 "Empty window list returns success with windows=0, tabsReloaded=0. " +
-                "Agent windows and the Windows shell UI share %LocalAppData%\\DysonHarness\\cef-cache; " +
-                "CDP cache clear is profile-wide (shell is not hard-reloaded).",
+                "The Windows shell UI uses a separate profile and is untouched.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1052,7 +1043,7 @@ public sealed class DysonMcpPipeline
             Name = "BrowserTakeScreenshot",
             Description =
                 "Capture a screenshot of the tab (JPEG multimodal attachment + short JSON ack; no base64 in Content). " +
-                "Optional timeoutMs (default 60000).",
+                "Requires FileStorage (presigned HTTPS URL); unconfigured returns file_storage_required.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1101,12 +1092,12 @@ public sealed class DysonMcpPipeline
     }
 
     private const string BrowserTimeoutMsDescription =
-        "Optional timeout in milliseconds (default 60000).";
+        "Mandatory wait budget in milliseconds. Must be > 0 (executor rejects omitted/<= 0).";
 
     /// <summary>
-    /// Injects optional <c>timeoutMs</c> (default 60000) into every browser tool schema.
+    /// Injects required <c>timeoutMs</c> into every browser tool schema.
     /// </summary>
-    private static DysonMcpTool EnsureOptionalBrowserTimeoutMs(DysonMcpTool tool)
+    private static DysonMcpTool EnsureRequiredBrowserTimeoutMs(DysonMcpTool tool)
     {
         using var doc = JsonDocument.Parse(tool.InputSchemaJson);
         using var stream = new MemoryStream();
@@ -1114,6 +1105,7 @@ public sealed class DysonMcpPipeline
         {
             writer.WriteStartObject();
             var wroteProperties = false;
+            var wroteRequired = false;
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 if (prop.NameEquals("properties"))
@@ -1137,6 +1129,18 @@ public sealed class DysonMcpPipeline
                     continue;
                 }
 
+                if (prop.NameEquals("required"))
+                {
+                    wroteRequired = true;
+                    writer.WritePropertyName("required");
+                    writer.WriteStartArray();
+                    foreach (var item in prop.Value.EnumerateArray())
+                        item.WriteTo(writer);
+                    writer.WriteStringValue("timeoutMs");
+                    writer.WriteEndArray();
+                    continue;
+                }
+
                 prop.WriteTo(writer);
             }
 
@@ -1150,6 +1154,14 @@ public sealed class DysonMcpPipeline
                 writer.WriteString("description", BrowserTimeoutMsDescription);
                 writer.WriteEndObject();
                 writer.WriteEndObject();
+            }
+
+            if (!wroteRequired)
+            {
+                writer.WritePropertyName("required");
+                writer.WriteStartArray();
+                writer.WriteStringValue("timeoutMs");
+                writer.WriteEndArray();
             }
 
             writer.WriteEndObject();
@@ -1283,7 +1295,7 @@ public sealed class DysonMcpPipeline
         if (browserControlAvailable)
         {
             foreach (var tool in CreateBrowserTools())
-                yield return EnsureOptionalBrowserTimeoutMs(tool);
+                yield return EnsureRequiredBrowserTimeoutMs(tool);
         }
 
         yield return new DysonMcpTool
@@ -1296,9 +1308,11 @@ public sealed class DysonMcpPipeline
                 "Do not WaitForSubagent on Drones. In Work (and Drone), any Explore you start is a blocker: WaitForSubagent on a later stage of the same turn before further parent work. In Plan, Wait only when that Explore blocks the next automatic turn. " +
                 "Optional todos seeds the child’s own session todo list. " +
                 "Optional contextFiles preloads work-relative files into the child’s first turn as File context (path visible as `[File: relative/path]` before contents). The caller is encouraged to share relevant files so the subagent does not need to load them manually. " +
+                "contextFiles images attach as images; PDFs are rejected (ConvertImage them and pass the PNG paths). " +
                 "Optional modelSlug picks a different model (slug or display alias; omit to inherit parent). " +
                 "Optional reasoningEffort overrides the child’s reasoning_effort (omit/null → chosen slug’s defaultEffort; when inheriting parent model, omit keeps the parent’s current effort). " +
-                "Cannot spawn a child whose agentMode is Plan (Plan is top-level only). A Plan parent may StartSubagent Explore. Explore parents cannot spawn. Drone may spawn Explore only (not another Drone).",
+                "Cannot spawn a child whose agentMode is Plan (Plan is top-level only). A Plan parent may StartSubagent Explore. Explore parents cannot spawn. A classic Drone may spawn Explore only (not another Drone). A Meta Agent Drone may spawn Drone workers; they share its worktree and never merge. " +
+                "Before calling this tool, call ListSubagents. If an existing subagent already owns the work, reuse it with TriggerSubagentEvent instead of spawning a duplicate.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1338,7 +1352,7 @@ public sealed class DysonMcpPipeline
                     },
                     "contextFiles": {
                       "type": "array",
-                      "description": "Optional work-relative file paths to preload into the child’s first turn as File context (`[File: path]` then contents). Encouraged: share relevant files so the subagent does not need to load them manually.",
+                      "description": "Optional work-relative file paths to preload into the child’s first turn as File context (`[File: path]` then contents). Images attach as images; PDFs are rejected (ConvertImage them and pass the PNG paths). Encouraged: share relevant files so the subagent does not need to load them manually.",
                       "items": { "type": "string", "description": "Work-relative or workspace file path." }
                     }
                   },
@@ -1353,7 +1367,8 @@ public sealed class DysonMcpPipeline
             Description =
                 "List todos for the current session (JSON array). " +
                 "Each session (root or subagent) owns its own list. " +
-                "Call this before SubmitSubagentReport to check for pending or ongoing work.",
+                "Call this before SubmitSubagentReport to check for pending or ongoing work. " +
+                "Each item includes createdUtc and updatedUtc (ISO-8601 UTC); updatedUtc is the last change to status, displayName, or comments.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1366,7 +1381,8 @@ public sealed class DysonMcpPipeline
         {
             Name = "CreateTodo",
             Description =
-                "Create a todo on the current session’s list. TaskCode must be unique within the session.",
+                "Create a todo on the current session’s list. TaskCode must be unique within the session. " +
+                "A session holds at most 50 todos; prune with RemoveTodos before adding more.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1440,8 +1456,9 @@ public sealed class DysonMcpPipeline
         {
             Name = "ListSubagents",
             Description =
-                "List this session’s direct child subagents (session-owned roster). " +
-                "Returns a JSON array with subagentId, persistenceId, agentMode, title, status, and optional modelLabel. " +
+                "List this session’s child subagents (session-owned roster) with each child's whole descendant tree. " +
+                "Returns a JSON array with subagentId, persistenceId, agentMode, title, status, optional modelLabel, " +
+                "and children (same fields, nested for grandchildren and deeper, each with its current status). " +
                 "Use before WaitForSubagent / InspectSubagentLog / StopSubagent when the id is not in recent context " +
                 "(e.g. after resume or compacted older StartSubagent results).",
             InputSchemaJson = """
@@ -1510,7 +1527,9 @@ public sealed class DysonMcpPipeline
             Name = "StopSubagent",
             Description =
                 "Cancel a running subagent (cooperative stop via its run CancellationToken). " +
-                "Marks the child Stopped and notifies the parent.",
+                "Marks the child Stopped and notifies the parent. " +
+                "recursive defaults to true when omitted: descendants are stopped first (deepest first), then the named agent. " +
+                "Pass false to stop only the named agent.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1523,6 +1542,40 @@ public sealed class DysonMcpPipeline
                     "reason": {
                       "type": "string",
                       "description": "Optional reason for the stop request."
+                    },
+                    "recursive": {
+                      "type": "boolean",
+                      "description": "Also stop descendants (deepest first). Omitted means true. Pass false to stop only the named agent."
+                    }
+                  },
+                  "required": ["subagentId"]
+                }
+                """,
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = "ChangeSubagentAIModel",
+            Description =
+                "Switch a direct child's model slug and/or reasoning effort. Idle or terminal child: applied now. " +
+                "Busy child: lands at its next provider request (next tool round, or a compaction summary request); " +
+                "the in-flight request is never cancelled. Stopped children are refused. Direct children only.",
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "subagentId": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Id of the direct child whose model to switch (≥ 1)."
+                    },
+                    "modelSlug": {
+                      "type": "string",
+                      "description": "Optional model slug or display alias (same provider kind required). Omit to keep the child's current slug."
+                    },
+                    "reasoningEffort": {
+                      "type": "string",
+                      "description": "Optional freeform reasoning effort. Omit with a modelSlug to use that slug's default effort."
                     }
                   },
                   "required": ["subagentId"]
@@ -1534,14 +1587,17 @@ public sealed class DysonMcpPipeline
         {
             Name = "SubmitSubagentReport",
             Description =
-                "Subagents must call this when finished (or blocked). " +
-                "Summary may be a success handoff or, when status is failed, a concrete failure reason. " +
+                "Subagents must call this when finished, failed, or blocked. " +
+                "Summary is a success handoff, a concrete failure reason (failed), or the blocker plus the exact decision or event needed to unblock (blocked). " +
+                "Use status blocked only when something outside you blocks the implementation: an external event, a missing credential or decision, an unavailable tool, or a dependency on other work. Never use it to skip work you can do yourself. " +
                 "Notifies the parent with the summary so the host can queue a parent turn. " +
                 "All session todos must be Complete before a successful (completed) report; " +
-                "failed reports may leave todos incomplete. " +
+                "failed and blocked reports may leave todos incomplete. " +
+                "A blocked worktree drone does not merge; the parent resumes it with a message. " +
                 "Before submitting: call ListTodos first to see if this session has any pending work; " +
                 "if ListTodos shows pending or ongoing items, complete those via UpdateTodo first, then submit. " +
                 "A successful submit ends this turn — do not call any more tools after it succeeds. " +
+                "Queued automatic harness turns are dropped once it succeeds. " +
                 "Further SubmitSubagentReport calls fail until a new child turn starts " +
                 "(parent TriggerSubagentEvent, harness ShellExited, or any other child PromptHarnessTurnAsync). " +
                 "Same-turn retries still fail. " +
@@ -1554,12 +1610,12 @@ public sealed class DysonMcpPipeline
                   "properties": {
                     "summary": {
                       "type": "string",
-                      "description": "Crisp handoff for the parent (findings, outcome) or a concrete failure reason when status is failed."
+                      "description": "Crisp handoff for the parent (findings, outcome); a concrete failure reason when failed; when blocked, the blocker and the exact decision or event that unblocks it."
                     },
                     "status": {
                       "type": "string",
-                      "enum": ["completed", "failed"],
-                      "description": "Report outcome (default: completed)."
+                      "enum": ["completed", "failed", "blocked"],
+                      "description": "Report outcome (default: completed). blocked: something outside you blocks the work; todos may stay open."
                     }
                   },
                   "required": ["summary"]
@@ -1573,7 +1629,10 @@ public sealed class DysonMcpPipeline
             Description =
                 "Request completion review: the harness schedules a confirmation turn rather than ending immediately. " +
                 "On that follow-up turn you must call ConfirmTaskComplete or ContinueWork. " +
-                "After ConfirmTaskComplete, a ReportSummary turn follows.",
+                "After ConfirmTaskComplete, a ReportSummary turn follows. " +
+                "After a confirmed cycle, CompleteTask is valid again only after a new user/in-flight prompt " +
+                "(Completed/Failed reopens to Active). " +
+                "Do not call CompleteTask while still Completed with no new turn. Stopped/Interrupted stay locked.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1596,7 +1655,8 @@ public sealed class DysonMcpPipeline
             Name = "ConfirmTaskComplete",
             Description =
                 "Affirm the prior CompleteTask claim after self-check. " +
-                "The harness then schedules a ReportSummary turn (final handoff for this agent).",
+                "That schedules a ReportSummary turn whose instruction asks for the detailed handoff summary — " +
+                "do not write that summary on the confirm turn.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1637,7 +1697,8 @@ public sealed class DysonMcpPipeline
             Name = "ResumeCurrentTask",
             Description =
                 "After a tool-round soft-pause rethink turn, continue the unfinished task with a fresh tool-round budget. " +
-                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions.",
+                "Only valid during a RethinkToolUsage turn. Provide rationale and/or continuationInstructions. " +
+                "It ends this turn at once; tool calls in later stages are skipped. Call it once, last.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1660,7 +1721,8 @@ public sealed class DysonMcpPipeline
             Name = "WaitForSeconds",
             Description =
                 "Block until the given number of seconds elapses (1–300). " +
-                "Use for short deliberate delays; prompt cancel aborts the wait.",
+                "Use for short deliberate delays; prompt cancel aborts the wait. " +
+                "In a Meta Agent Drone, a subagent parent event ends the wait early with status interrupted and the event to answer.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1709,7 +1771,8 @@ public sealed class DysonMcpPipeline
             Description =
                 "Queue an ExpandThoughtProcess reformulation turn, hard-end the current turn, then auto-continue with a Normal turn. " +
                 "Use when context is noisy or the plan is unclear. Optional focus clarifies what to reformulate. " +
-                "Prefer SummarizeTurns for verbose-but-useful older turns; DropTurnContext for true noise only.",
+                "To shrink history, call DropTurnContext with a model-written resume (under 1000 tokens) of what the dropped turns held; " +
+                "drop at least a few large turns that do little for the current task.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1746,37 +1809,13 @@ public sealed class DysonMcpPipeline
 
         yield return new DysonMcpTool
         {
-            Name = "SummarizeTurns",
-            Description =
-                "Compress listed turn ids (from [turnId=…] history headers) into compact context stubs via a harness worker. " +
-                "Callable anytime. Requires reason. Prefer over DropTurnContext when useful facts remain. " +
-                "Re-summarize overwrites an existing stub. Does not delete turns.",
-            InputSchemaJson = """
-                {
-                  "type": "object",
-                  "properties": {
-                    "turnIds": {
-                      "type": "array",
-                      "items": { "type": "string" },
-                      "description": "Turn Guids from [turnId=…] transcript headers to summarize for future model context."
-                    },
-                    "reason": {
-                      "type": "string",
-                      "description": "Why these turns should be summarized for future model context."
-                    }
-                  },
-                  "required": ["turnIds", "reason"]
-                }
-                """,
-        };
-
-        yield return new DysonMcpTool
-        {
             Name = "DropTurnContext",
             Description =
-                "Exclude listed turn ids (from [turnId=…] history headers) from future provider transcripts. " +
-                "Callable anytime. Requires reason. Prefer SummarizeTurns when useful facts remain; use Drop for true noise only. " +
-                "Does not delete turns; RestoreTurnContext or UI can restore. Prefer keep when unsure.",
+                "Shrink history: exclude listed turn ids (from [turnId=…] history headers) from future provider transcripts. " +
+                "Callable anytime. Requires reason and resume: your own short account of what the dropped turns included (not a harness synthesis). " +
+                "Empty resume or one over 1000 tokens fails the whole call and drops nothing. " +
+                "Drop at least a few turns, preferring large ones that do little for the current task — not only true noise. " +
+                "Does not delete turns. The harness appends your resume plus the dropped ids onto this turn's reply. RestoreTurnContext brings a turn back and does not remove that reply.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -1789,9 +1828,13 @@ public sealed class DysonMcpPipeline
                     "reason": {
                       "type": "string",
                       "description": "Why these turns should be excluded from future model context."
+                    },
+                    "resume": {
+                      "type": "string",
+                      "description": "Your short account (under 1000 tokens) of what the dropped turns included: name each turn id and what it held. The harness appends it to this turn's reply after a code-injected id list; it is not stored on the dropped turns."
                     }
                   },
-                  "required": ["turnIds", "reason"]
+                  "required": ["turnIds", "reason", "resume"]
                 }
                 """,
         };
@@ -1851,7 +1894,7 @@ public sealed class DysonMcpPipeline
             Name = "RenameSession",
             Description =
                 "Rename the current agent session for the UI/session list. " +
-                "Call only when the harness rename-review mandate asks you to decide, " +
+                "Call when the harness rename-review mandate asks you to decide, when your mode prompt asks for an early rename, " +
                 "or when the user explicitly asks to rename.",
             InputSchemaJson = """
                 {
@@ -1866,6 +1909,8 @@ public sealed class DysonMcpPipeline
                 }
                 """,
         };
+
+        yield return DysonMetaAgentTools.CreateReadMetaPlanTool();
 
         yield return new DysonMcpTool
         {
@@ -1958,7 +2003,7 @@ public sealed class DysonMcpPipeline
                 "Each line is formatted as lineNumber|content (e.g. '42|    foo();'). " +
                 "When copying into WriteFile old_text/new_text, use only the content after the first '|' — never include the line-number prefix. " +
                 "Capped at 32KiB (~<20K tokens); larger slices error (IsError) with instruction to pass offset+limit or Grep first — file body is not returned. " +
-                "offset is 1-based; negative = tail (e.g. -80 = last 80 lines). Per-line clip is 8KiB. Binary/image files error — use LoadBinary.",
+                "offset is 1-based; negative = tail (e.g. -80 = last 80 lines). Per-line clip is 8KiB. Binary/image files error — use LoadBinary (PDFs: ConvertImage pages to PNG first).",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -2014,13 +2059,45 @@ public sealed class DysonMcpPipeline
 
         yield return new DysonMcpTool
         {
+            Name = ListCustomMcpsToolName,
+            Description =
+                "List this work directory's custom MCP servers: name, includeMode (Include = tools already in your catalog; " +
+                "Discover = call DiscoverCustomMcp first), connection state, tool count, and whether this session has discovered it. " +
+                "Never returns config, commands, URLs, headers or secrets.",
+            InputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = DiscoverCustomMcpToolName,
+            Description =
+                "Add the tools of one Discover-mode custom MCP server to this session's catalog and list them. " +
+                "They become callable from your next model round, in this session only (not parent, child or other sessions). " +
+                "Repeat calls are harmless.",
+            InputSchemaJson = """
+                {
+                  "type": "object",
+                  "properties": {
+                    "mcpName": {
+                      "type": "string",
+                      "description": "Server name from ListCustomMcps (the .dyson/mcp file name without .json)."
+                    }
+                  },
+                  "required": ["mcpName"]
+                }
+                """,
+        };
+
+        yield return new DysonMcpTool
+        {
             Name = "WriteFile",
             Description =
                 "Update a workspace file. Prefer targeted old_text/new_text (or edits[]) after ReadFile — not full-file rewrites. " +
                 "Never include ReadFile line prefixes (e.g. '123|') in old_text/new_text; copy only the content after '|'. " +
                 "The match must be unique unless replace_all is true. " +
                 "Fuzzy matching tolerates whitespace, indentation, and EOL (CRLF/LF) differences when the match is unique. " +
-                "Use content only for create-like full rewrites when targeted edits are impractical.",
+                "Use content only for create-like full rewrites when targeted edits are impractical. " +
+                "Issue at most one WriteFile per path per stage (same-stage calls run concurrently); use edits[] for multiple hunks in one call.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -2062,19 +2139,20 @@ public sealed class DysonMcpPipeline
         {
             Name = "Grep",
             Description =
-                "Search text file contents by regex/pattern with optional path and glob filters. " +
+                "Search text file contents with a .NET regex (System.Text.RegularExpressions; not a literal substring, not ripgrep/PCRE/JavaScript). " +
+                "Matches each line independently. Optional path and filename glob. " +
                 "Text-only: never returns binary/image bytes. Skips .git/bin/obj/node_modules/.vs and similar. " +
                 "Binary/image hits are path-only lines (binary\\t… / image\\t…) when the relative path matches; " +
-                "use LoadBinary to inspect those files.",
+                "use LoadBinary to inspect those files (PDFs: ConvertImage pages to PNG first).",
             InputSchemaJson = """
                 {
                   "type": "object",
                   "properties": {
-                    "pattern": { "type": "string", "description": "Regex or literal search pattern." },
-                    "path": { "type": "string", "description": "Optional directory or file to search under." },
-                    "glob": { "type": "string", "description": "Optional glob filter (e.g. *.cs)." },
+                    "pattern": { "type": "string", "description": ".NET regex (System.Text.RegularExpressions). Not a literal and not a glob — do not pass **/* here. Invalid patterns return error \"Invalid regex: …\"." },
+                    "path": { "type": "string", "description": "Optional directory or file to search under (default .)." },
+                    "glob": { "type": "string", "description": "Optional filename-only filter (* and ?; e.g. *.cs). Matched against the file name, not the path. ** and path globs like **/*.cs do not work — put the directory in path and the name pattern in glob." },
                     "caseInsensitive": { "type": "boolean", "description": "Case-insensitive search when true." },
-                    "maxMatches": { "type": "integer", "description": "Optional cap on matches returned." }
+                    "maxMatches": { "type": "integer", "description": "Optional cap on matches returned (default 100)." }
                   },
                   "required": ["pattern"]
                 }
@@ -2088,7 +2166,9 @@ public sealed class DysonMcpPipeline
                 "Load a binary or image file from the work directory into the next provider request. " +
                 "Tool result Content is a short JSON ack (path, fileName, extension, mimeType, byteLength) — no base64. " +
                 "Bytes are attached with the original filename+extension for Completions/Responses multimodal parts. " +
-                "Use after Grep returns binary\\t / image\\t path lines. Max size 5 MB.",
+                "Images require FileStorage (presigned HTTPS URL); unconfigured returns file_storage_required. " +
+                "Use after Grep returns binary\\t / image\\t path lines. Max size 5 MB. " +
+                "PDFs are rejected: render pages with ConvertImage (pages, dpi) first, then LoadBinary the PNG(s).",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -2108,17 +2188,20 @@ public sealed class DysonMcpPipeline
             Name = "ConvertImage",
             Description =
                 "Convert or re-encode a work-directory image via Magick.NET and write the result to outputFile. " +
+                "PDF input renders pages (PDFium): pages (default '1', max 20 per call) at dpi (36–300, default 150, longest edge capped at 4096 px); " +
+                "one page writes outputFile, several write {stem}-p{N}{ext} next to it (ack lists outputs). Encrypted PDFs are rejected. " +
                 "Supports SVG input and ICO output; desiredFormat may match the input (same-format re-encode / compress). " +
                 "quality (1–100, default 85) is Magick Quality — primary knob for shrinking large JPEG/WebP. " +
                 "overwrite defaults false (fail if output exists). Soft input ceiling 50 MB (not LoadBinary’s 5 MB). " +
-                "Returns JSON ack only (inputFile, outputFile, desiredFormat, quality, byteLength, width, height, inputByteLength) — no BinaryAttachment; use LoadBinary on the result if vision is needed.",
+                "Returns JSON ack only (inputFile, outputFile, desiredFormat, quality, byteLength, width, height, inputByteLength; PDFs add pageCount, dpi, outputs[]) — no BinaryAttachment; use LoadBinary on the result if vision is needed. " +
+                "outputFile must stay inside the work directory and differ from inputFile.",
             InputSchemaJson = """
                 {
                   "type": "object",
                   "properties": {
                     "inputFile": {
                       "type": "string",
-                      "description": "Work-directory-relative path to the source image (must exist)."
+                      "description": "Work-directory-relative path to the source image or PDF (must exist)."
                     },
                     "outputFile": {
                       "type": "string",
@@ -2135,6 +2218,14 @@ public sealed class DysonMcpPipeline
                     "overwrite": {
                       "type": "boolean",
                       "description": "If true, replace outputFile when it already exists. Default false."
+                    },
+                    "pages": {
+                      "type": "string",
+                      "description": "PDF only: 1-based pages, e.g. '1', '1-3', '2,5', 'all'; default '1'; max 20 per call. Several pages write {stem}-p{N}{ext}."
+                    },
+                    "dpi": {
+                      "type": "integer",
+                      "description": "PDF only: render resolution 36–300, default 150."
                     }
                   },
                   "required": ["inputFile", "outputFile", "desiredFormat"]

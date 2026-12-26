@@ -1,0 +1,503 @@
+@namespace Harness.UI.Components.Chat
+@using Microsoft.AspNetCore.Components.Web
+@using DysonHarness
+@using Harness.UI.Markdown
+@implements IDisposable
+
+<DysonTransition Item="IsOpen" ExitMs="140" RestoreFocus="true"
+                 OnEntered="FocusBackdropAsync" Context="ctx">
+    <div class="confirm-dialog-backdrop dyson-fade-scale @ctx.StateClass"
+         role="presentation"
+         tabindex="-1"
+         @ref="_backdropEl"
+         @onclick="() => ctx.IsExiting ? Task.CompletedTask : CloseAsync()"
+         @onkeydown="args => { if (!ctx.IsExiting) OnKeyDown(args); }">
+        <div class="confirm-dialog pending-questions-modal"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="pending-questions-modal-title"
+             @onclick:stopPropagation="true">
+            <div class="confirm-dialog__header">
+                <div class="pending-questions-modal__title-row">
+                    <h3 id="pending-questions-modal-title">Questions</h3>
+                    <span class="pending-questions-modal__counts">@_rows.Count pending</span>
+                </div>
+                <button type="button"
+                        class="btn btn-ghost pending-questions-modal__close"
+                        @onclick="() => ctx.IsExiting ? Task.CompletedTask : CloseAsync()"
+                        aria-label="Close">×</button>
+            </div>
+
+            <div class="confirm-dialog__body pending-questions-modal__body">
+                @if (!string.IsNullOrEmpty(_loadError))
+                {
+                    <p class="pending-questions__error">@_loadError</p>
+                }
+                else if (_rows.Count == 0)
+                {
+                    <p class="pending-questions__empty">No pending questions.</p>
+                }
+                else
+                {
+                    <ul class="pending-questions__list">
+                        @foreach (var row in _rows)
+                        {
+                            var question = row;
+                            var busy = _busy.Contains(question.QuestionGuid);
+                            if (question.Kind == DysonPendingUserQuestionKind.SecureData && Source is { CanAnswerSecureData: false } hostOnly)
+                            {
+                                @* Remote: secrets are entered on the host PC only, so no form and no Dismiss here. *@
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
+                                    <div class="pending-questions__secure-head">
+                                        <span class="pending-questions__badge">
+                                            <img src="icons/eye.svg" alt="" />
+                                            Credentials
+                                        </span>
+                                        <span class="pending-questions__title">@question.Question</span>
+                                    </div>
+                                    <ul class="pending-questions__secure-fields">
+                                        @foreach (var field in DecodeSecureFields(question))
+                                        {
+                                            <li>
+                                                <span class="pending-questions__secure-key">@field.Key</span>
+                                                <span>@field.Description</span>
+                                            </li>
+                                        }
+                                    </ul>
+                                    <p class="pending-questions__hint">Secret requests are answered on @hostOnly.HostName only; they never leave that PC.</p>
+                                </li>
+                            }
+                            else if (question.Kind == DysonPendingUserQuestionKind.SecureData)
+                            {
+                                var fields = DecodeSecureFields(question);
+                                var open = _selectedSecureId == question.QuestionGuid;
+                                <li class="pending-questions__item pending-questions__item--secure" @key="question.QuestionGuid">
+                                    <button type="button"
+                                            class="pending-questions__secure-open"
+                                            aria-expanded="@(open ? "true" : "false")"
+                                            disabled="@busy"
+                                            @onclick="() => SelectSecure(question.QuestionGuid)">
+                                        <span class="pending-questions__badge">
+                                            <img src="icons/eye.svg" alt="" />
+                                            Credentials
+                                        </span>
+                                        <span class="pending-questions__title">@question.Question</span>
+                                    </button>
+                                    <ul class="pending-questions__secure-fields">
+                                        @foreach (var field in fields)
+                                        {
+                                            <li>
+                                                <span class="pending-questions__secure-key">@field.Key</span>
+                                                <span>@field.Description</span>
+                                            </li>
+                                        }
+                                    </ul>
+                                    @if (open)
+                                    {
+                                        <SecureDataRequestCard RequestId="question.QuestionGuid"
+                                                               Fields="fields"
+                                                               Outcome="null"
+                                                               OnCompleted="LoadAsync" />
+                                    }
+                                    <div class="pending-questions__actions">
+                                        <button type="button"
+                                                class="btn pending-questions__dismiss"
+                                                disabled="@busy"
+                                                @onclick="() => DismissAsync(question)">Dismiss</button>
+                                    </div>
+                                    @if (_errors.TryGetValue(question.QuestionGuid, out var secureError))
+                                    {
+                                        <div class="pending-questions__error">@secureError</div>
+                                    }
+                                </li>
+                            }
+                            else
+                            {
+                                var draft = Draft(question.QuestionGuid, question);
+                                <li class="pending-questions__item" @key="question.QuestionGuid">
+                                    <div class="pending-questions__title">@question.Question</div>
+                                    @if (!string.IsNullOrWhiteSpace(question.Message))
+                                    {
+                                        <div class="pending-questions__message turn-block__body">@MarkdownRenderer.ToHtml(question.Message)</div>
+                                    }
+                                    @foreach (var choice in question.Choices)
+                                    {
+                                        var label = choice;
+                                        var selected = draft.IsSelected(label);
+                                        <label class="pending-questions__choice">
+                                            @if (question.MultiSelect)
+                                            {
+                                                <input type="checkbox"
+                                                       checked="@selected"
+                                                       disabled="@busy"
+                                                       @onchange="e => ToggleChoice(question, label, e)" />
+                                            }
+                                            else
+                                            {
+                                                <input type="radio"
+                                                       name="@($"pq-{question.QuestionGuid:N}")"
+                                                       checked="@selected"
+                                                       disabled="@busy"
+                                                       @onchange="() => SelectSingle(question, label)" />
+                                            }
+                                            <span>@label</span>
+                                        </label>
+                                    }
+                                    @if (question.AllowCustomAnswer)
+                                    {
+                                        <label class="pending-questions__other">
+                                            <span>Other</span>
+                                            <textarea rows="2"
+                                                      maxlength="2000"
+                                                      disabled="@busy"
+                                                      value="@draft.Custom"
+                                                      @oninput="e => SetCustom(question, e)"></textarea>
+                                        </label>
+                                    }
+                                    <div class="pending-questions__actions">
+                                        <button type="button"
+                                                class="btn pending-questions__answer"
+                                                disabled="@(busy || !CanAnswer(question))"
+                                                @onclick="() => AnswerAsync(question)">Answer</button>
+                                        <button type="button"
+                                                class="btn pending-questions__dismiss"
+                                                disabled="@busy"
+                                                @onclick="() => DismissAsync(question)">Dismiss</button>
+                                    </div>
+                                    @if (_errors.TryGetValue(question.QuestionGuid, out var rowError))
+                                    {
+                                        <div class="pending-questions__error">@rowError</div>
+                                    }
+                                </li>
+                            }
+                        }
+                    </ul>
+                }
+            </div>
+        </div>
+    </div>
+</DysonTransition>
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+
+    /// <summary>Local (<see cref="DysonLocalPendingQuestionSource"/>) or remote (<see cref="DysonRemotePendingQuestionSource"/>) rows. The owner page creates and disposes it.</summary>
+    [Parameter] public IDysonPendingQuestionSource? Source { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _backdropEl;
+    private bool _wasOpen;
+    private IDysonPendingQuestionSource? _boundSource;
+    private IReadOnlyList<DysonPendingUserQuestion> _rows = [];
+    private string? _loadError;
+    private readonly Dictionary<Guid, QuestionDraft> _drafts = [];
+    private readonly HashSet<Guid> _busy = [];
+    private readonly Dictionary<Guid, string> _errors = [];
+    private Guid? _selectedSecureId;
+    private int _loadGen;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var rebound = BindSource();
+        if (IsOpen && (!_wasOpen || rebound))
+            await LoadAsync();
+        _wasOpen = IsOpen;
+    }
+
+    /// <summary>Moves the <see cref="IDysonPendingQuestionSource.Changed"/> handler to the current source; true when it changed.</summary>
+    private bool BindSource()
+    {
+        if (ReferenceEquals(_boundSource, Source))
+            return false;
+
+        DisposeSubscription();
+        _boundSource = Source;
+        _rows = [];
+        _loadError = null;
+        _drafts.Clear();
+        _busy.Clear();
+        _errors.Clear();
+        _selectedSecureId = null;
+        if (_boundSource is not null)
+            _boundSource.Changed += OnSourceChanged;
+        return true;
+    }
+
+    // Raised on any thread.
+    private void OnSourceChanged() => _ = InvokeAsync(async () =>
+    {
+        if (!IsOpen)
+            return;
+
+        await LoadAsync();
+        StateHasChanged();
+    });
+
+    /// <summary>A remote source talks over the hub: hop off the circuit once, here (rules_blazor_circuit). Local calls stay as they were.</summary>
+    private static Task<T> Call<T>(IDysonPendingQuestionSource source, Func<IDysonPendingQuestionSource, Task<T>> call) =>
+        source.HostName is null ? call(source) : Task.Run(() => call(source));
+
+    private async Task LoadAsync()
+    {
+        if (Source is not { } source)
+        {
+            _rows = [];
+            _loadError = null;
+            return;
+        }
+
+        // Loads can overlap (Changed pushes, answers): only the latest may write the rows.
+        var gen = ++_loadGen;
+        var list = await Call(source, s => s.ListAsync());
+        if (!ReferenceEquals(source, Source) || gen != _loadGen)
+            return;
+        if (list.IsError)
+        {
+            _loadError = DysonRemotePeerText.Describe(list.Error);
+            return;
+        }
+
+        _loadError = null;
+        _rows = list.Value;
+        foreach (var row in _rows)
+        {
+            if (row.Kind != DysonPendingUserQuestionKind.Question)
+                continue;
+            if (_drafts.TryGetValue(row.QuestionGuid, out var draft)
+                && !DraftMatches(draft, row.Choices, row.MultiSelect, row.AllowCustomAnswer))
+            {
+                _drafts.Remove(row.QuestionGuid);
+            }
+        }
+    }
+
+    private static bool DraftMatches(
+        QuestionDraft draft,
+        IReadOnlyList<string> choices,
+        bool multiSelect,
+        bool allowCustomAnswer)
+    {
+        if (draft.MultiSelect != multiSelect || draft.AllowCustomAnswer != allowCustomAnswer)
+            return false;
+        if (draft.Choices.Count != choices.Count)
+            return false;
+        for (var i = 0; i < choices.Count; i++)
+        {
+            if (!string.Equals(draft.Choices[i], choices[i], StringComparison.Ordinal))
+                return false;
+        }
+
+        return true;
+    }
+
+    private QuestionDraft Draft(Guid questionGuid) => Draft(questionGuid, null);
+
+    private QuestionDraft Draft(Guid questionGuid, DysonPendingUserQuestion? row)
+    {
+        if (!_drafts.TryGetValue(questionGuid, out var draft))
+        {
+            draft = new QuestionDraft();
+            _drafts[questionGuid] = draft;
+        }
+
+        if (row is not null)
+            draft.Remember(row.Choices, row.MultiSelect, row.AllowCustomAnswer);
+        return draft;
+    }
+
+    private bool CanAnswer(DysonPendingUserQuestion row)
+    {
+        var draft = Draft(row.QuestionGuid, row);
+        var card = new DysonUserQuestion(
+            row.QuestionGuid,
+            row.Question,
+            row.Choices,
+            row.MultiSelect,
+            row.AllowCustomAnswer,
+            Answer: null);
+        return DysonUserQuestion.ValidateAnswer(card, draft.Selected, draft.Custom, DateTime.UtcNow).IsSuccess;
+    }
+
+    private void ToggleChoice(DysonPendingUserQuestion row, string choice, ChangeEventArgs e)
+    {
+        var draft = Draft(row.QuestionGuid, row);
+        if (e.Value is bool on && on)
+            draft.Select(choice);
+        else
+            draft.Deselect(choice);
+        _errors.Remove(row.QuestionGuid);
+    }
+
+    private void SelectSingle(DysonPendingUserQuestion row, string choice)
+    {
+        if (row.MultiSelect)
+            return;
+
+        Draft(row.QuestionGuid, row).Replace(choice);
+        _errors.Remove(row.QuestionGuid);
+    }
+
+    private void SetCustom(DysonPendingUserQuestion row, ChangeEventArgs e)
+    {
+        var draft = Draft(row.QuestionGuid, row);
+        draft.Custom = e.Value?.ToString() ?? "";
+        if (!row.MultiSelect && !string.IsNullOrWhiteSpace(draft.Custom))
+            draft.ClearSelected();
+        _errors.Remove(row.QuestionGuid);
+    }
+
+    private async Task AnswerAsync(DysonPendingUserQuestion row)
+    {
+        if (Source is not { } source || _busy.Contains(row.QuestionGuid) || !CanAnswer(row))
+            return;
+
+        var draft = Draft(row.QuestionGuid, row);
+        var selected = draft.Selected.ToArray();
+        var custom = draft.Custom;
+        _busy.Add(row.QuestionGuid);
+        _errors.Remove(row.QuestionGuid);
+        try
+        {
+            var result = await Call(source, s => s.AnswerAsync(row.QuestionGuid, selected, custom));
+            if (result.IsError)
+            {
+                _errors[row.QuestionGuid] = result.Error is null ? "Could not answer." : DysonRemotePeerText.Describe(result.Error);
+                return;
+            }
+
+            _drafts.Remove(row.QuestionGuid);
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy.Remove(row.QuestionGuid);
+        }
+    }
+
+    /// <summary>Question: drop the row. Secure data: cancel the request (local only; the remote card has no Dismiss).</summary>
+    private async Task DismissAsync(DysonPendingUserQuestion row)
+    {
+        if (Source is not { } source || _busy.Contains(row.QuestionGuid))
+            return;
+
+        var secure = row.Kind == DysonPendingUserQuestionKind.SecureData;
+        _busy.Add(row.QuestionGuid);
+        _errors.Remove(row.QuestionGuid);
+        try
+        {
+            var result = await Call(source, s => s.DismissAsync(row));
+            if (result.IsError)
+            {
+                _errors[row.QuestionGuid] = result.Error is null
+                    ? secure ? "Could not cancel." : "Could not dismiss."
+                    : DysonRemotePeerText.Describe(result.Error);
+                return;
+            }
+
+            if (_selectedSecureId == row.QuestionGuid)
+                _selectedSecureId = null;
+            _drafts.Remove(row.QuestionGuid);
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy.Remove(row.QuestionGuid);
+        }
+    }
+
+    private void SelectSecure(Guid requestId) =>
+        _selectedSecureId = _selectedSecureId == requestId ? null : requestId;
+
+    private static List<DysonSecureDataField> DecodeSecureFields(DysonPendingUserQuestion row)
+    {
+        var fields = new List<DysonSecureDataField>(row.Choices.Count);
+        foreach (var choice in row.Choices)
+        {
+            if (DysonSecureDataRequest.DecodePendingChoice(choice) is { } field)
+                fields.Add(field);
+        }
+
+        return fields;
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private async Task FocusBackdropAsync()
+    {
+        try { await _backdropEl.FocusAsync(); }
+        catch { /* overlay may already be gone */ }
+    }
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+            _ = CloseAsync();
+    }
+
+    private void DisposeSubscription()
+    {
+        if (_boundSource is not null)
+            _boundSource.Changed -= OnSourceChanged;
+        _boundSource = null;
+    }
+
+    public void Dispose() => DisposeSubscription();
+
+    private sealed class QuestionDraft
+    {
+        private readonly List<string> _selected = [];
+
+        public IReadOnlyList<string> Choices { get; private set; } = [];
+
+        public bool MultiSelect { get; private set; }
+
+        public bool AllowCustomAnswer { get; private set; }
+
+        public void Remember(IReadOnlyList<string> choices, bool multiSelect, bool allowCustomAnswer)
+        {
+            Choices = choices;
+            MultiSelect = multiSelect;
+            AllowCustomAnswer = allowCustomAnswer;
+        }
+
+        public IReadOnlyList<string> Selected => _selected;
+
+        public string Custom { get; set; } = "";
+
+        public bool IsSelected(string choice)
+        {
+            foreach (var item in _selected)
+            {
+                if (string.Equals(item, choice, StringComparison.Ordinal))
+                    return true;
+            }
+
+            return false;
+        }
+
+        public void Select(string choice)
+        {
+            if (!IsSelected(choice))
+                _selected.Add(choice);
+        }
+
+        public void Deselect(string choice)
+        {
+            for (var i = _selected.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_selected[i], choice, StringComparison.Ordinal))
+                    _selected.RemoveAt(i);
+            }
+        }
+
+        public void Replace(string choice)
+        {
+            _selected.Clear();
+            _selected.Add(choice);
+            Custom = "";
+        }
+
+        public void ClearSelected() => _selected.Clear();
+    }
+}

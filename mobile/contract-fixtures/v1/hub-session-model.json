@@ -1,0 +1,44 @@
+{
+  "current": {
+    "slug": "claude-sonnet-5-5",
+    "label": "claude-sonnet-5-5 · Anthropic / claude-sonnet-5-5",
+    "efforts": [
+      "none",
+      "low",
+      "medium",
+      "high"
+    ],
+    "defaultEffort": "high",
+    "effort": "medium"
+  },
+  "models": [
+    {
+      "slug": "claude-opus-5-5",
+      "label": "claude-opus-5-5 · Anthropic / claude-opus-5-5",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "defaultEffort": "high"
+    },
+    {
+      "slug": "claude-sonnet-5-5",
+      "label": "claude-sonnet-5-5 · Anthropic / claude-sonnet-5-5",
+      "efforts": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "defaultEffort": "high"
+    },
+    {
+      "slug": "local-small",
+      "label": "Local small · Local / local-small",
+      "efforts": []
+    }
+  ]
+}

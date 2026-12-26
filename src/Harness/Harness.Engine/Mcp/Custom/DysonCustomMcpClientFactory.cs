@@ -1,4 +1,6 @@
 using System.Text.Json;
+using ModelContextProtocol;
+using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Client;
 
 namespace DysonHarness;
@@ -14,12 +16,28 @@ public static class DysonCustomMcpClientFactory
     public static Task<Result<McpClient, string>> ConnectAsync(
         DysonCustomMcpServerConfig config,
         string workRoot,
+        CancellationToken cancellationToken = default) =>
+        ConnectAsync(config, workRoot, oauth: null, handler: null, initializationTimeout: null, cancellationToken);
+
+    /// <summary>
+    /// Same, with SDK OAuth options (http/sse only), an optional HTTP handler (OAuth sign-in observer / test seam, not
+    /// disposed here) and an optional initialize timeout.
+    /// </summary>
+    public static Task<Result<McpClient, string>> ConnectAsync(
+        DysonCustomMcpServerConfig config,
+        string workRoot,
+        ClientOAuthOptions? oauth,
+        HttpMessageHandler? handler,
+        TimeSpan? initializationTimeout,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
 
         return ConnectAsync(new DysonMcpClientConnectionOptions
         {
+            OAuth = oauth,
+            HttpHandlerOverride = handler,
+            InitializationTimeout = initializationTimeout,
             ServerId = config.ServerId,
             Transport = config.Transport,
             Command = config.Command,
@@ -83,8 +101,18 @@ public static class DysonCustomMcpClientFactory
                     TransportMode = mode,
                     AdditionalHeaders = headers,
                     Name = options.ServerId,
+                    OAuth = options.OAuth,
                 };
-                if (options.DisableAutoRedirect)
+                if (options.HttpHandlerOverride is { } overrideHandler)
+                {
+                    transport = new HttpClientTransport(
+                        transportOptions,
+                        // The OAuth gate owns the sockets handler it created (the tests' fake underneath is never disposed).
+                        new HttpClient(overrideHandler, disposeHandler: overrideHandler is DysonMcpOAuthGateHandler),
+                        loggerFactory: null,
+                        ownsHttpClient: true);
+                }
+                else if (options.DisableAutoRedirect)
                 {
                     var handler = new HttpClientHandler { AllowAutoRedirect = false };
                     var httpClient = new HttpClient(handler, disposeHandler: true);
@@ -100,7 +128,10 @@ public static class DysonCustomMcpClientFactory
                 }
             }
 
-            var client = await McpClient.CreateAsync(transport, cancellationToken: cancellationToken)
+            var client = await McpClient.CreateAsync(
+                    transport,
+                    new McpClientOptions { InitializationTimeout = options.InitializationTimeout ?? TimeSpan.FromSeconds(30) },
+                    cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             return Result<McpClient, string>.AsValue(client);
         }
@@ -167,10 +198,25 @@ public static class DysonCustomMcpClientFactory
 
             return Result<string, string>.AsValue(text.Length == 0 ? "(empty tool result)" : text);
         }
+        catch (McpProtocolException ex)
+        {
+            // A JSON-RPC error response (e.g. -32000 repo_not_tracked): an ordinary tool error, not a dead server.
+            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {FormatProtocolError(ex)}");
+        }
         catch (Exception ex)
         {
-            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {ex.Message}");
+            // The exception rides along so the host can tell a dead transport (IOException) from other failures.
+            return Result<string, string>.AsError($"CallTool '{remoteToolName}' failed: {ex.Message}", ex);
         }
+    }
+
+    /// <summary>Server message plus the JSON-RPC code and, when the error data carries one, its <c>error_code</c>.</summary>
+    internal static string FormatProtocolError(McpProtocolException ex)
+    {
+        var errorCode = ex.Data.Contains("error_code") ? ex.Data["error_code"]?.ToString() : null;
+        return string.IsNullOrEmpty(errorCode)
+            ? $"{ex.Message} (code {(int)ex.ErrorCode})"
+            : $"{ex.Message} (code {(int)ex.ErrorCode}, error_code: {errorCode})";
     }
 
     private static string FormatCallResult(ModelContextProtocol.Protocol.CallToolResult result)

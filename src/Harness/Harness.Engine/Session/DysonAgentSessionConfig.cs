@@ -54,7 +54,7 @@ public class DysonAgentSessionConfig
     public DysonAgentProvider? SummarizerProvider { get; set; }
 
     /// <summary>
-    /// Optional provider for turn context summarization (<c>SummarizeTurns</c>).
+    /// Optional provider for the UI /summarize turn summarizer worker.
     /// Null ⇒ use the session <see cref="DysonAgentSession.Provider"/>.
     /// </summary>
     public DysonAgentProvider? TurnSummarizerProvider { get; set; }
@@ -84,13 +84,56 @@ public class DysonAgentSessionConfig
     public DysonAgentProvider? BugReviewDefaultProvider { get; set; }
 
     /// <summary>
+    /// Optional default provider for Meta Agent Drone subagents when <c>StartSubagent.modelSlug</c> is omitted.
+    /// Null ⇒ inherit the parent session provider.
+    /// </summary>
+    public DysonAgentProvider? MetaAgentDroneDefaultProvider { get; set; }
+
+    /// <summary>
+    /// Optional default provider for the Voice Mode Meta Sidecar (Agent Behavior "Meta Sidecar").
+    /// Null ⇒ the sidecar keeps the Meta session's provider.
+    /// </summary>
+    public DysonAgentProvider? VoiceSidecarDefaultProvider { get; set; }
+
+    /// <summary>
+    /// Host-owned settings port. When set, Agent Behavior subagent defaults are read live from the
+    /// database on each child start (<see cref="TryGetSubagentDefaultWhenSlugOmittedAsync"/>) instead of
+    /// the <c>*DefaultProvider</c> snapshot. Children share this config instance.
+    /// </summary>
+    public IDysonSubjectSettingsRepository? AppSettings { get; set; }
+
+    /// <summary>
     /// Dedicated direct-OpenAI provider identity for image generation.
     /// Null means <c>GenerateImage</c> is unavailable; it never falls back to the session chat provider.
     /// </summary>
     public OpenAiCompatibleAgentProvider? ImageGenerationProvider { get; set; }
 
     /// <summary>
-    /// Settings default provider for Explore / Drone / Security Review / Bug Review; other modes ⇒ null (inherit).
+    /// Optional pinned S3-compatible image store (tests / hosts without <see cref="AppSettings"/>).
+    /// Production hosts leave it null; image paths call <see cref="ResolveFileStorageAsync"/>, which reads
+    /// the saved <c>file_storage_s3</c> setting at call time. Do not dispose from the session.
+    /// </summary>
+    public DysonS3FileStorage? FileStorage { get; set; }
+
+    /// <summary>
+    /// File storage for this tool call: pinned <see cref="FileStorage"/>, else the current saved setting via
+    /// <see cref="DysonS3FileStorage.ResolveAsync"/>. Children share this config, so every session sees the
+    /// same answer. Value null means not configured; an error carries the real read/parse failure.
+    /// </summary>
+    public async Task<Result<DysonS3FileStorage?, string>> ResolveFileStorageAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (FileStorage is { } pinned)
+            return Result<DysonS3FileStorage?, string>.AsValue(pinned);
+        if (AppSettings is null)
+            return Result<DysonS3FileStorage?, string>.AsValue(null);
+
+        return await DysonS3FileStorage.ResolveAsync(AppSettings, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Settings default provider for Explore / Drone / Security Review / Bug Review / Meta Agent Drone;
+    /// other modes ⇒ null (inherit).
     /// </summary>
     public DysonAgentProvider? TryGetSubagentDefaultProvider(string? agentMode)
     {
@@ -105,6 +148,10 @@ public class DysonAgentSessionConfig
             return SecurityReviewDefaultProvider;
         if (string.Equals(agentMode, DysonAgentModes.BugReview, StringComparison.OrdinalIgnoreCase))
             return BugReviewDefaultProvider;
+        if (string.Equals(agentMode, DysonAgentModes.MetaAgentDrone, StringComparison.OrdinalIgnoreCase))
+            return MetaAgentDroneDefaultProvider;
+        if (DysonSessionPolicy.IsVoiceSidecar(agentMode))
+            return VoiceSidecarDefaultProvider;
 
         return null;
     }
@@ -123,10 +170,95 @@ public class DysonAgentSessionConfig
     }
 
     /// <summary>
-    /// Optional process-wide browser control (Windows CefSharp host).
+    /// Same resolve order as <see cref="TryGetSubagentDefaultWhenSlugOmitted"/>, but when <see cref="AppSettings"/>
+    /// and <paramref name="models"/> are set the role default is read from the database now (no snapshot fallback,
+    /// so a cleared setting inherits). A failed read returns null (inherit).
+    /// </summary>
+    public async Task<DysonAgentProvider?> TryGetSubagentDefaultWhenSlugOmittedAsync(
+        string? modelSlug,
+        string? agentMode,
+        IDysonModelRepository? models,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(modelSlug))
+            return null;
+
+        if (AppSettings is null || models is null || SubagentDefaultSettingKeys(agentMode) is not { } keys)
+            return TryGetSubagentDefaultProvider(agentMode);
+
+        var loaded = await OpenAiCompatibleAgentProvider
+            .TryLoadFromSettingAsync(AppSettings, models, keys.SlugKey, keys.EffortKey, cancellationToken)
+            .ConfigureAwait(false);
+        return loaded.IsError ? null : loaded.Value;
+    }
+
+    private static (string SlugKey, string EffortKey)? SubagentDefaultSettingKeys(string? agentMode)
+    {
+        if (string.Equals(agentMode, DysonAgentModes.Explore, StringComparison.OrdinalIgnoreCase))
+            return (DysonAppSettingKeys.ExploreModelSlugId, DysonAppSettingKeys.ExploreReasoningEffort);
+        if (string.Equals(agentMode, DysonAgentModes.Drone, StringComparison.OrdinalIgnoreCase))
+            return (DysonAppSettingKeys.DroneModelSlugId, DysonAppSettingKeys.DroneReasoningEffort);
+        if (string.Equals(agentMode, DysonAgentModes.SecurityReview, StringComparison.OrdinalIgnoreCase))
+            return (DysonAppSettingKeys.SecurityReviewModelSlugId, DysonAppSettingKeys.SecurityReviewReasoningEffort);
+        if (string.Equals(agentMode, DysonAgentModes.BugReview, StringComparison.OrdinalIgnoreCase))
+            return (DysonAppSettingKeys.BugReviewModelSlugId, DysonAppSettingKeys.BugReviewReasoningEffort);
+        if (string.Equals(agentMode, DysonAgentModes.MetaAgentDrone, StringComparison.OrdinalIgnoreCase))
+            return (DysonAppSettingKeys.MetaAgentDroneModelSlugId, DysonAppSettingKeys.MetaAgentDroneReasoningEffort);
+        if (DysonSessionPolicy.IsVoiceSidecar(agentMode))
+            return (DysonAppSettingKeys.MetaSidecarModelSlugId, DysonAppSettingKeys.MetaSidecarReasoningEffort);
+
+        return null;
+    }
+
+    /// <summary>
+    /// Optional process-wide browser control (Windows WebView2 host, macOS WKWebView host).
     /// Null ⇒ browser MCP tools are omitted from the catalog.
     /// </summary>
     public IDysonBrowserControl? BrowserControl { get; set; }
+
+    /// <summary>
+    /// Optional process-wide message bus. Plan mutations publish
+    /// <see cref="DysonPlansChangedEvent"/> on <see cref="DysonBusScopes.WorkDirectory"/>.
+    /// Null ⇒ publish is a silent no-op. Children share this config instance.
+    /// </summary>
+    public DysonMessageBus? Bus { get; set; }
+
+    /// <summary>
+    /// Optional Meta scratch file repository for the <c>*MetaScratchFile</c> tools.
+    /// Null ⇒ those tools return "not available". Children share this config instance.
+    /// </summary>
+    public IDysonMetaScratchFileRepository? MetaScratchFiles { get; set; }
+
+    /// <summary>
+    /// Optional store for the subagent reports a root Meta Agent receives (newest 50 per session) and the
+    /// <c>*SubagentReport</c> tools. Null ⇒ nothing is stored and those tools return "not available".
+    /// Children share this config instance.
+    /// </summary>
+    public IDysonMetaSubagentReportRepository? MetaSubagentReports { get; set; }
+
+    /// <summary>
+    /// Optional voice sidecar memory repository for ReadMemory / EditMemory.
+    /// Null ⇒ those tools return "not available". Children share this config instance.
+    /// </summary>
+    public IDysonVoiceSidecarMemoryRepository? VoiceSidecarMemory { get; set; }
+
+    /// <summary>
+    /// Optional pending-question index. Hosts insert a row when a Meta DisplayInfo question card is
+    /// posted and delete it when answered. Null ⇒ no rows (tests, no DB). Children share this config instance.
+    /// </summary>
+    public IDysonPendingUserQuestionRepository? PendingUserQuestions { get; set; }
+
+    /// <summary>
+    /// Optional RequestSecureData store (root Meta session rows). Null ⇒ the secure-data tools return
+    /// "not available". Children share this config instance.
+    /// </summary>
+    public IDysonSessionSecretRepository? SessionSecrets { get; set; }
+
+    /// <summary>
+    /// Optional Change Stream log. File tools append a row per write, keyed to the root session.
+    /// Null ⇒ no rows (tests, no DB). Children share this config instance.
+    /// </summary>
+    public IDysonFileChangeRepository? FileChanges { get; set; }
 
     /// <summary>
     /// Optional workdir-scoped custom MCP host (<c>.dyson/mcp</c>).
@@ -154,4 +286,23 @@ public class DysonAgentSessionConfig
     /// When set, preferred over <see cref="DisabledTools"/> for catalog builds.
     /// </summary>
     public DysonToolPolicyDocument? ToolPolicy { get; set; }
+
+    /// <summary>
+    /// Root Meta Agent only, set by <see cref="DysonAgentSession.SetVoiceMode"/> while voice mode is on.
+    /// Non-null adds SpeakToUser and the voice prompt block. Not persisted.
+    /// </summary>
+    public DysonVoiceMode? Voice { get; set; }
+
+    /// <summary>
+    /// Subject's work-directory focus (the work directory on screen).
+    /// Set by the host on every session it builds. Not persisted.
+    /// Null is the same as nobody owning the application for the work-directory tools.
+    /// </summary>
+    public DysonWorkDirectoryFocus? Focus { get; set; }
+
+    /// <summary>
+    /// Resolves the pipeline service of a work directory (ListPipelineRuns). Set by the host next to
+    /// <see cref="Focus"/>. Not persisted. Null means "Pipelines are not available in this host".
+    /// </summary>
+    public Func<Guid, CancellationToken, Task<Result<DysonVersionControlService, string>>>? Pipelines { get; set; }
 }

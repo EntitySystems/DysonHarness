@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Canonical DysonHarness logo (src/Harness/Harness.UI/wwwroot/dysonlogo.png, 100x100 RGBA, white mark on transparent) inset 20% per side:
+  the mark is 60% of the 108 dp canvas = 64.8 dp, inside the 66 dp adaptive-icon safe zone. Also the monochrome layer (the bitmap's alpha is the mask).
+  ponytail: the 100 px source is upscaled on xxxhdpi (432 px launcher canvas); ceiling: slightly soft edges. Upgrade path: a vector or a higher-res source.
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/dyson_logo"
+    android:insetLeft="20%"
+    android:insetTop="20%"
+    android:insetRight="20%"
+    android:insetBottom="20%" />

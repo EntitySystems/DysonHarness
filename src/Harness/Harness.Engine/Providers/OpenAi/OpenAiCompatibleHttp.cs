@@ -11,6 +11,12 @@ public static class OpenAiCompatibleHttp
 {
     public const string DefaultBaseUrl = "https://api.openai.com/v1";
 
+    /// <summary>Start of the transient error for a stream that ended without a terminal signal.</summary>
+    internal const string StreamEndedErrorPrefix = "OpenAI stream ended without a completed reply.";
+
+    /// <summary>SSE terminator payload (<c>data: [DONE]</c>).</summary>
+    public const string SseDonePayload = "[DONE]";
+
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -32,6 +38,13 @@ public static class OpenAiCompatibleHttp
         }
 
         raw = raw.TrimEnd('/');
+        // ChatGPT Codex backend is not an OpenAI /vN root. Appending /v1 would POST …/codex/v1/responses.
+        if (raw.Equals(OpenAiCodexClientProfile.InferenceBaseUrl, StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith(OpenAiCodexClientProfile.InferenceBaseUrl + "/", StringComparison.OrdinalIgnoreCase))
+        {
+            return raw;
+        }
+
         // Keep existing /vN roots (OpenAI /v1, Z.AI /v4, …); only invent /v1 when absent.
         if (!System.Text.RegularExpressions.Regex.IsMatch(
                 raw,
@@ -109,9 +122,71 @@ public static class OpenAiCompatibleHttp
     }
 
     /// <summary>
+    /// Provider rejected the request as over the model window (OpenAI <c>context_length_exceeded</c>,
+    /// Anthropic "prompt is too long", xAI "maximum prompt length", and similar wording).
+    /// </summary>
+    public static bool IsContextLengthError(string? error)
+    {
+        if (string.IsNullOrEmpty(error))
+            return false;
+
+        return error.Contains("context_length_exceeded", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("context length", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("context window", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("prompt is too long", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("maximum prompt length", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("too many tokens", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Parses a 3-digit HTTP status from an <c>OpenAI API NNN</c> error prefix.
+    /// The digit run must be exactly three characters (or followed by a non-digit).
+    /// </summary>
+    public static bool TryGetHttpStatus(string? error, out int code)
+    {
+        code = 0;
+        if (string.IsNullOrEmpty(error))
+            return false;
+
+        const string apiPrefix = "OpenAI API ";
+        if (!error.StartsWith(apiPrefix, StringComparison.Ordinal))
+            return false;
+
+        var rest = error.AsSpan(apiPrefix.Length);
+        if (rest.Length >= 3
+            && char.IsDigit(rest[0])
+            && char.IsDigit(rest[1])
+            && char.IsDigit(rest[2])
+            && (rest.Length == 3 || !char.IsDigit(rest[3])))
+        {
+            code = (rest[0] - '0') * 100 + (rest[1] - '0') * 10 + (rest[2] - '0');
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>True when the error is an <c>OpenAI API 429</c> status.</summary>
+    public static bool IsRateLimitError(string? error) =>
+        TryGetHttpStatus(error, out var code) && code == 429;
+
+    internal const int HttpErrorBodyMaxChars = 32_768;
+
+    /// <summary>
+    /// Completions/Responses HTTP error string: <c>OpenAI API {status} {reason}: {body}</c>,
+    /// body clipped at <see cref="HttpErrorBodyMaxChars"/>.
+    /// </summary>
+    public static string FormatApiHttpError(int statusCode, string? reasonPhrase, string? body)
+    {
+        var text = body ?? "";
+        var snippet = text.Length > HttpErrorBodyMaxChars ? text[..HttpErrorBodyMaxChars] + "…" : text;
+        return $"OpenAI API {statusCode} {reasonPhrase}: {snippet}";
+    }
+
+    /// <summary>
     /// True when an OpenAI stream/endpoint error should auto-retry on a fresh request.
-    /// Retries known OpenAI error shapes (HTTP statuses, transport, stream read, incomplete SSE,
-    /// Responses stream errors) except <c>401</c>/<c>403</c> and cancellations.
+    /// Retries 5xx, 429, transport, stream read, incomplete SSE, and Responses stream errors.
+    /// Other 4xx (including 401/403) and cancellations are not retried.
     /// </summary>
     public static bool IsTransientServerError(string? error)
     {
@@ -121,20 +196,17 @@ public static class OpenAiCompatibleHttp
         if (error.Contains("cancelled", StringComparison.Ordinal))
             return false;
 
+        // xAI plan quota: a 429 that retrying cannot fix (see XaiGrokRequestHandler).
+        if (error.Contains("free-usage-exhausted", StringComparison.Ordinal))
+            return false;
+
         const string apiPrefix = "OpenAI API ";
         if (error.StartsWith(apiPrefix, StringComparison.Ordinal))
         {
-            var rest = error.AsSpan(apiPrefix.Length);
-            if (rest.Length >= 3
-                && char.IsDigit(rest[0])
-                && char.IsDigit(rest[1])
-                && char.IsDigit(rest[2])
-                && (rest.Length == 3 || !char.IsDigit(rest[3])))
-            {
-                var code = (rest[0] - '0') * 100 + (rest[1] - '0') * 10 + (rest[2] - '0');
-                return code is not (401 or 403);
-            }
+            if (TryGetHttpStatus(error, out var code))
+                return code is >= 500 or 429;
 
+            var rest = error.AsSpan(apiPrefix.Length);
             return rest.StartsWith("HTTP error", StringComparison.Ordinal)
                 || rest.StartsWith("stream read failed", StringComparison.Ordinal)
                 || rest.StartsWith("request failed", StringComparison.Ordinal)
@@ -148,7 +220,7 @@ public static class OpenAiCompatibleHttp
         if (error.StartsWith("OpenAI Responses stream error", StringComparison.Ordinal))
             return true;
 
-        if (error.StartsWith("OpenAI stream ended without a completed reply.", StringComparison.Ordinal))
+        if (error.StartsWith(StreamEndedErrorPrefix, StringComparison.Ordinal))
             return true;
 
         return false;
@@ -285,9 +357,8 @@ public static class OpenAiCompatibleHttp
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                var snippet = text.Length > 800 ? text[..800] + "…" : text;
                 return Result<JsonObject, string>.AsError(
-                    $"OpenAI API {(int)response.StatusCode} {response.ReasonPhrase}: {snippet}");
+                    FormatApiHttpError((int)response.StatusCode, response.ReasonPhrase, text));
             }
 
             JsonNode? parsed;
@@ -344,6 +415,90 @@ public static class OpenAiCompatibleHttp
         catch (JsonException)
         {
             return (0, string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
+        }
+    }
+
+    /// <summary>
+    /// Why a model round stopped before the model finished, or null when it finished. <paramref name="finishReason"/> is the
+    /// terminal signal the client saw: Completions <c>finish_reason</c> (or <c>done</c> after <c>[DONE]</c>), Responses
+    /// <c>completed</c> / the <c>response.incomplete</c> reason, or null/empty when the stream simply ended (a cut connection
+    /// or proxy timeout). Any other finish reason (stop, tool_calls, content_filter, ...) counts as finished.
+    /// </summary>
+    internal static string? DescribeIncompleteStream(string? finishReason) => finishReason switch
+    {
+        null or "" => "the stream ended before the model finished",
+        "length" or "max_tokens" or "max_output_tokens" => "the model reached its output-token limit",
+        "incomplete" => "the server marked the response incomplete",
+        _ => null,
+    };
+
+    /// <summary>Known finish signals pass through; anything else (or none) is <c>unknown</c>, so logs never carry raw provider strings.</summary>
+    internal static string NormalizeFinishReason(string? finishReason) => finishReason switch
+    {
+        "stop" or "length" or "max_tokens" or "max_output_tokens" or "tool_calls" or "function_call"
+            or "content_filter" or "completed" or "incomplete" or "done" => finishReason,
+        _ => "unknown",
+    };
+
+    /// <summary>
+    /// Error for a stream that ended with no terminal signal and nothing the harness can act on (no tool call).
+    /// Starts with the transient prefix so <see cref="IsTransientServerError"/> retries it. Null otherwise: a round that
+    /// hit the output limit keeps its (truncated) text, and a round with tool calls carries them on to the scheduler.
+    /// </summary>
+    internal static string? StreamEndedError(string? finishReason, int toolCallCount, int charsReceived) =>
+        string.IsNullOrEmpty(finishReason) && toolCallCount == 0
+            ? $"{StreamEndedErrorPrefix} ({DescribeIncompleteStream(finishReason)}; {charsReceived} chars received)"
+            : null;
+
+    /// <summary>
+    /// One tool call from streamed or parsed arguments: stage split out of the JSON. When the round was cut off
+    /// (<paramref name="incompleteReason"/> non-null) and the arguments are not a complete JSON object, the call carries
+    /// <see cref="DysonToolCall.ArgumentsError"/> (never run) and empty <c>{}</c> arguments, so a half-written payload
+    /// is not replayed to the model. Complete calls in a cut round run normally.
+    /// </summary>
+    internal static DysonToolCall BuildToolCall(string callId, string toolName, string? arguments, string? incompleteReason = null)
+    {
+        if (incompleteReason is not null && !IsJsonObject(arguments))
+        {
+            return new DysonToolCall
+            {
+                CallId = callId,
+                ToolName = toolName,
+                Stage = 0,
+                ArgumentsError = FormatCutOffArgumentsError(toolName, arguments?.Length ?? 0, incompleteReason),
+            };
+        }
+
+        var (stage, argsClean) = SplitStageFromArguments(arguments);
+        return new DysonToolCall
+        {
+            CallId = callId,
+            ToolName = toolName,
+            Stage = stage,
+            ArgumentsJson = argsClean,
+        };
+    }
+
+    internal static string FormatCutOffArgumentsError(string toolName, int charsReceived, string incompleteReason)
+    {
+        var hint = toolName is "SubmitMetaPlan" or "EditMetaPlan"
+            ? "Submit a short skeleton with SubmitMetaPlan, then grow it with EditMetaPlan edits[] (a few sections per call)."
+            : "Retry with a much smaller payload; split large content across several calls.";
+        return $"{toolName}: the call was not run. Its arguments were cut off at {charsReceived} chars because {incompleteReason}. {hint}";
+    }
+
+    private static bool IsJsonObject(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return true; // empty arguments mean {}
+
+        try
+        {
+            return JsonNode.Parse(json) is JsonObject;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -483,8 +638,10 @@ public static class OpenAiCompatibleHttp
     }
 
     /// <summary>
-    /// POST JSON and read Server-Sent Events <c>data:</c> payloads until <c>[DONE]</c>.
-    /// Yields each JSON payload string; first item may be an error Result.
+    /// POST JSON and read Server-Sent Events <c>data:</c> payloads until <c>[DONE]</c> or EOF.
+    /// Yields each JSON payload string; first item may be an error Result. A <c>[DONE]</c> line is yielded
+    /// last as <see cref="SseDonePayload"/> so callers can tell a finished stream from one that was cut.
+    /// Clients must skip it when parsing payloads.
     /// </summary>
     public static async IAsyncEnumerable<Result<string, string>> ReadSseJsonPayloadsAsync(
         HttpClient http,
@@ -535,9 +692,8 @@ public static class OpenAiCompatibleHttp
             if (!response.IsSuccessStatusCode)
             {
                 var errorText = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var snippet = errorText.Length > 800 ? errorText[..800] + "…" : errorText;
                 yield return Result<string, string>.AsError(
-                    $"OpenAI API {(int)response.StatusCode} {response.ReasonPhrase}: {snippet}");
+                    FormatApiHttpError((int)response.StatusCode, response.ReasonPhrase, errorText));
                 yield break;
             }
 
@@ -585,8 +741,11 @@ public static class OpenAiCompatibleHttp
                 if (payload.Length == 0)
                     continue;
 
-                if (string.Equals(payload, "[DONE]", StringComparison.Ordinal))
+                if (string.Equals(payload, SseDonePayload, StringComparison.Ordinal))
+                {
+                    yield return Result<string, string>.AsValue(SseDonePayload);
                     break;
+                }
 
                 yield return Result<string, string>.AsValue(payload);
             }

@@ -5,25 +5,35 @@ namespace Harness.UI.Files;
 
 /// <summary>
 /// Process-lifetime git change list: per-workdir snapshot, root-most repo discovery,
-/// and live refresh via <see cref="DysonFileTreeService.Changed"/> debounce.
+/// and live refresh via <see cref="DysonGitRepoChangedEvent"/>.
 /// </summary>
 public sealed class DysonGitChangesService : IDisposable
 {
-    private const int DebounceMs = 250;
-
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly DysonFileTreeService _fileTree;
-    private readonly Dictionary<Guid, DysonGitChangesState> _cache = new();
+    private readonly DysonGitRepoChangePublisher _publisher;
+    private readonly Dictionary<DysonWorkspaceRootKey, DysonGitChangesState> _cache = new();
     private readonly object _gate = new();
-    private Timer? _debounceTimer;
+    private readonly IDisposable _subscription;
     private CancellationTokenSource? _refreshCts;
     private bool _disposed;
 
-    public DysonGitChangesService(IServiceScopeFactory scopeFactory, DysonFileTreeService fileTree)
+    public DysonGitChangesService(
+        IServiceScopeFactory scopeFactory,
+        DysonFileTreeService fileTree,
+        DysonMessageBus bus,
+        DysonGitRepoChangePublisher publisher)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _fileTree = fileTree ?? throw new ArgumentNullException(nameof(fileTree));
-        _fileTree.Changed += OnFileTreeChanged;
+        ArgumentNullException.ThrowIfNull(bus);
+        _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
+
+        var subscribed = bus.Subscribe<DysonGitRepoChangedEvent>(DysonBusScopes.Wildcard, OnRepoChanged);
+        if (subscribed.IsError)
+            throw new InvalidOperationException(subscribed.Error);
+
+        _subscription = subscribed.Value;
     }
 
     public DysonGitChangesState? Active { get; private set; }
@@ -32,7 +42,7 @@ public sealed class DysonGitChangesService : IDisposable
 
     /// <summary>
     /// Switch the active workdir snapshot. Cached entries are reused until process exit;
-    /// status is refreshed on activate and after file-tree FS events.
+    /// status is refreshed on activate and after git-repo bus events.
     /// </summary>
     public async Task<VoidResult<string>> SetActiveAsync(
         Guid? workDirectoryId,
@@ -45,31 +55,38 @@ public sealed class DysonGitChangesService : IDisposable
         {
             lock (_gate)
                 Active = null;
+            _publisher.Unwatch();
             Notify();
             return VoidResult<string>.Success;
         }
 
         var id = workDirectoryId.Value;
-        DysonGitChangesState state;
-        lock (_gate)
+        string absolutePath;
+        await using (var scope = _scopeFactory.CreateAsyncScope())
         {
-            if (!_cache.TryGetValue(id, out state!))
-            {
-                state = new DysonGitChangesState(id);
-                _cache[id] = state;
-            }
+            DysonCloudSubjectScope.TryBind(scope.ServiceProvider, subjectId);
+            var store = scope.ServiceProvider.GetRequiredService<IDysonWorkDirectoryRepository>();
+            var get = await store.GetAsync(id, cancellationToken).ConfigureAwait(false);
+            if (get.IsError)
+                return VoidResult<string>.AsError(get.Error);
 
-            if (!string.IsNullOrWhiteSpace(subjectId))
-                state.SubjectId = subjectId;
-            Active = state;
+            absolutePath = get.Value.AbsolutePath;
         }
 
-        Notify();
-        await RefreshAsync(state, cancellationToken).ConfigureAwait(false);
-        return VoidResult<string>.Success;
+        var activated = await SetActiveAsync(id, absolutePath, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(subjectId))
+        {
+            lock (_gate)
+            {
+                if (Active is { } state)
+                    state.SubjectId = subjectId;
+            }
+        }
+
+        return activated;
     }
 
-    /// <summary>Activate by known absolute path (skips store lookup). Used by tests.</summary>
+    /// <summary>Activate a specific workspace root (registered checkout or session worktree).</summary>
     public async Task<VoidResult<string>> SetActiveAsync(
         Guid workDirectoryId,
         string absolutePath,
@@ -78,19 +95,20 @@ public sealed class DysonGitChangesService : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(absolutePath);
 
+        var key = DysonWorkspaceRootKey.From(workDirectoryId, absolutePath);
         DysonGitChangesState state;
         lock (_gate)
         {
-            if (!_cache.TryGetValue(workDirectoryId, out state!))
+            if (!_cache.TryGetValue(key, out state!))
             {
                 state = new DysonGitChangesState(workDirectoryId);
-                _cache[workDirectoryId] = state;
+                _cache[key] = state;
             }
 
+            state.WorkAbsolutePath = Path.GetFullPath(absolutePath.Trim());
             Active = state;
         }
 
-        state.WorkAbsolutePath = Path.GetFullPath(absolutePath.Trim());
         Notify();
         await RefreshAsync(state, cancellationToken).ConfigureAwait(false);
         return VoidResult<string>.Success;
@@ -102,9 +120,8 @@ public sealed class DysonGitChangesService : IDisposable
             return;
 
         _disposed = true;
-        _fileTree.Changed -= OnFileTreeChanged;
-        _debounceTimer?.Dispose();
-        _debounceTimer = null;
+        _subscription.Dispose();
+        _publisher.Unwatch();
         lock (_gate)
         {
             _refreshCts?.Cancel();
@@ -115,23 +132,22 @@ public sealed class DysonGitChangesService : IDisposable
         }
     }
 
-    private void OnFileTreeChanged()
+    private void OnRepoChanged(DysonGitRepoChangedEvent evt)
     {
         if (_disposed)
             return;
 
         lock (_gate)
         {
-            _debounceTimer?.Dispose();
-            _debounceTimer = new Timer(
-                _ => _ = RefreshActiveFromDebounceAsync(),
-                null,
-                DebounceMs,
-                Timeout.Infinite);
+            var active = Active;
+            if (active is null || evt.WorkDirectoryId != active.WorkDirectoryId)
+                return;
         }
+
+        _ = RefreshActiveAsync();
     }
 
-    private async Task RefreshActiveFromDebounceAsync()
+    private async Task RefreshActiveAsync()
     {
         DysonGitChangesState? state;
         lock (_gate)
@@ -185,23 +201,22 @@ public sealed class DysonGitChangesService : IDisposable
                 state.WorkAbsolutePath = get.Value.AbsolutePath;
             }
 
-            // Prefer the active file-tree FS native root when it matches this workdir.
+            // Prefer the active file-tree FS native root when it matches this workdir + path.
             var nativeRoot = state.WorkAbsolutePath;
             var tree = _fileTree.Active;
-            if (tree is not null
+            var treeMatches = tree is not null
                 && tree.WorkDirectoryId == state.WorkDirectoryId
-                && !string.IsNullOrWhiteSpace(tree.FileSystem.NativeRootPath))
+                && DysonWorkspaceRootKey.SamePath(tree.AbsolutePath, state.WorkAbsolutePath)
+                && !string.IsNullOrWhiteSpace(tree.FileSystem.NativeRootPath);
+            if (treeMatches)
             {
-                nativeRoot = tree.FileSystem.NativeRootPath;
+                nativeRoot = tree!.FileSystem.NativeRootPath;
                 state.WorkAbsolutePath = nativeRoot;
             }
 
-            var root = await Task.Run(
-                    () => tree is not null && tree.WorkDirectoryId == state.WorkDirectoryId
-                        ? DysonGitInfo.TryFindRootMostRepo(tree.FileSystem)
-                        : DysonGitInfo.TryFindRootMostRepo(nativeRoot),
-                    ct)
-                .ConfigureAwait(false);
+            var root = treeMatches
+                ? await DysonGitInfo.TryFindRootMostRepoAsync(tree!.FileSystem, ct).ConfigureAwait(false)
+                : await DysonGitInfo.TryFindRootMostRepoAsync(nativeRoot, ct).ConfigureAwait(false);
 
             if (root.IsError)
             {
@@ -209,15 +224,16 @@ public sealed class DysonGitChangesService : IDisposable
                 state.RepoRoot = null;
                 state.Entries = [];
                 state.NoRepo = true;
+                _publisher.Unwatch();
                 return;
             }
 
             state.NoRepo = false;
             state.RepoRoot = root.Value;
+            // Watch as soon as a repo exists so porcelain failures still live-refresh.
+            _ = _publisher.Watch(state.WorkDirectoryId, state.RepoRoot);
 
-            var status = await Task.Run(
-                    () => DysonGitInfo.TryGetStatusPorcelain(root.Value),
-                    ct)
+            var status = await DysonGitInfo.TryGetStatusPorcelainAsync(root.Value, ct)
                 .ConfigureAwait(false);
 
             if (status.IsError)

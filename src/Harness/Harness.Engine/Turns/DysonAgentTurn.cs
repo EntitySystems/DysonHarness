@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace DysonHarness;
 
@@ -13,12 +14,18 @@ public sealed class DysonToolCallStatusChangedEventArgs : EventArgs
 public sealed class DysonAgentTurn
 {
     private readonly List<DysonTrackedToolCall> _tracked = [];
+    private readonly object _trackedGate = new();
 
     /// <summary>Stable turn identity for persistence / UI binding.</summary>
     public Guid Id { get; init; } = Guid.NewGuid();
 
     /// <summary>Harness / user instruction for this turn (may be trimmed after completion for history hygiene).</summary>
     public string? Instruction { get; set; }
+
+    /// <summary>
+    /// Model-only local paths for files that were not uploaded. Not shown in chat.
+    /// </summary>
+    public string? HiddenInstruction { get; set; }
     public DysonAgentTurnKind Kind { get; init; }
 
     /// <summary>
@@ -26,6 +33,40 @@ public sealed class DysonAgentTurn
     /// Session EnqueuePendingTurn is not gated by this.
     /// </summary>
     public bool AllowEnqueue => DysonAgentTurnKindRules.AllowsEnqueue(Kind);
+
+    /// <summary>
+    /// Set on the one fresh compaction continuation a successful summary re-queues.
+    /// A summary clear keeps a Continuation carrying it and drops every older resume, so the
+    /// continuation the summary just wrote is not cancelled by the same clear.
+    /// </summary>
+    public bool AfterSummaryResume { get; init; }
+
+    /// <summary>Queued by the StartNewTurn tool. A successful summary drops it (a composer prompt never has it).</summary>
+    public bool FromStartNewTurn { get; set; }
+
+    /// <summary>
+    /// False once this turn started a SubmitSubagentReport call, and for every
+    /// <see cref="DysonAgentTurnKind.RethinkToolUsage"/> turn from creation: no compaction trip, safe-point
+    /// pause, 80% notice or summary runs for it. A pending trip stays recorded and compacts before the next
+    /// real prompt. In-memory only; <see cref="DysonToolCallScheduler"/> restores it when a report call
+    /// fails, except on a rethink turn.
+    /// </summary>
+    public bool CanTriggerSummarize { get; set; } = true;
+
+    /// <summary>
+    /// Report generation stamped by <see cref="DysonAgentSession.EnqueuePendingTurn"/> (null: never queued
+    /// there). An automatic turn whose stamp is older than the session's current generation is stale: an
+    /// accepted report (or a deliberate reopen after one) happened after it was queued, so it never starts.
+    /// </summary>
+    internal int? ReportGeneration { get; set; }
+
+    private int _continuationClaimed;
+
+    /// <summary>
+    /// Exactly-once claim for the one continuation a rethink turn may queue (<c>ResumeCurrentTask</c>).
+    /// True for the first caller only.
+    /// </summary>
+    internal bool TryClaimContinuation() => Interlocked.Exchange(ref _continuationClaimed, 1) == 0;
 
     /// <summary>
     /// Workspace-relative plan path for <see cref="DysonAgentTurnKind.PlanResult"/> /
@@ -53,7 +94,10 @@ public sealed class DysonAgentTurn
     private readonly object _reasoningLogGate = new();
 
     /// <summary>
-    /// Ordered thought + interim-text segments for this turn (UI + DB only; omitted from transcripts).
+    /// Ordered thought + interim-text + user-comment segments for this turn.
+    /// Thought/InterimText are UI + DB only (omitted from transcripts).
+    /// UserComment is re-emitted as user-role history via
+    /// <see cref="DysonInjectedUserComments"/>.
     /// Returns a snapshot so UI enumeration cannot race Append/Restore mutations.
     /// </summary>
     public IReadOnlyList<DysonReasoningSegment> ReasoningLog
@@ -67,6 +111,7 @@ public sealed class DysonAgentTurn
 
     private readonly List<DysonContextFileEntry> _contextFiles = [];
     private readonly List<DysonBinaryAttachment> _userImages = [];
+    private readonly List<DysonConversationAction> _conversationActions = [];
 
     /// <summary>
     /// Context files attached this turn (slash / <c>LoadSkill</c> skills, or StartSubagent
@@ -79,6 +124,36 @@ public sealed class DysonAgentTurn
     /// provider multimodal transcripts (unlike one-shot tool <see cref="DysonToolCallResult.BinaryAttachment"/>).
     /// </summary>
     public IReadOnlyList<DysonBinaryAttachment> UserImages => _userImages;
+
+    /// <summary>
+    /// Meta-chat buttons for a DisplayInfo post (name + func key). Empty for every other turn.
+    /// The delegate map is not on the turn.
+    /// </summary>
+    public IReadOnlyList<DysonConversationAction> ConversationActions => _conversationActions;
+
+    /// <summary>
+    /// Visualization opened by a DisplayInfo bubble. Null on every other turn.
+    /// The visualization body stays on the render turn's tool result.
+    /// </summary>
+    public Guid? VisualizationId { get; set; }
+
+    /// <summary>
+    /// Question card on a DisplayInfo bubble. Null on every other turn.
+    /// Answer is stored on the same object; a non-null answer locks the card.
+    /// </summary>
+    public DysonUserQuestion? UserQuestion { get; set; }
+
+    /// <summary>
+    /// RequestSecureData card on a DisplayInfo bubble (keys, descriptions, outcome). Never a value.
+    /// Null on every other turn.
+    /// </summary>
+    public DysonSecureDataRequest? SecureDataRequest { get; set; }
+
+    /// <summary>
+    /// Validated A2UI surface on a DisplayInfo bubble (RenderA2ui). Null on every other turn.
+    /// Mutated in place by <see cref="DysonAgentSession.TryApplyA2ui"/>.
+    /// </summary>
+    public DysonA2uiSurface? A2uiSurface { get; set; }
 
     /// <summary>UTC when this turn began (live create or restored from persistence).</summary>
     public DateTime StartedUtc { get; set; }
@@ -138,6 +213,44 @@ public sealed class DysonAgentTurn
     public List<DysonToolCall> ToolCalls { get; } = [];
 
     /// <summary>
+    /// Tool-call counts per model round, in send order. Empty on legacy turns.
+    /// Persisted inside tool-state JSON (not its own column).
+    /// </summary>
+    public List<int> ToolRoundCallCounts { get; } = [];
+
+    /// <summary>
+    /// Raw Responses reasoning items per tool round, index-aligned with <see cref="ToolRoundCallCounts"/>
+    /// (null = none; shorter on legacy turns). Persisted inside tool-state JSON.
+    /// </summary>
+    public List<IReadOnlyList<JsonObject>?> ToolRoundReasoningItems { get; } = [];
+
+    /// <summary>Reasoning items of the final no-tool round; replayed right before the assistant message.</summary>
+    public IReadOnlyList<JsonObject>? FinalReasoningItems { get; set; }
+
+    /// <summary>
+    /// <see cref="OpenAiCompatibleAgentProvider.ReasoningSourceTag"/> that produced the stored reasoning items.
+    /// Replay drops them when the session's current tag differs; null (older rows) matches only a null tag.
+    /// </summary>
+    public string? ReasoningItemsSource { get; set; }
+
+    /// <summary>
+    /// Stores one round's reasoning items: a tool round (call right after the matching
+    /// <see cref="ToolRoundCallCounts"/> add) or the final no-tool round. Non-empty items retag
+    /// <see cref="ReasoningItemsSource"/>.
+    /// </summary>
+    public void RecordReasoningItems(IReadOnlyList<JsonObject> items, string? sourceTag, bool finalRound)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var stored = items.Count > 0 ? items : null;
+        if (finalRound)
+            FinalReasoningItems = stored;
+        else
+            ToolRoundReasoningItems.Add(stored);
+        if (stored is not null)
+            ReasoningItemsSource = sourceTag;
+    }
+
+    /// <summary>
     /// Tools called this turn with live status (Queued → Working → Completed|Failed).
     /// UI hooks <see cref="ToolCallStatusChanged"/>.
     /// </summary>
@@ -148,6 +261,13 @@ public sealed class DysonAgentTurn
 
     /// <summary>Append-only as each call completes (includes ToolName + CallId).</summary>
     public ConcurrentQueue<DysonToolCallResult> ResponseLog { get; } = new();
+
+    private const int MaxUserCommentLength = 16 * 1024;
+    private readonly ConcurrentQueue<string> _pendingUserComments = new();
+    private bool _commentIntakeClosed;
+
+    /// <summary>Error returned by <see cref="EnqueueUserComment"/> once intake is closed.</summary>
+    public const string CommentIntakeClosedError = "Turn is no longer accepting comments.";
 
     /// <summary>
     /// When true, tool history for this turn has been compacted and must not be rewritten
@@ -244,14 +364,28 @@ public sealed class DysonAgentTurn
     /// <summary>Build TrackedToolCalls from ToolCalls (Queued). Call before RunStagedAsync.</summary>
     public void PrepareTrackedCalls()
     {
-        _tracked.Clear();
-        foreach (var call in ToolCalls)
+        List<DysonTrackedToolCall> added = [];
+        lock (_trackedGate)
         {
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            _tracked.Add(tracked);
-            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
+            _tracked.Clear();
+            foreach (var call in ToolCalls)
+            {
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                _tracked.Add(tracked);
+                added.Add(tracked);
+            }
         }
+
+        foreach (var tracked in added)
+            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
+    }
+
+    /// <summary>Thread-safe copy of <see cref="TrackedToolCalls"/> for readers off the scheduler thread (remote projection).</summary>
+    public DysonTrackedToolCall[] SnapshotTrackedToolCalls()
+    {
+        lock (_trackedGate)
+            return [.. _tracked];
     }
 
     /// <summary>
@@ -260,21 +394,28 @@ public sealed class DysonAgentTurn
     /// </summary>
     public void PrepareAdditionalTrackedCalls()
     {
-        var existing = _tracked
-            .Select(t => t.Call.CallId)
-            .ToHashSet(StringComparer.Ordinal);
-
-        foreach (var call in ToolCalls)
+        List<DysonTrackedToolCall> added = [];
+        lock (_trackedGate)
         {
-            if (string.IsNullOrEmpty(call.CallId) || existing.Contains(call.CallId))
-                continue;
+            var existing = _tracked
+                .Select(t => t.Call.CallId)
+                .ToHashSet(StringComparer.Ordinal);
 
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            _tracked.Add(tracked);
-            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
-            existing.Add(call.CallId);
+            foreach (var call in ToolCalls)
+            {
+                if (string.IsNullOrEmpty(call.CallId) || existing.Contains(call.CallId))
+                    continue;
+
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                _tracked.Add(tracked);
+                added.Add(tracked);
+                existing.Add(call.CallId);
+            }
         }
+
+        foreach (var tracked in added)
+            NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
     }
 
     /// <summary>Restores tracked rows from a persisted tool-state snapshot (no status events).</summary>
@@ -282,17 +423,20 @@ public sealed class DysonAgentTurn
     {
         ArgumentNullException.ThrowIfNull(trackedRows);
 
-        _tracked.Clear();
         var byId = ToolCalls.ToDictionary(c => c.CallId, StringComparer.Ordinal);
-        foreach (var row in trackedRows)
+        lock (_trackedGate)
         {
-            if (!byId.TryGetValue(row.CallId, out var call))
-                continue;
+            _tracked.Clear();
+            foreach (var row in trackedRows)
+            {
+                if (!byId.TryGetValue(row.CallId, out var call))
+                    continue;
 
-            var tracked = new DysonTrackedToolCall { Call = call };
-            tracked.Attach(this);
-            tracked.RestoreState(row.Status, row.Result);
-            _tracked.Add(tracked);
+                var tracked = new DysonTrackedToolCall { Call = call };
+                tracked.Attach(this);
+                tracked.RestoreState(row.Status, row.Result, row.StartedUtc);
+                _tracked.Add(tracked);
+            }
         }
     }
 
@@ -336,6 +480,20 @@ public sealed class DysonAgentTurn
 
         _contextFiles.Clear();
         _contextFiles.AddRange(files);
+    }
+
+    /// <summary>Replaces <see cref="ConversationActions"/> from a persisted snapshot.</summary>
+    public void RestoreConversationActions(IEnumerable<DysonConversationAction> actions)
+    {
+        ArgumentNullException.ThrowIfNull(actions);
+
+        _conversationActions.Clear();
+        foreach (var action in actions)
+        {
+            if (action is null)
+                continue;
+            _conversationActions.Add(action);
+        }
     }
 
     /// <summary>Appends a user-attached image for this turn (composer).</summary>
@@ -428,7 +586,131 @@ public sealed class DysonAgentTurn
     }
 
     /// <summary>
-    /// Drops multimodal payloads after the model has seen them (ack <see cref="DysonToolCallResult.Content"/> kept).
+    /// Validates, queues, and records a mid-turn user comment. Does not mutate
+    /// <see cref="Instruction"/> or <see cref="ReasoningText"/>.
+    /// </summary>
+    public VoidResult<string> EnqueueUserComment(string comment, string? marker = null)
+    {
+        if (string.IsNullOrWhiteSpace(comment))
+            return VoidResult<string>.AsError("Comment cannot be empty.");
+
+        var trimmed = comment.Trim();
+        if (trimmed.Length > MaxUserCommentLength)
+            return VoidResult<string>.AsError($"Comment exceeds the {MaxUserCommentLength} character limit.");
+
+        var storedMarker = string.IsNullOrWhiteSpace(marker) ? null : marker.Trim();
+
+        // Queue + segment under one gate so a concurrent drain always finds the segment to stamp.
+        lock (_reasoningLogGate)
+        {
+            // Closed: caller (PromptOrInjectAsync) falls back to a queued new prompt turn.
+            if (_commentIntakeClosed)
+                return VoidResult<string>.AsError(CommentIntakeClosedError);
+
+            _pendingUserComments.Enqueue(trimmed);
+            var roundIndex = _reasoningLog.Count > 0 ? _reasoningLog[^1].RoundIndex : 0;
+            _reasoningLog.Add(new DysonReasoningSegment(
+                DysonReasoningSegmentKind.UserComment,
+                trimmed,
+                roundIndex,
+                Marker: storedMarker));
+        }
+
+        FlushAssistantTextChanged();
+        return VoidResult<string>.Success;
+    }
+
+    /// <summary>
+    /// Records a delivered <see cref="DysonReasoningSegmentKind.HarnessNotice"/> anchored at the current
+    /// <see cref="ToolCalls"/> count (callers append at a round start). Never queues and never keeps intake open.
+    /// </summary>
+    public void AppendHarnessNotice(string marker, string text)
+    {
+        lock (_reasoningLogGate)
+        {
+            var roundIndex = _reasoningLog.Count > 0 ? _reasoningLog[^1].RoundIndex : 0;
+            _reasoningLog.Add(new DysonReasoningSegment(
+                DysonReasoningSegmentKind.HarnessNotice,
+                text,
+                roundIndex,
+                DeliveredAfterToolCalls: ToolCalls.Count,
+                Marker: marker));
+        }
+
+        FlushAssistantTextChanged();
+    }
+
+    /// <summary>
+    /// Drains the in-memory comment queue and stamps each drained UserComment segment with
+    /// <see cref="DysonReasoningSegment.DeliveredAfterToolCalls"/> = current
+    /// <see cref="ToolCalls"/> count (the tool loop drains at a round start, so this is a round
+    /// boundary). ReasoningLog segments remain; transcripts replay them at that anchor.
+    /// </summary>
+    public string[] TryDequeueUserComments()
+    {
+        lock (_reasoningLogGate)
+        {
+            if (_pendingUserComments.IsEmpty)
+                return [];
+
+            var drained = new List<string>();
+            while (_pendingUserComments.TryDequeue(out var comment))
+                drained.Add(comment);
+
+            // FIFO queue and log append order match (both under this gate): stamp the oldest
+            // undelivered UserComment segments, one per drained comment.
+            var anchor = ToolCalls.Count;
+            var toStamp = drained.Count;
+            for (var i = 0; i < _reasoningLog.Count && toStamp > 0; i++)
+            {
+                var segment = _reasoningLog[i];
+                if (segment.Kind != DysonReasoningSegmentKind.UserComment
+                    || segment.DeliveredAfterToolCalls is not null)
+                    continue;
+
+                _reasoningLog[i] = segment with { DeliveredAfterToolCalls = anchor };
+                toStamp--;
+            }
+
+            return [.. drained];
+        }
+    }
+
+    /// <summary>True when at least one injected comment is still waiting to drain into the tool loop.</summary>
+    public bool HasPendingUserComments => !_pendingUserComments.IsEmpty;
+
+    /// <summary>
+    /// Closes comment intake before the turn finalizes, atomically with the pending check:
+    /// false (intake stays open) when a comment is still pending, so the loop runs another round
+    /// to deliver it. After a true return every <see cref="EnqueueUserComment"/> fails with
+    /// <see cref="CommentIntakeClosedError"/>.
+    /// </summary>
+    public bool TryCloseCommentIntake()
+    {
+        lock (_reasoningLogGate)
+        {
+            if (!_pendingUserComments.IsEmpty)
+                return false;
+
+            _commentIntakeClosed = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Unconditional close when the prompt ends any other way (end-turn tool, error, cancel).
+    /// Accepted-but-undelivered comments stay in <see cref="ReasoningLog"/> with a null anchor
+    /// and replay after the turn's tools in later requests.
+    /// </summary>
+    public void CloseCommentIntake()
+    {
+        lock (_reasoningLogGate)
+            _commentIntakeClosed = true;
+    }
+
+    /// <summary>
+    /// After the model has seen them: keep slim RemoteUrl image attachments (JPEG bytes dropped),
+    /// otherwise drop the attachment (ack <see cref="DysonToolCallResult.Content"/> kept).
     /// </summary>
     public void ClearBinaryAttachments()
     {
@@ -463,13 +745,13 @@ public sealed class DysonAgentTurn
         }
 
         foreach (var result in results)
-            ResponseLog.Enqueue(result.WithoutBinaryAttachment());
+            ResponseLog.Enqueue(result.ForPersistence());
 
         foreach (var tracked in _tracked)
         {
             if (tracked.Result?.BinaryAttachment is null)
                 continue;
-            tracked.ReplaceResult(tracked.Result.WithoutBinaryAttachment());
+            tracked.ReplaceResult(tracked.Result.ForPersistence());
         }
     }
 
@@ -519,7 +801,8 @@ public sealed class DysonAgentTurn
             {
                 var tracked = new DysonTrackedToolCall { Call = call };
                 tracked.Attach(this);
-                _tracked.Add(tracked);
+                lock (_trackedGate)
+                    _tracked.Add(tracked);
                 trackedIds.Add(call.CallId);
                 NotifyStatusChanged(tracked, DysonToolCallStatus.Queued);
 
@@ -599,7 +882,8 @@ public sealed class DysonAgentTurn
     /// <summary>
     /// End streaming after <see cref="AssistantText"/> has been set.
     /// Clears preview and raises one change so UI can hand off to Markdig.
-    /// Also drops one-shot multimodal attachments once the turn has assistant output.
+    /// Image attachments with a RemoteUrl stay slim (bytes dropped); others are cleared
+    /// (legacy one-shot vision) once the turn has assistant output.
     /// </summary>
     public void FinishStreaming()
     {

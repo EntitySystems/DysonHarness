@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace DysonHarness;
@@ -9,6 +10,18 @@ public sealed class DysonTurnToolState
     public List<DysonToolCall> ToolCalls { get; set; } = [];
     public List<DysonPersistedTrackedToolCall> Tracked { get; set; } = [];
     public List<DysonToolCallResult> ResponseLog { get; set; } = [];
+
+    /// <summary>Per-round call counts. Omitted on old rows.</summary>
+    public List<int> ToolRoundCallCounts { get; set; } = [];
+
+    /// <summary>Raw reasoning items per tool round, index-aligned with <see cref="ToolRoundCallCounts"/>. Null when none.</summary>
+    public List<List<JsonObject>?>? ToolRoundReasoningItems { get; set; }
+
+    /// <summary>Raw reasoning items of the final no-tool round. Null when none.</summary>
+    public List<JsonObject>? FinalReasoningItems { get; set; }
+
+    /// <summary>ReasoningSourceTag that produced the reasoning items (null = none stored or an older row).</summary>
+    public string? ReasoningItemsSource { get; set; }
 }
 
 public sealed class DysonPersistedTrackedToolCall
@@ -16,6 +29,9 @@ public sealed class DysonPersistedTrackedToolCall
     public required string CallId { get; init; }
     public DysonToolCallStatus Status { get; init; }
     public DysonToolCallResult? Result { get; init; }
+
+    /// <summary>UTC time the call went Working. Null on older rows.</summary>
+    public DateTime? StartedUtc { get; init; }
 }
 
 public static class DysonTurnToolStateSerializer
@@ -46,7 +62,7 @@ public static class DysonTurnToolStateSerializer
     {
         ArgumentNullException.ThrowIfNull(turn);
 
-        // Completed turns: drop BinaryAttachment so SQLite stays small (ack JSON remains).
+        // Completed turns: slim RemoteUrl images (drop JPEG bytes) or strip the attachment (legacy).
         var stripAttachments = !string.IsNullOrEmpty(turn.AssistantText);
         if (stripAttachments)
             turn.ClearBinaryAttachments();
@@ -60,19 +76,34 @@ public static class DysonTurnToolStateSerializer
                 {
                     CallId = t.Call.CallId,
                     Status = t.Status,
+                    StartedUtc = t.StartedUtc,
                     Result = t.Result is null
                         ? null
                         : stripAttachments
-                            ? t.Result.WithoutBinaryAttachment()
+                            ? t.Result.ForPersistence()
                             : t.Result,
                 }),
             ],
             ResponseLog =
             [
                 .. turn.ResponseLog.Select(r =>
-                    stripAttachments ? r.WithoutBinaryAttachment() : r),
+                    stripAttachments ? r.ForPersistence() : r),
             ],
+            ToolRoundCallCounts = [.. turn.ToolRoundCallCounts],
         };
+
+        if (turn.ToolRoundReasoningItems.Any(items => items is { Count: > 0 }))
+        {
+            state.ToolRoundReasoningItems =
+            [
+                .. turn.ToolRoundReasoningItems.Select(items => items is { Count: > 0 } ? items.ToList() : null),
+            ];
+        }
+
+        if (turn.FinalReasoningItems is { Count: > 0 } final)
+            state.FinalReasoningItems = [.. final];
+        if (state.ToolRoundReasoningItems is not null || state.FinalReasoningItems is not null)
+            state.ReasoningItemsSource = turn.ReasoningItemsSource;
 
         return Serialize(state);
     }
@@ -84,6 +115,14 @@ public static class DysonTurnToolStateSerializer
         var state = Deserialize(toolStateJson);
         turn.ToolCalls.Clear();
         turn.ToolCalls.AddRange(state.ToolCalls);
+        turn.ToolRoundCallCounts.Clear();
+        if (state.ToolRoundCallCounts is { Count: > 0 })
+            turn.ToolRoundCallCounts.AddRange(state.ToolRoundCallCounts);
+        turn.ToolRoundReasoningItems.Clear();
+        if (state.ToolRoundReasoningItems is { Count: > 0 })
+            turn.ToolRoundReasoningItems.AddRange(state.ToolRoundReasoningItems);
+        turn.FinalReasoningItems = state.FinalReasoningItems is { Count: > 0 } ? state.FinalReasoningItems : null;
+        turn.ReasoningItemsSource = state.ReasoningItemsSource;
         turn.RestoreTrackedCalls(state.Tracked);
         turn.RestoreResponseLog(state.ResponseLog);
     }
@@ -97,6 +136,7 @@ public static class DysonTurnToolStateSerializer
             {
                 CallId = tracked.CallId,
                 Status = tracked.Status,
+                StartedUtc = tracked.StartedUtc,
                 Result = tracked.Result is null ? null : SanitizeResult(tracked.Result),
             }),
         ];

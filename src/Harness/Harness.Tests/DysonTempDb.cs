@@ -86,6 +86,44 @@ internal static class DysonTempDb
         IDysonSubjectContext? subject = null) =>
         new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
 
+    public static DysonPlanRepository Plans(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonMetaScratchFileRepository ScratchFiles(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonMetaSubagentReportRepository SubagentReports(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonVoiceSidecarMemoryRepository VoiceSidecarMemories(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonPendingUserQuestionRepository PendingUserQuestions(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonFileChangeRepository FileChanges(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null,
+        int? retainPerRoot = null) =>
+        retainPerRoot is { } n
+            ? new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance, n)
+            : new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonSessionSecretRepository SessionSecrets(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
     public static DysonWorkDirectoryConfigurationRepository WorkDirectoryConfigurations(
         DysonDbAccessor accessor,
         IDysonSubjectContext? subject = null) =>
@@ -110,6 +148,34 @@ internal static class DysonTempDb
         DysonDbAccessor accessor,
         IDysonSubjectContext? subject = null) =>
         new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonSpeechModelRepository Speech(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonRemoteDeviceRepository RemoteDevices(
+        DysonDbAccessor accessor,
+        IDysonSubjectContext? subject = null) =>
+        new(accessor, subject ?? DysonFixedLocalSubjectContext.Instance);
+
+    public static DysonRemotePeerRepository RemotePeers(DysonDbAccessor accessor) => new(accessor);
+
+    /// <summary>
+    /// A Meta Agent session row with only the columns every migrated schema has, for migration-upgrade tests
+    /// (an EF insert would name columns the old schema lacks). Guid/DateTime in EF's SQLite TEXT formats.
+    /// </summary>
+    public static Task<int> InsertOldSessionRowAsync(DysonDbContext db, Guid sessionId)
+    {
+        var now = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFF", System.Globalization.CultureInfo.InvariantCulture);
+        return db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO sessions (Id, SubjectId, RuntimeId, AgentMode, McpAccessMode, Status, SystemPromptSnapshot, "
+            + "WorktreeEnabled, CreatedUtc, UpdatedUtc, LastActivityUtc) VALUES ({0}, {1}, 1, {2}, 0, 0, 'old', 0, {3}, {3}, {3})",
+            sessionId.ToString().ToUpperInvariant(),
+            DysonSubjects.Local,
+            DysonAgentModes.MetaAgent,
+            now);
+    }
 
     private sealed class DelegateDbContextFactory(DbContextOptions<DysonDbContext> options)
         : IDbContextFactory<DysonDbContext>

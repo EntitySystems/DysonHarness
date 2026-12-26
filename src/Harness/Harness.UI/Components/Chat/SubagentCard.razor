@@ -1,7 +1,9 @@
 @namespace Harness.UI.Components.Chat
 @using DysonHarness
-@using Harness.UI.Demo
+@using Harness.UI.UiHost
 @implements IDisposable
+@using Harness.UI.Components.Meta
+@using Harness.UI.Components.Meta.Agents
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
 
@@ -10,12 +12,24 @@
     var icon = ResolveModeIcon(_state?.AgentMode);
     <button type="button"
             class="subagent-card"
+            data-status="@(_state?.Status)"
+            data-running="@(_state?.IsRunning == true ? "true" : null)"
             title="@CardAccessibleName"
             aria-label="@CardAccessibleName"
-            @onclick="NavigateAsync">
-        <span class="subagent-card__icon @icon.ColorClass"
-              style="--subagent-mode-icon: url('@icon.Url')"
-              aria-hidden="true"></span>
+            @onclick="NavigateAsync"
+            @oncontextmenu="OpenMenu"
+            @oncontextmenu:preventDefault="true"
+            @oncontextmenu:stopPropagation="true"
+            @onkeydown="OnKeyDown">
+        <span class="subagent-card__tile" aria-hidden="true">
+            <span class="subagent-card__icon @icon.ColorClass"
+                  style="--subagent-mode-icon: url('@icon.Url')"
+                  aria-hidden="true"></span>
+            @if (_state is not null)
+            {
+                <AgentStatusBadge Cue="DysonAgentCardText.Cue(_state.Status, _state.IsRunning)" />
+            }
+        </span>
         <div class="subagent-card__text">
             <div class="subagent-card__title">
                 <span class="subagent-card__name">@(_state?.Title ?? "Subagent")</span>
@@ -38,6 +52,7 @@
             <span class="subagent-card__spinner" aria-hidden="true"></span>
         }
     </button>
+    <MetaRosterContextMenu @ref="_menu" />
 }
 
 @code {
@@ -49,6 +64,7 @@
     private DysonSubagentCardState? _state;
     private Guid? _boundPersistenceId;
     private IDisposable? _sub;
+    private MetaRosterContextMenu? _menu;
 
     private string CardAccessibleName
     {
@@ -87,6 +103,7 @@
         var scope = DysonBusScopes.Session(PersistenceId);
         IDisposable? activity = null;
         IDisposable? status = null;
+        IDisposable? model = null;
 
         var activitySub = Bus.Subscribe<DysonSubagentActivityChangedEvent>(scope, OnActivity);
         if (activitySub.IsSuccess)
@@ -96,10 +113,14 @@
         if (statusSub.IsSuccess)
             status = statusSub.Value;
 
-        if (activity is null && status is null)
+        var modelSub = Bus.Subscribe<DysonSubagentModelChangedEvent>(scope, OnModel);
+        if (modelSub.IsSuccess)
+            model = modelSub.Value;
+
+        if (activity is null && status is null && model is null)
             return;
 
-        _sub = new CompositeDisposable(activity, status);
+        _sub = new CompositeDisposable(activity, status, model);
     }
 
     private void OnActivity(DysonSubagentActivityChangedEvent evt) => _ = InvokeAsync(() =>
@@ -117,7 +138,7 @@
             RuntimeId = evt.RuntimeId,
             Title = evt.Title,
             LatestTurnStepTitle = evt.LatestTurnStepTitle,
-            ModelLabel = _state.ModelLabel,
+            ModelLabel = Host.GetSubagentCardState(PersistenceId)?.ModelLabel ?? _state.ModelLabel,
             AgentMode = _state.AgentMode,
             IsRunning = evt.IsRunning,
             Status = _state.Status,
@@ -140,11 +161,19 @@
             RuntimeId = evt.RuntimeId,
             Title = _state.Title,
             LatestTurnStepTitle = _state.LatestTurnStepTitle,
-            ModelLabel = _state.ModelLabel,
+            ModelLabel = Host.GetSubagentCardState(PersistenceId)?.ModelLabel ?? _state.ModelLabel,
             AgentMode = _state.AgentMode,
             IsRunning = evt.IsRunning,
             Status = evt.Status,
         };
+        StateHasChanged();
+    });
+
+    private void OnModel(DysonSubagentModelChangedEvent evt) => _ = InvokeAsync(() =>
+    {
+        if (evt.PersistenceId != PersistenceId)
+            return;
+        RefreshState();
         StateHasChanged();
     });
 
@@ -157,7 +186,32 @@
         await AfterNavigate.InvokeAsync();
     }
 
-    private static (string Url, string ColorClass) ResolveModeIcon(string? agentMode)
+    private void OpenMenu(MouseEventArgs e) => ShowMenu(e.ClientX, e.ClientY);
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key is "ContextMenu" || (e.ShiftKey && e.Key == "F10"))
+            ShowMenu(0, 0);
+    }
+
+    private void ShowMenu(double x, double y)
+    {
+        if (_menu is null || _state is null || PersistenceId == Guid.Empty)
+            return;
+
+        var report = Host.GetSubagentLastReport(PersistenceId);
+        var id = PersistenceId;
+        _menu.Open(
+            x,
+            y,
+            DysonSubagentHostLogic.CanViewReport(report),
+            DysonSubagentHostLogic.CanCancelExecution(_state.Status),
+            report,
+            _state.Title,
+            () => Host.StopRosterAgentAsync(id));
+    }
+
+    internal static (string Url, string ColorClass) ResolveModeIcon(string? agentMode)
     {
         if (string.IsNullOrWhiteSpace(agentMode))
             return ("icons/agent-modes/custom.svg", "subagent-card__icon--other");
@@ -188,21 +242,12 @@
 
     public void Dispose() => DisposeSubscriptions();
 
-    private sealed class CompositeDisposable : IDisposable
+    private sealed class CompositeDisposable(params IDisposable?[] items) : IDisposable
     {
-        private readonly IDisposable? _first;
-        private readonly IDisposable? _second;
-
-        public CompositeDisposable(IDisposable? first, IDisposable? second)
-        {
-            _first = first;
-            _second = second;
-        }
-
         public void Dispose()
         {
-            _first?.Dispose();
-            _second?.Dispose();
+            foreach (var item in items)
+                item?.Dispose();
         }
     }
 }

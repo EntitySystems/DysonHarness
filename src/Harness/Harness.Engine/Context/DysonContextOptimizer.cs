@@ -16,20 +16,25 @@ public sealed class DysonContextOptimizer
     private const int MaxParamValueChars = 64;
     private const int MaxResultSummaryChars = 120;
 
+    // Posting tools return the DisplayInfo turnId that a user comment resolves against; keep it whole in compact lines.
+    private const int MaxPostResultSummaryChars = 240;
+
     public int MaxTurnsBeforeOptimize { get; init; } = DefaultMaxTurnsBeforeOptimize;
     public int MaxUnoptimizedTokens { get; init; } = DefaultMaxUnoptimizedTokens;
     public int KeepRecentTurns { get; init; } = DefaultKeepRecentTurns;
 
     /// <summary>
-    /// True when transcript has at least <see cref="MaxTurnsBeforeOptimize"/> turns,
-    /// or unoptimized (eligible) tool/response text exceeds <see cref="MaxUnoptimizedTokens"/>.
+    /// True when not-yet-optimized turns outside the keep window reach
+    /// <see cref="MaxTurnsBeforeOptimize"/>, or that same eligible text exceeds
+    /// <see cref="MaxUnoptimizedTokens"/>. A later prompt does not fire until another full batch
+    /// is outside the window or the token cap is crossed.
     /// </summary>
     public bool ShouldOptimize(IReadOnlyList<DysonAgentTurn> turns, IDysonTokenCounter tokens)
     {
         ArgumentNullException.ThrowIfNull(turns);
         ArgumentNullException.ThrowIfNull(tokens);
 
-        if (turns.Count >= MaxTurnsBeforeOptimize)
+        if (CountEligibleUnoptimized(turns) >= MaxTurnsBeforeOptimize)
             return true;
 
         var unoptimizedText = BuildUnoptimizedEligibleText(turns);
@@ -72,7 +77,7 @@ public sealed class DysonContextOptimizer
         ArgumentNullException.ThrowIfNull(result);
 
         var paramSummary = FormatParams(call.ArgumentsJson);
-        var resultSummary = FormatResultSummary(result);
+        var resultSummary = FormatResultSummary(result, IsPostingTool(call.ToolName) ? MaxPostResultSummaryChars : MaxResultSummaryChars);
         return $"[compact] {call.ToolName} params: {paramSummary} || result: {resultSummary}";
     }
 
@@ -113,6 +118,22 @@ public sealed class DysonContextOptimizer
     {
         var keep = Math.Max(0, KeepRecentTurns);
         return Math.Max(0, turnCount - keep);
+    }
+
+    private int CountEligibleUnoptimized(IReadOnlyList<DysonAgentTurn> turns)
+    {
+        var compactUntil = GetCompactUntilExclusive(turns.Count);
+        var count = 0;
+        for (var i = 0; i < compactUntil; i++)
+        {
+            var turn = turns[i];
+            if (turn.IsExcludedFromContext || turn.ToolHistoryOptimized)
+                continue;
+
+            count++;
+        }
+
+        return count;
     }
 
     private string BuildUnoptimizedEligibleText(IReadOnlyList<DysonAgentTurn> turns)
@@ -238,13 +259,16 @@ public sealed class DysonContextOptimizer
         }
     }
 
-    private static string FormatResultSummary(DysonToolCallResult result)
+    private static bool IsPostingTool(string? toolName) =>
+        toolName is "PostConversationMessage" or "PostUserQuestion" or "RenderA2ui" or "ActualizeA2UISurface";
+
+    private static string FormatResultSummary(DysonToolCallResult result, int maxChars = MaxResultSummaryChars)
     {
         var content = result.Content ?? "";
         if (result.IsError)
         {
             var err = FirstLine(content);
-            return $"error: {Truncate(err, MaxResultSummaryChars)} ({content.Length} chars)";
+            return $"error: {Truncate(err, maxChars)} ({content.Length} chars)";
         }
 
         if (content.Length == 0)
@@ -255,10 +279,10 @@ public sealed class DysonContextOptimizer
         }
 
         var line = FirstLine(content);
-        if (content.Length <= MaxResultSummaryChars && line == content)
+        if (content.Length <= maxChars && line == content)
             return content;
 
-        return $"{Truncate(line, MaxResultSummaryChars)} ({content.Length} chars)";
+        return $"{Truncate(line, maxChars)} ({content.Length} chars)";
     }
 
     private static string FirstLine(string text)

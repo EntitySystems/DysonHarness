@@ -1,83 +1,125 @@
 @namespace Harness.UI.Components.Files
-@using Harness.UI.Demo
+@using DysonHarness
+@using Harness.UI.UiHost
 @using Harness.UI.Markdown
+@using Harness.UI.Components.Shared
 @using Microsoft.AspNetCore.Components.Web
 @implements IDisposable
 @inject DysonUiHost Host
 @inject DysonMessageBus Bus
+@inject IJSRuntime Js
 
-@if (Host.FileViewer is { } viewer)
-{
-    <div class="file-viewer-modal-backdrop"
-         @onclick="Close"
+<DysonTransition TItem="DysonFileViewerState" Item="Host.FileViewer" ExitMs="140" RestoreFocus="true" OnEntered="FocusBackdropAsync" Context="ctx">
+    @{ var viewer = ctx.Item; }
+    <div class="file-viewer-modal-backdrop dyson-fade-scale @ctx.StateClass"
+         tabindex="-1"
+         @ref="_backdropEl"
+         @onclick="() => { if (!ctx.IsExiting) Close(); }"
          @onkeydown="OnBackdropKeyDown">
-        <div class="file-viewer-modal @(viewer.IsPdf ? "file-viewer-modal--pdf" : viewer.IsImage ? "file-viewer-modal--image" : null)"
+        <div class="file-viewer-modal @(viewer.IsPdf || viewer.IsTextPreview || viewer.IsZip ? "file-viewer-modal--pdf" : viewer.IsImage || viewer.IsVideo ? "file-viewer-modal--image" : null)"
              role="dialog"
              aria-modal="true"
              aria-labelledby="file-viewer-modal-title"
-             @onclick:stopPropagation="true"
-             @onkeydown="OnModalKeyDown">
+             @onclick:stopPropagation="true">
             <div class="file-viewer-modal__header">
                 <div class="file-viewer-modal__titles">
-                    <h3 id="file-viewer-modal-title">@viewer.Title</h3>
+                    <h3 id="file-viewer-modal-title">
+                        @if (DysonMetaPlanDisplayPath.TryParse(viewer.RelativePath, out var planId))
+                        {
+                            <span class="file-viewer-modal__plan-id mono" title="Plan @planId" aria-hidden="true">#@planId</span>
+                        }
+                        @viewer.Title
+                    </h3>
                     <div class="file-viewer-modal__path mono">@viewer.RelativePath</div>
                 </div>
                 <div class="file-viewer-modal__actions">
-                    @if (CanOpenInDefaultEditor(viewer))
+                    @if (viewer.CanOpenInDefaultEditor)
                     {
                         <button type="button"
                                 class="btn btn-ghost file-viewer-modal__open-editor"
                                 title="Open in default editor"
-                                @onclick="OpenInDefaultEditor">
+                                @onclick="() => ctx.IsExiting ? Task.CompletedTask : OpenInDefaultEditorAsync()">
                             Open in default editor
                         </button>
                     }
                     <button type="button"
                             class="btn btn-ghost file-viewer-modal__close"
-                            @onclick="Close"
+                            @onclick="() => { if (!ctx.IsExiting) Close(); }"
                             aria-label="Close">×</button>
                 </div>
             </div>
 
             <div class="file-viewer-modal__body">
-                @if (_comments.Count > 0)
-                {
-                    <div class="file-viewer-comments">
-                        <div class="file-viewer-comments__heading">Comments (@_comments.Count)</div>
-                        <ul class="file-viewer-comments__list">
-                            @foreach (var comment in _comments)
-                            {
-                                <li class="file-viewer-comments__row">
-                                    <div class="file-viewer-comments__excerpt mono">@comment.Excerpt</div>
-                                    <div class="file-viewer-comments__text">@comment.Text</div>
-                                    <div class="file-viewer-comments__actions">
-                                        <button type="button"
-                                                class="file-viewer-comments__edit"
-                                                title="Edit comment"
-                                                aria-label="Edit comment"
-                                                @onclick="@(() => OpenEdit(comment))">✎</button>
-                                        <button type="button"
-                                                class="file-viewer-comments__delete"
-                                                title="Delete comment"
-                                                aria-label="Delete comment"
-                                                @onclick="@(() => DeleteComment(comment))">×</button>
-                                    </div>
-                                </li>
-                            }
-                        </ul>
-                        <button type="button"
-                                class="btn btn-primary file-viewer-comments__submit"
-                                disabled="@(_submitting || _comments.Count == 0)"
-                                @onclick="SubmitCommentsAsync">
-                            Submit comments
-                        </button>
-                    </div>
-                }
+                @* Shared dock, bottom-left of the content area. Hidden (inert) at zero comments. *@
+                <div class="file-viewer-dock">
+                    <PendingCommentsDock Items="PendingViews()"
+                                         Sending="_submitting"
+                                         Error="@_submitError"
+                                         OnEdit="OpenEditById"
+                                         OnRemove="DeleteCommentById"
+                                         OnDiscardAll="DiscardAll"
+                                         OnSend="@(() => ctx.IsExiting ? Task.CompletedTask : SubmitCommentsAsync())" />
+                </div>
 
-                <div class="file-viewer-modal__content @(viewer.IsPdf ? "file-viewer-modal__content--pdf" : viewer.IsImage ? "file-viewer-modal__content--image" : null)">
+                <div @ref="_contentEl"
+                     @onmouseup="ReadSelectionAsync"
+                     @onkeyup="OnContentKeyUpAsync"
+                     class="file-viewer-modal__content @(viewer.IsPdf || viewer.IsTextPreview ? "file-viewer-modal__content--pdf" : viewer.IsImage || viewer.IsVideo ? "file-viewer-modal__content--image" : null) @(_comments.Count > 0 ? "has-dock" : null)">
                     @if (!string.IsNullOrEmpty(viewer.Error))
                     {
                         <div class="error-banner">@viewer.Error</div>
+                    }
+                    else if (viewer.IsLoading)
+                    {
+                        <div class="file-viewer-modal__loading" aria-busy="true">
+                            <span class="turn-block__spinner" aria-hidden="true"></span>
+                        </div>
+                    }
+                    else if (viewer.IsZip)
+                    {
+                        var zipRows = ZipRows(viewer.ZipEntries);
+                        <div class="file-viewer-zip">
+                            @if (_zipError is not null)
+                            {
+                                <div class="error-banner">@_zipError</div>
+                            }
+                            <div class="file-viewer-zip__crumbs mono">
+                                <button type="button" class="file-viewer-zip__crumb" disabled="@_zipBusy"
+                                        @onclick="@(() => _zipFolder = "")">@viewer.Title</button>
+                                @{ var crumbPath = ""; }
+                                @foreach (var segment in _zipFolder.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                                {
+                                    crumbPath = crumbPath.Length == 0 ? segment : crumbPath + "/" + segment;
+                                    var target = crumbPath;
+                                    <span aria-hidden="true">/</span>
+                                    <button type="button" class="file-viewer-zip__crumb" disabled="@_zipBusy"
+                                            @onclick="@(() => _zipFolder = target)">@segment</button>
+                                }
+                            </div>
+                            @if (_zipFolder.Length > 0)
+                            {
+                                <button type="button" class="file-viewer-zip__row file-viewer-zip__up" disabled="@_zipBusy"
+                                        @onclick="@(() => _zipFolder = DysonZipArchives.ParentFolder(_zipFolder))">↑ Up</button>
+                            }
+                            @foreach (var entry in zipRows.Take(MaxZipRows))
+                            {
+                                var row = entry;
+                                <button type="button" class="file-viewer-zip__row" disabled="@_zipBusy"
+                                        @onclick="@(() => OpenZipRowAsync(row))">
+                                    <span class="file-viewer-zip__name">@(row.IsDirectory ? row.Name + "/" : row.Name)</span>
+                                    <span class="file-viewer-zip__size mono">@(row.IsDirectory ? null : FormatZipSize(row.Length))</span>
+                                    <span class="file-viewer-zip__date mono">@(row.LastWriteTime?.LocalDateTime.ToString("yyyy-MM-dd HH:mm"))</span>
+                                </button>
+                            }
+                            @if (zipRows.Count == 0)
+                            {
+                                <div class="file-viewer-zip__empty">Empty folder</div>
+                            }
+                            else if (zipRows.Count > MaxZipRows)
+                            {
+                                <div class="file-viewer-zip__empty">@((zipRows.Count - MaxZipRows).ToString("N0")) more…</div>
+                            }
+                        </div>
                     }
                     else if (viewer.IsPdf && !string.IsNullOrEmpty(viewer.PdfPreviewUrl))
                     {
@@ -92,29 +134,43 @@
                              src="@viewer.ImagePreviewUrl"
                              alt="@viewer.Title" />
                     }
-                    else if (viewer.IsMarkdown)
+                    else if ((viewer.IsAudio || viewer.IsVideo) && !string.IsNullOrEmpty(viewer.AudioPreviewUrl))
+                    {
+                        @* @key: a new file gets a fresh player; the old one is disposed (paused). *@
+                        <AudioPlayer @key="viewer.AudioPreviewUrl" Src="@viewer.AudioPreviewUrl" Title="@viewer.Title"
+                                     Video="viewer.IsVideo"
+                                     OnOpenExternal="@(viewer.CanOpenInDefaultEditor ? EventCallback.Factory.Create(this, OpenInDefaultEditorAsync) : default)" />
+                    }
+                    else if (viewer.IsTextPreview && !string.IsNullOrEmpty(viewer.TextPreviewUrl))
+                    {
+                        <iframe class="file-viewer-modal__pdf"
+                                title="@viewer.Title"
+                                src="@viewer.TextPreviewUrl"></iframe>
+                    }
+                    else if (viewer.IsMarkdown && !viewer.IsLoading && !viewer.IsTextPreview)
                     {
                         @* ponytail: selection is paragraph/heading/pre blocks only (split on blank lines), not AST-precise; upgrade to Markdig block walker when comments persist. *@
-                        var markdownBlocks = MarkdownBlocks(viewer.Content).ToArray();
+                        var markdownBlocks = viewer.MarkdownBlocks;
                         var markdownLastLine = CountLogicalSourceLines(viewer.Content);
                         var markdownGutters = BuildGitDiffGutters(viewer.GitDiffAnnotations, markdownLastLine);
                         <div class="file-viewer-modal__markdown turn-block__body">
-                            @for (var blockOrdinal = 0; blockOrdinal < markdownBlocks.Length; blockOrdinal++)
+                            @for (var blockOrdinal = 0; blockOrdinal < markdownBlocks.Count; blockOrdinal++)
                             {
-                                var (index, startLine, endLine, block) = markdownBlocks[blockOrdinal];
-                                var selected = _selectedBlock == index;
-                                var drafting = _draft is { } d && d.BlockIndex == index;
+                                var block = markdownBlocks[blockOrdinal];
+                                var selected = _selectedBlock == block.Index;
+                                var drafting = _draft is { } d && d.BlockIndex == block.Index;
                                 var deletionFrom = blockOrdinal == 0 ? 1 : markdownBlocks[blockOrdinal - 1].EndLine + 1;
-                                var deletionTo = blockOrdinal == markdownBlocks.Length - 1 ? markdownLastLine : endLine;
-                                var gutterClass = MarkdownGutterCssClass(markdownGutters, startLine, endLine, deletionFrom, deletionTo);
+                                var deletionTo = blockOrdinal == markdownBlocks.Count - 1 ? markdownLastLine : block.EndLine;
+                                var gutterClass = MarkdownGutterCssClass(markdownGutters, block.StartLine, block.EndLine, deletionFrom, deletionTo);
                                 <div class="file-viewer-block @(selected ? "is-selected" : null) @(drafting ? "is-drafting" : null) @gutterClass"
-                                     @onclick="@(() => SelectBlock(index))"
+                                     data-comment-key="file" data-start-line="@block.StartLine" data-end-line="@block.EndLine"
+                                     @onclick="@(() => SelectBlock(block.Index))"
                                      @onclick:stopPropagation="true">
-                                    @MarkdownRenderer.ToHtml(block)
+                                    @block.Html
                                     <button type="button"
                                             class="file-viewer-comment"
                                             title="Comment on this block"
-                                            @onclick="@(() => OpenDraft(index, block))"
+                                            @onclick="@(() => OpenDraft(block.Index, block.Source, block.StartLine, block.EndLine))"
                                             @onclick:stopPropagation="true">
                                         Comment
                                     </button>
@@ -134,13 +190,14 @@
                             highlightedLines = null;
 
                         var codeGutters = BuildGitDiffGutters(viewer.GitDiffAnnotations, codeLines.Length);
-                        <pre class="file-viewer-modal__code mono">@foreach (var (index, sourceLine, line) in codeLines)
+                        <pre class="file-viewer-modal__code mono" data-comment-key="file">@foreach (var (index, sourceLine, line) in codeLines)
 {
     var selected = _selectedBlock == index;
     var drafting = _draft is { } d && d.BlockIndex == index;
     var gutterClass = LineGutterCssClass(codeGutters, sourceLine);
     var highlightedLine = highlightedLines?[index];
     <code class="file-viewer-line @(selected ? "is-selected" : null) @(drafting ? "is-drafting" : null) @gutterClass"
+          data-line="@sourceLine"
           @onclick="@(() => SelectBlock(index))"
           @onclick:stopPropagation="true"><span class="file-viewer-line__content">@if (highlightedLine is not null)
 {
@@ -153,7 +210,7 @@ else
 <button type="button"
         class="file-viewer-comment"
         title="Comment on this line"
-        @onclick="@(() => OpenDraft(index, line))"
+        @onclick="@(() => OpenDraft(index, line, sourceLine, sourceLine))"
         @onclick:stopPropagation="true">Comment</button>
 @if (drafting)
 {
@@ -162,7 +219,29 @@ else
 </code>
 }</pre>
                     }
+                    @if (_selection is { } selection)
+                    {
+                        @* Floating Comment for a free text selection. mousedown is swallowed so the selection survives the click. *@
+                        <button type="button"
+                                class="file-viewer-selection-comment"
+                                style="top:@(selection.Top)px;left:@(selection.Left)px"
+                                @onmousedown:preventDefault="true"
+                                @onmousedown:stopPropagation="true"
+                                @onmouseup:stopPropagation="true"
+                                title="Comment on selection"
+                                aria-label="Comment on selection"
+                                @onclick="CommentSelection"
+                                @onclick:stopPropagation="true">Comment</button>
+                    }
                 </div>
+
+                @if (_draft is { BlockIndex: < 0 } selectionDraft)
+                {
+                    @* Selection comments have no block to hang the popup on, so it floats bottom-left of the body (above the dock). *@
+                    <div class="file-viewer-selection-popup">
+                        @RenderCommentPopup(selectionDraft)
+                    </div>
+                }
             </div>
 
             @if (viewer.Actions.Count > 0)
@@ -174,7 +253,7 @@ else
                         <button type="button"
                                 class="btn @(action.IsPrimary ? "btn-primary" : "btn-ghost") file-viewer-modal__footer-action"
                                 disabled="@_actionRunning"
-                                @onclick="@(() => RunActionAsync(action))">
+                                @onclick="@(() => ctx.IsExiting ? Task.CompletedTask : RunActionAsync(action))">
                             @if (showSpinner)
                             {
                                 <span class="turn-block__spinner" aria-hidden="true"></span>
@@ -186,10 +265,19 @@ else
             }
         </div>
     </div>
-}
+</DysonTransition>
 
 @code {
+    /// <summary>Sends the comments prompt instead of the host session (remote Meta page). Null: <c>Host.PromptOrInjectAsync</c>.</summary>
+    [Parameter] public Func<string, Task<VoidResult<string>>>? SendPrompt { get; set; }
+
     private int? _selectedBlock;
+    private ElementReference _backdropEl;
+    private ElementReference _contentEl;
+    private TextCommentSelection? _selection;
+    private DotNetObjectReference<FileViewerOverlay>? _self;
+    private bool _disposed;
+    private string? _submitError;
     private readonly List<FileComment> _comments = [];
     private CommentDraft? _draft;
     private ElementReference _draftTextarea;
@@ -197,12 +285,22 @@ else
     private bool _submitting;
     private bool _actionRunning;
     private DysonFileViewerAction? _runningAction;
+    private const int MaxZipRows = 2_000;
+    private string _zipFolder = "";
+    private bool _zipBusy;
+    private string? _zipError;
+    private IReadOnlyList<DysonZipEntry>? _zipRowsSource;
+    private string? _zipRowsFolder;
+    private IReadOnlyList<DysonZipEntry> _zipRows = [];
 
     private sealed class FileComment
     {
         public Guid Id { get; init; }
+        /// <summary>Block or line index; -1 for a free text selection.</summary>
         public int BlockIndex { get; init; }
         public string Excerpt { get; init; } = "";
+        public int? StartLine { get; init; }
+        public int? EndLine { get; init; }
         public string Text { get; set; } = "";
     }
 
@@ -211,14 +309,17 @@ else
         public Guid? EditingId { get; init; }
         public int BlockIndex { get; init; }
         public string Excerpt { get; init; } = "";
+        public int? StartLine { get; init; }
+        public int? EndLine { get; init; }
         public string Text { get; set; } = "";
     }
 
     private IDisposable? _hostSub;
+    private int _boundEpoch = -1;
 
     protected override void OnInitialized()
     {
-        var sub = Bus.Subscribe<DysonHostStateChangedEvent>(Host.BusScopeKey, OnHostChanged);
+        var sub = Bus.Subscribe<DysonFileViewerChangedEvent>(Host.BusScopeKey, OnFileViewerChanged);
         if (sub.IsSuccess)
             _hostSub = sub.Value;
     }
@@ -267,10 +368,14 @@ else
         </div>
     };
 
-    private void OnHostChanged(DysonHostStateChangedEvent evt)
+    private void OnFileViewerChanged(DysonFileViewerChangedEvent evt)
     {
-        if ((evt.Kind & DysonHostChangeKind.Overlay) == 0)
-            return;
+        if (evt.Viewer is null || evt.Epoch != _boundEpoch)
+        {
+            ClearViewerState();
+            _zipFolder = evt.Viewer?.ZipFolder ?? "";
+        }
+        _boundEpoch = evt.Viewer is null ? -1 : evt.Epoch;
         _ = InvokeAsync(StateHasChanged);
     }
 
@@ -278,12 +383,63 @@ else
     {
         _selectedBlock = null;
         _comments.Clear();
+        _selection = null;
+        _submitError = null;
         _draft = null;
         _focusDraft = false;
         _submitting = false;
         _actionRunning = false;
         _runningAction = null;
+        _zipFolder = "";
+        _zipBusy = false;
+        _zipError = null;
     }
+
+    // Walks the folder only when the archive entries or the folder change, not on every render.
+    private IReadOnlyList<DysonZipEntry> ZipRows(IReadOnlyList<DysonZipEntry> entries)
+    {
+        if (!ReferenceEquals(entries, _zipRowsSource) || _zipRowsFolder != _zipFolder)
+        {
+            _zipRows = DysonZipArchives.ListFolder(entries, _zipFolder);
+            _zipRowsSource = entries;
+            _zipRowsFolder = _zipFolder;
+        }
+
+        return _zipRows;
+    }
+
+    private async Task OpenZipRowAsync(DysonZipEntry row)
+    {
+        if (_zipBusy)
+            return;
+
+        _zipError = null;
+        if (row.IsDirectory)
+        {
+            _zipFolder = row.FullName;
+            return;
+        }
+
+        _zipBusy = true;
+        try
+        {
+            var opened = await Host.OpenZipEntryAsync(row.FullName);
+            if (opened.IsError)
+                _zipError = opened.Error;
+        }
+        finally
+        {
+            _zipBusy = false;
+        }
+    }
+
+    private static string FormatZipSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        < 1024L * 1024 * 1024 => $"{bytes / 1048576.0:0.#} MB",
+        _ => $"{bytes / 1073741824.0:0.#} GB",
+    };
 
     private void Close()
     {
@@ -309,16 +465,12 @@ else
         }
     }
 
-    private static bool CanOpenInDefaultEditor(DysonFileViewerState viewer) =>
-        !string.IsNullOrWhiteSpace(viewer.AbsolutePath)
-        && File.Exists(viewer.AbsolutePath);
-
-    private void OpenInDefaultEditor()
+    private async Task OpenInDefaultEditorAsync()
     {
-        if (Host.FileViewer is not { AbsolutePath: { } path } || !File.Exists(path))
-            return;
-
-        Host.OpenFileInDefaultEditor(path);
+        // The host re-classifies at click time: executables are revealed, never launched.
+        var opened = await Host.OpenViewerFileExternallyAsync();
+        if (opened.IsError)
+            Host.ReportError(opened.Error);
     }
 
     private void SelectBlock(int index)
@@ -336,13 +488,16 @@ else
         _selectedBlock = index;
     }
 
-    private void OpenDraft(int blockIndex, string blockOrLine)
+    private void OpenDraft(int blockIndex, string blockOrLine, int? startLine, int? endLine)
     {
-        _selectedBlock = blockIndex;
+        _selectedBlock = blockIndex < 0 ? null : blockIndex;
+        _selection = null;
         _draft = new CommentDraft
         {
             BlockIndex = blockIndex,
             Excerpt = DysonFileViewerComments.FormatExcerpt(blockOrLine),
+            StartLine = startLine,
+            EndLine = endLine,
             Text = "",
         };
         _focusDraft = true;
@@ -350,15 +505,83 @@ else
 
     private void OpenEdit(FileComment comment)
     {
-        _selectedBlock = comment.BlockIndex;
+        _selectedBlock = comment.BlockIndex < 0 ? null : comment.BlockIndex;
         _draft = new CommentDraft
         {
             EditingId = comment.Id,
             BlockIndex = comment.BlockIndex,
             Excerpt = comment.Excerpt,
+            StartLine = comment.StartLine,
+            EndLine = comment.EndLine,
             Text = comment.Text,
         };
         _focusDraft = true;
+    }
+
+    private IReadOnlyList<PendingCommentView> PendingViews() =>
+        _comments.Select(c => new PendingCommentView(c.Id, LineLabel(c), null, c.Excerpt, c.Text)).ToArray();
+
+    private static string LineLabel(FileComment c) => c.StartLine is { } a
+        ? (c.EndLine is { } b && b != a ? $"Lines {a}-{b}" : $"Line {a}")
+        : "Block";
+
+    private void OpenEditById(Guid id)
+    {
+        if (_submitting)
+            return;
+
+        var comment = _comments.FirstOrDefault(c => c.Id == id);
+        if (comment is not null)
+            OpenEdit(comment);
+    }
+
+    private void DeleteCommentById(Guid id)
+    {
+        if (_submitting)
+            return;
+
+        var comment = _comments.FirstOrDefault(c => c.Id == id);
+        if (comment is not null)
+            DeleteComment(comment);
+    }
+
+    private void DiscardAll()
+    {
+        if (_submitting)
+            return;
+
+        _comments.Clear();
+        _submitError = null;
+        CancelDraft();
+    }
+
+    // Selection reads are async JS interop with a 2 s cap (DysonCircuitJs): a slow or lost call just shows no button.
+    private async Task ReadSelectionAsync()
+    {
+        _selection = await TextCommentJs.ReadAsync(Js, _contentEl);
+        if (_selection is not null && !_disposed)
+            await TextCommentJs.WatchAsync(Js, _contentEl, _self ??= DotNetObjectReference.Create(this));
+    }
+
+    /// <summary>Called by <c>dysonTextComment.watch</c> when the watched selection (<paramref name="text"/>) was collapsed, changed, left the viewer, or Esc was pressed.</summary>
+    [JSInvokable]
+    public Task SelectionGone(string? text) => InvokeAsync(() =>
+    {
+        // A late callback from an older watcher must not hide the button for a newer selection.
+        if (_selection is null || (text is not null && _selection.Text != text))
+            return;
+
+        _selection = null;
+        StateHasChanged();
+    });
+
+    private Task OnContentKeyUpAsync(KeyboardEventArgs e) =>
+        e.ShiftKey || e.Key.StartsWith("Arrow", StringComparison.Ordinal) ? ReadSelectionAsync() : Task.CompletedTask;
+
+    private void CommentSelection()
+    {
+        if (_selection is { } s)
+            OpenDraft(-1, s.Text, s.StartLine, s.EndLine);
     }
 
     private void DeleteComment(FileComment comment)
@@ -393,6 +616,8 @@ else
                 Id = Guid.NewGuid(),
                 BlockIndex = _draft.BlockIndex,
                 Excerpt = _draft.Excerpt,
+                StartLine = _draft.StartLine,
+                EndLine = _draft.EndLine,
                 Text = text,
             });
         }
@@ -406,20 +631,24 @@ else
             return;
 
         _submitting = true;
+        _submitError = null;
         try
         {
             var prompt = DysonFileViewerComments.FormatPrompt(
                 viewer.RelativePath,
-                _comments.Select(c => (c.Excerpt, c.Text)));
+                _comments.Select(c => (c.Excerpt, c.Text, c.StartLine, c.EndLine)));
 
-            // PromptAsync sync-validates (and enqueues when busy) before awaiting the turn.
+            // Inject when a turn is in flight; otherwise PromptAsync (enqueues when busy).
             // Close once issued — do not keep the modal open through generation.
-            var issued = Host.PromptAsync(prompt);
+            var issued = SendPrompt?.Invoke(prompt) ?? Host.PromptOrInjectAsync(prompt);
             if (issued.IsCompleted)
             {
                 var result = await issued;
                 if (result.IsError)
+                {
+                    _submitError = result.Error;
                     return;
+                }
             }
 
             Close();
@@ -442,18 +671,16 @@ else
             return;
         if (_draft is not null)
             CancelDraft();
+        else if (_selection is not null)
+            _selection = null; // Esc first dismisses the selection button (text-comment.js clears the selection)
         else
             Close();
     }
 
-    private void OnModalKeyDown(KeyboardEventArgs e)
+    private async Task FocusBackdropAsync()
     {
-        if (e.Key != "Escape")
-            return;
-        if (_draft is not null)
-            CancelDraft();
-        else
-            Close();
+        try { await _backdropEl.FocusAsync(); }
+        catch { /* overlay may already be gone */ }
     }
 
     [Flags]
@@ -463,33 +690,6 @@ else
         Added = 1,
         Modified = 2,
         Deleted = 4,
-    }
-
-    private static IEnumerable<(int Index, int StartLine, int EndLine, string Block)> MarkdownBlocks(string content)
-    {
-        if (string.IsNullOrEmpty(content))
-            yield break;
-
-        var normalized = content.Replace("\r\n", "\n");
-        var parts = normalized.Split("\n\n", StringSplitOptions.None);
-        var index = 0;
-        var pos = 0;
-        for (var p = 0; p < parts.Length; p++)
-        {
-            var part = parts[p];
-            var startLine = SourceLineAt(normalized, pos);
-            var endLine = part.Length == 0
-                ? startLine
-                : SourceLineAt(normalized, pos + part.Length - 1);
-            pos += part.Length;
-            if (p < parts.Length - 1)
-                pos += 2;
-
-            if (string.IsNullOrWhiteSpace(part))
-                continue;
-
-            yield return (index++, startLine, endLine, part);
-        }
     }
 
     private static IEnumerable<(int Index, int SourceLine, string Line)> CodeLines(string content)
@@ -629,7 +829,14 @@ else
 
     public void Dispose()
     {
+        _disposed = true;
         _hostSub?.Dispose();
         _hostSub = null;
+        if (_self is not null)
+        {
+            _self.Dispose();
+            _self = null;
+            _ = TextCommentJs.UnwatchAsync(Js, _contentEl); // async, capped, benign failures swallowed
+        }
     }
 }

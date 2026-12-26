@@ -107,6 +107,8 @@ public sealed class OpenAiFilesClient(HttpClient http)
     /// <summary>
     /// Uploads missing <see cref="DysonBinaryAttachment.FileId"/> values for Responses.
     /// Failures leave <see cref="DysonBinaryAttachment.FileId"/> unset (data-URL fallback).
+    /// Skips an attachment whose in-flight wire was already emitted, so a later upload
+    /// cannot replace a data URL or file id the model already saw.
     /// </summary>
     public static async Task EnsureBinaryFileIdsAsync(
         HttpClient http,
@@ -119,10 +121,16 @@ public sealed class OpenAiFilesClient(HttpClient http)
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(attachments);
 
+        // xAI chat-proxy has no known /files endpoint: skip the guaranteed-failing upload (data-URL fallback).
+        // xAI and the ChatGPT Codex backend have no known /files endpoint (data-URL fallback).
+        if (DysonManagedSources.IsXaiGrok(provider.ManagedSource)
+            || DysonManagedSources.IsOpenAiCodex(provider.ManagedSource))
+            return;
+
         OpenAiFilesClient? client = null;
         foreach (var attachment in attachments)
         {
-            if (!string.IsNullOrEmpty(attachment.FileId))
+            if (attachment.InFlightWireCaptured || !string.IsNullOrEmpty(attachment.FileId))
                 continue;
 
             byte[] bytes;

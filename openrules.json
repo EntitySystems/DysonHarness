@@ -24,12 +24,59 @@
     {
       "Path": "rules/rules_ui_restart.md",
       "Mode": "AgentOptional",
-      "Description": "Local UI restart on port 5180 after UI/engine changes"
+      "Description": "Local debug UI restart on port 5181 after UI/engine changes; never stop the installed DysonHarness.exe"
+    },
+    {
+      "Path": "rules/rules_android_restart.md",
+      "Mode": "AgentOptional",
+      "Description": "Install the debug build and relaunch the Android app on the user's devices after mobile/android changes are merged; keep app data, never touch agent test emulators"
+    },
+    {
+      "Path": "rules/rules_ios_restart.md",
+      "Mode": "AgentOptional",
+      "Description": "Install the debug build on the user's iPhone over the Mac mini after mobile/ios changes merge; keep app data"
+    },
+    {
+      "Path": "rules/rules_ui_css.md",
+      "Mode": "AgentOptional",
+      "Description": "New UI CSS lives in <Component>.razor.css; what must stay global in app.css"
+    },
+    {
+      "Path": "rules/rules_blazor_circuit.md",
+      "Mode": "AgentOptional",
+      "Description": "Blazor circuit must not run or await sync/blocking work without a thread-pool hop"
+    },
+    {
+      "Path": "rules/rules_mobile_parity.md",
+      "Mode": "AgentOptional",
+      "Description": "Android and iOS clients keep feature parity in native code; contract first, then server, then both apps"
+    },
+    {
+      "Path": "rules/rules_a2ui_mobile_parity.md",
+      "Mode": "AgentOptional",
+      "Description": "Every desktop A2UI catalog component/function/func is implemented natively in Android and iOS (iOS may be a PARITY todo until the app exists); guarded by a2ui-catalog fixture tests"
+    },
+    {
+      "Path": "rules/rules_android_event_bus.md",
+      "Mode": "AgentOptional",
+      "Description": "Android app: cross-component reactivity goes through AppEventBus topics (hub pushes, connection changes, notifications); UI-only state and current values stay in Compose/ViewModel StateFlow"
     },
     {
       "Path": "rules/rules_ponytail.md",
-      "Mode": "AgentOptional",
+      "Mode": "AutoInclude",
       "Description": "Ponytail lazy-senior efficiency ladder (mandatory)"
+    },
+    {
+      "Path": "rules/rules_management_model.md",
+      "Mode": "AutoInclude",
+      "Description": "Latest Opus (highest version listed in the available models) high for planning, orchestration (BeginBuildPlan coordinators, coordinator drones) and all UI work (beats implementation/simple rows; mixed work counts), latest Sonnet high for non-UI implementation, simple tasks and ops (medium for simple ops), on every root Meta Agent StartAsyncMetaAgentDrone and BeginBuildPlan; never invent a slug; omit still selects the Settings Meta Agent Drone default; coordinator workers started with StartSubagent must be passed the latest Sonnet high explicitly, or the latest Opus high for UI slices; explores and reviews inherit the parent model",
+      "Providers": ["dyson"]
+    },
+    {
+      "Path": "rules/rules_bug_review.md",
+      "Mode": "AutoInclude",
+      "Description": "Meta Agent Drones run a Dyson Bug Review (StartAsyncBugReviewAgent) on their worktree diff before the final report that merges; diffs touching only markdown/docs/rules files skip it (report says 'Skipped: docs/rules-only diff')",
+      "Providers": ["dyson"]
     },
     {
       "Path": "rules/rules_cursor_rules.md",
@@ -59,6 +106,18 @@
       "Path": "skills/ef-core-sqlite/SKILL.md",
       "Mode": "AgentOptional",
       "Description": "EF Core + SQLite conventions for DysonHarness"
+    },
+    {
+      "Path": "skills/modern-fluid-ui-ux-styling/SKILL.md",
+      "Mode": "AgentOptional",
+      "Description": "Modern and fluid UI/UX styling skill: responsive, accessible native/web UI workflow (hierarchy, typography, adaptive layout, contrast, focus, motion, verification)"
+    },
+    {
+      "Path": "skills/dyson-a2ui/SKILL.md",
+      "Mode": "AutoInclude",
+      "Modes": ["MetaAgent"],
+      "Providers": ["dyson"],
+      "Description": "Dyson A2UI v1.0: RenderA2ui JSON format, Dyson kit components, question forwarding (Meta Agent only)"
     }
   ]
 }

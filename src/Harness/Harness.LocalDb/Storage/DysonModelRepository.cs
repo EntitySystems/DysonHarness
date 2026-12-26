@@ -5,7 +5,8 @@ namespace DysonHarness;
 public sealed class DysonModelRepository(
     DysonDbAccessor accessor,
     IDysonSubjectContext subjectContext,
-    IDysonAccessEvaluator access) : IDysonModelRepository
+    IDysonAccessEvaluator access,
+    Action<Guid, int?>? slugContextChanged = null) : IDysonModelRepository
 {
     // Mirror Engine DysonProviderKinds (LocalDb must not reference Engine).
     private const string KindDemo = "demo";
@@ -16,6 +17,8 @@ public sealed class DysonModelRepository(
         subjectContext ?? throw new ArgumentNullException(nameof(subjectContext));
     private readonly IDysonAccessEvaluator _access =
         access ?? throw new ArgumentNullException(nameof(access));
+    // ponytail: LocalDb cannot reference the Engine bus; the host wires the publish. Null skips it.
+    private readonly Action<Guid, int?>? _slugContextChanged = slugContextChanged;
 
     public Task<Result<IReadOnlyList<DysonModelProviderEntity>, string>> ListProvidersAsync(
         CancellationToken cancellationToken = default)
@@ -305,6 +308,61 @@ public sealed class DysonModelRepository(
         }, cancellationToken);
     }
 
+    public Task<Result<Guid, string>> ConvertManagedSourceAsync(
+        string fromSource,
+        string toSource,
+        string displayName,
+        string baseUrl,
+        string apiKey,
+        string openAiApiMode,
+        bool shared = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(fromSource) || string.IsNullOrWhiteSpace(toSource))
+            return Task.FromResult(Result<Guid, string>.AsError("Both managed sources are required."));
+        if (string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(baseUrl))
+            return Task.FromResult(Result<Guid, string>.AsError("Display name and base URL are required."));
+        if (shared && !_access.Can(DysonPermission.ManageSharedProviders))
+            return Task.FromResult(Result<Guid, string>.AsError("Permission denied: ManageSharedProviders."));
+
+        var subjectId = shared ? DysonSubjects.Shared : _subjectContext.SubjectId;
+        var from = fromSource.Trim();
+        var to = toSource.Trim();
+
+        return _accessor.RunAsync(async (db, cancellationToken) =>
+        {
+            try
+            {
+                var rows = await db.ModelProviders
+                    .Where(p => p.SubjectId == subjectId && (p.ManagedSource == from || p.ManagedSource == to))
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (rows.Any(p => p.ManagedSource == to))
+                    return Result<Guid, string>.AsError($"A '{to}' provider already exists.");
+
+                var row = rows.FirstOrDefault(p => p.ManagedSource == from);
+                if (row is null)
+                    return Result<Guid, string>.AsError($"No '{from}' provider to convert.");
+
+                row.ManagedSource = to;
+                row.DisplayName = displayName.Trim();
+                row.ProviderKind = KindOpenAICompatible;
+                row.BaseUrl = baseUrl.Trim();
+                row.ApiKey = apiKey;
+                row.OpenAiApiMode = DysonOpenAiApiModes.Normalize(openAiApiMode);
+                row.UpdatedUtc = DateTime.UtcNow;
+
+                await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+                return Result<Guid, string>.AsValue(row.Id);
+            }
+            catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+            {
+                return Result<Guid, string>.AsError($"Failed to convert managed provider: {ex.Message}", ex);
+            }
+        }, cancellationToken);
+    }
+
     public Task<Result<Guid, string>> UpsertManagedSlugAsync(
         Guid providerId,
         ManagedSlugSpec spec,
@@ -378,6 +436,100 @@ public sealed class DysonModelRepository(
             catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
             {
                 return Result<Guid, string>.AsError($"Failed to upsert managed slug: {ex.Message}", ex);
+            }
+        }, cancellationToken);
+    }
+
+    public Task<Result<ManualSlugSync, string>> SyncManualProviderSlugsAsync(
+        Guid providerId,
+        IReadOnlyList<ManagedSlugSpec> slugs,
+        CancellationToken cancellationToken = default)
+    {
+        if (slugs is null || !slugs.Any(static s => s is not null && !string.IsNullOrWhiteSpace(s.Slug)))
+            return Task.FromResult(Result<ManualSlugSync, string>.AsError("No models in response."));
+
+        var currentSubject = _subjectContext.SubjectId;
+        return _accessor.RunAsync(async (db, cancellationToken) =>
+        {
+            try
+            {
+                var provider = await db.ModelProviders
+                    .Include(p => p.Slugs)
+                    .FirstOrDefaultAsync(p => p.Id == providerId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (provider is null)
+                    return Result<ManualSlugSync, string>.AsError($"Model provider '{providerId}' not found.");
+
+                var writeGate = GateProviderWrite(provider, currentSubject);
+                if (writeGate is not null)
+                    return Result<ManualSlugSync, string>.AsError(writeGate);
+
+                if (!string.IsNullOrWhiteSpace(provider.ManagedSource))
+                {
+                    return Result<ManualSlugSync, string>.AsError(
+                        $"Provider '{provider.DisplayName}' is managed ({provider.ManagedSource}) and cannot be refreshed this way.");
+                }
+
+                if (!string.Equals(provider.ProviderKind, KindOpenAICompatible, StringComparison.Ordinal))
+                {
+                    return Result<ManualSlugSync, string>.AsError(
+                        $"Provider kind '{provider.ProviderKind}' cannot be refreshed this way.");
+                }
+
+                var now = DateTime.UtcNow;
+                var bySlug = provider.Slugs.ToDictionary(s => s.Slug, StringComparer.OrdinalIgnoreCase);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var added = 0;
+                var kept = 0;
+
+                foreach (var spec in slugs)
+                {
+                    if (spec is null || string.IsNullOrWhiteSpace(spec.Slug))
+                        continue;
+
+                    var slugKey = spec.Slug.Trim();
+                    if (!seen.Add(slugKey))
+                        continue;
+
+                    if (bySlug.TryGetValue(slugKey, out _))
+                    {
+                        kept++;
+                        continue;
+                    }
+
+                    db.ModelSlugs.Add(new DysonModelSlugEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        ProviderId = provider.Id,
+                        Slug = slugKey,
+                        DisplayAlias = string.IsNullOrWhiteSpace(spec.DisplayAlias)
+                            ? slugKey
+                            : spec.DisplayAlias.Trim(),
+                        IsDefault = false,
+                        IsEnabled = false,
+                        DefaultReasoningEffort = NormalizeReasoningEffort(spec.DefaultReasoningEffort),
+                        ReasoningModes = StringListJsonValueConverter.Normalize(spec.ReasoningModes),
+                        CreatedUtc = now,
+                        UpdatedUtc = now,
+                    });
+                    added++;
+                }
+
+                var removed = 0;
+                foreach (var obsolete in provider.Slugs.Where(s => !seen.Contains(s.Slug)).ToList())
+                {
+                    db.ModelSlugs.Remove(obsolete);
+                    removed++;
+                }
+
+                await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+                return Result<ManualSlugSync, string>.AsValue(new ManualSlugSync(added, removed, kept));
+            }
+            catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+            {
+                return Result<ManualSlugSync, string>.AsError(
+                    $"Failed to sync manual provider slugs: {ex.Message}", ex);
             }
         }, cancellationToken);
     }
@@ -662,7 +814,11 @@ public sealed class DysonModelRepository(
                 if (writeGate is not null)
                     return new VoidResult<string>(writeGate);
 
-                if (string.IsNullOrWhiteSpace(existing.Provider?.ManagedSource))
+                if (string.IsNullOrWhiteSpace(existing.Provider?.ManagedSource)
+                    && !string.Equals(
+                        existing.Provider?.ProviderKind,
+                        KindOpenAICompatible,
+                        StringComparison.Ordinal))
                 {
                     return new VoidResult<string>(
                         "Enable/disable is only available for managed provider slugs.");
@@ -744,7 +900,11 @@ public sealed class DysonModelRepository(
                 if (writeGate is not null)
                     return new VoidResult<string>(writeGate);
 
-                if (string.IsNullOrWhiteSpace(existing.Provider?.ManagedSource))
+                if (string.IsNullOrWhiteSpace(existing.Provider?.ManagedSource)
+                    && !string.Equals(
+                        existing.Provider?.ProviderKind,
+                        KindOpenAICompatible,
+                        StringComparison.Ordinal))
                 {
                     return new VoidResult<string>(
                         "Default max target context can only be set for managed provider slugs.");
@@ -755,6 +915,7 @@ public sealed class DysonModelRepository(
                 existing.UpdatedUtc = DateTime.UtcNow;
 
                 await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+                _slugContextChanged?.Invoke(existing.Id, existing.DefaultMaxTargetContextTokens);
                 return VoidResult<string>.Success;
             }
             catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))

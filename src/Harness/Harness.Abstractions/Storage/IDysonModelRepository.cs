@@ -60,12 +60,36 @@ public interface IDysonModelRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Re-tag an existing managed provider <paramref name="fromSource"/> as <paramref name="toSource"/> IN PLACE
+    /// (same provider <c>Id</c>; slugs, <c>IsEnabled</c>, default flags, efforts and favorites all survive).
+    /// Errors when there is no <paramref name="fromSource"/> row or a <paramref name="toSource"/> row already exists.
+    /// </summary>
+    Task<Result<Guid, string>> ConvertManagedSourceAsync(
+        string fromSource,
+        string toSource,
+        string displayName,
+        string baseUrl,
+        string apiKey,
+        string openAiApiMode,
+        bool shared = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Insert or update a single managed-provider slug by name. Manual providers are rejected.
     /// </summary>
     Task<Result<Guid, string>> UpsertManagedSlugAsync(
         Guid providerId,
         ManagedSlugSpec spec,
         bool enabled,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Replace the slug catalog of a manual OpenAI-compatible provider (ManagedSource null, ProviderKind OpenAICompatible).
+    /// Keeps user edits on matching slugs. Empty list is an error and writes nothing.
+    /// </summary>
+    Task<Result<ManualSlugSync, string>> SyncManualProviderSlugsAsync(
+        Guid providerId,
+        IReadOnlyList<ManagedSlugSpec> slugs,
         CancellationToken cancellationToken = default);
 
     Task<VoidResult<string>> DeleteProviderAsync(
@@ -101,7 +125,8 @@ public interface IDysonModelRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Enable/disable a managed provider slug. Manual providers are rejected.
+    /// Enable/disable a managed provider slug, or a manual OpenAI-compatible slug.
+    /// Manual demo and Anthropic slugs are rejected.
     /// </summary>
     Task<VoidResult<string>> SetSlugEnabledAsync(
         Guid id,
@@ -118,9 +143,9 @@ public interface IDysonModelRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Set default max target context tokens for a managed provider slug.
-    /// Manual providers are rejected. Null clears → inherit harness 100K.
-    /// Values are clamped to 0…1_000_000.
+    /// Set default max target context tokens for a managed provider slug, or a manual
+    /// OpenAI-compatible slug. Manual demo and Anthropic slugs are rejected.
+    /// Null clears → inherit harness 200K. Values are clamped to 0…1_000_000.
     /// </summary>
     Task<VoidResult<string>> SetSlugDefaultMaxTargetContextTokensAsync(
         Guid id,

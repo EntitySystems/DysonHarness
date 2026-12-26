@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -12,17 +12,35 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\Skills\**\*.md" />
+    <!-- Canonical skills/dyson-a2ui (rules_skills): built-in so every Meta Agent work dir has it (DysonAgentSystemPrompts.BuildA2uiSkillBlock, LoadSkill). -->
+    <EmbeddedResource Include="..\..\..\skills\dyson-a2ui\SKILL.md" LogicalName="Harness.Engine.Resources.Skills.dyson-a2ui.md" />
+    <EmbeddedResource Include="..\..\..\skills\dyson-a2ui\reference.md" LogicalName="Harness.Engine.Resources.Skills.dyson-a2ui-reference.md" />
+    <EmbeddedResource Include="..\..\..\packaging\speech\manifest.json" LogicalName="DysonHarness.Speech.manifest.json" />
+    <EmbeddedResource Include="Speech\DysonPocketBridge.py" LogicalName="DysonHarness.Speech.bridge.py" />
+    <EmbeddedResource Include="Speech\DysonQwenBridge.py" LogicalName="DysonHarness.Speech.qwen_bridge.py" />
+    <EmbeddedResource Include="Speech\DysonChatterboxBridge.py" LogicalName="DysonHarness.Speech.chatterbox_bridge.py" />
+    <EmbeddedResource Include="Speech\DysonSpeechSentences.py" LogicalName="DysonHarness.Speech.speech_sentences.py" />
+    <EmbeddedResource Include="Speech\DysonWhisperNpu.py" LogicalName="DysonHarness.Speech.whisper_npu.py" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Harness.Tests" />
+    <InternalsVisibleTo Include="Harness.UI" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.0.102.4" />
     <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.15.0" />
+    <!-- Platform client for our own remote hub (DysonLanHubTransport): WebSockets + skipNegotiation + bearer header. -->
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.14" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="2.0.0" />
     <PackageReference Include="Microsoft.ML.Tokenizers.Data.Cl100kBase" Version="2.0.0" />
-    <PackageReference Include="ModelContextProtocol.Core" Version="1.4.1" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
+    <!-- PDF → PNG for ConvertImage (DysonPdf). PDFium pinned above PDFtoImage's floor for security fixes. -->
+    <PackageReference Include="PDFtoImage" Version="5.4.0" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="159.0.8152" />
+    <PackageReference Include="bblanchon.PDFium.Linux" Version="159.0.8152" />
+    <PackageReference Include="bblanchon.PDFium.macOS" Version="159.0.8152" />
   </ItemGroup>
 
   <!-- Prebuild: git branch → DysonAppMode → obj/.../DysonBuildInfo.g.cs -->

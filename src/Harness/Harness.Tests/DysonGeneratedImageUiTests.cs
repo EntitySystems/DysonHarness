@@ -1,4 +1,5 @@
-using Harness.UI.Demo;
+using DysonHarness;
+using Harness.UI.UiHost;
 
 namespace Harness.Tests;
 

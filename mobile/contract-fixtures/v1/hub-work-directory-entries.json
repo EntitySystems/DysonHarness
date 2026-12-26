@@ -1,0 +1,10 @@
+{
+  "relativePath": "docs",
+  "parent": "",
+  "entries": [
+    { "name": "remote", "relativePath": "docs/remote", "isDirectory": true, "modifiedUtc": "2026-12-07T08:00:00Z" },
+    { "name": "README.md", "relativePath": "docs/README.md", "isDirectory": false, "size": 2048, "modifiedUtc": "2026-12-06T18:30:00.1234567Z" },
+    { "name": "empty.txt", "relativePath": "docs/empty.txt", "isDirectory": false, "size": 0 }
+  ],
+  "truncated": false
+}

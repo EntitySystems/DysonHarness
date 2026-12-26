@@ -180,6 +180,7 @@ public class DysonPlanResultTests
         if (!DysonSubagentReportPrompt.IsCompletionInterrupt(DysonAgentInterruptKind.SubagentCompleted)
             || !DysonSubagentReportPrompt.IsCompletionInterrupt(DysonAgentInterruptKind.SubagentFailed)
             || !DysonSubagentReportPrompt.IsCompletionInterrupt(DysonAgentInterruptKind.SubagentStopped)
+            || !DysonSubagentReportPrompt.IsCompletionInterrupt(DysonAgentInterruptKind.SubagentBlocked)
             || DysonSubagentReportPrompt.IsCompletionInterrupt(DysonAgentInterruptKind.SubagentEvent))
         {
             throw new InvalidOperationException("IsCompletionInterrupt kind mapping wrong.");
@@ -258,6 +259,17 @@ public class DysonPlanResultTests
             || !key0.EndsWith(":sp0", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("PromptCacheKey must include system-prompt generation.");
+        }
+
+        var replaced = session.ReplaceSystemPromptSuffix("worktree-block");
+        if (replaced.IsError
+            || session.Mode != DysonAgentModes.Plan
+            || session.SystemPromptGeneration != 2
+            || !session.SystemPrompt.Contains("worktree-block", StringComparison.Ordinal)
+            || session.SystemPrompt.Contains("models-block", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "ReplaceSystemPromptSuffix must rebuild prompt, keep mode, and bump generation.");
         }
     }
 

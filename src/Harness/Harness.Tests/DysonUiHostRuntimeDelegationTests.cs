@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text.Json;
 using DysonHarness;
 using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Theme;
 using Microsoft.Data.Sqlite;
 using Microsoft.JSInterop;
@@ -35,6 +37,58 @@ public class DysonUiHostRuntimeDelegationTests
         Assert.Same(session, second.Session);
         Assert.Equal(1, harness.SessionFactory.CreateCalls);
         Assert.Equal(0, harness.SessionFactory.LoadCalls);
+    }
+
+    [Fact]
+    public async Task New_session_after_focused_meta_root_creates_work_root_and_keeps_valid_modes()
+    {
+        await using var harness = await HostHarness.CreateAsync();
+        await using var host = harness.CreateHost();
+
+        var opened = await host.OpenMetaAgentRootAsync(harness.WorkDirectoryId, harness.SlugId);
+        Assert.True(opened.IsSuccess, opened.IsError ? opened.Error : null);
+        var metaId = host.ActiveSessionId ?? throw new InvalidOperationException("Expected Meta focus.");
+        Assert.Equal(DysonAgentModes.MetaAgent, host.Session!.Mode);
+
+        // What Home does after "Open full session": the inherited mode is Meta Agent.
+        var fresh = await host.StartNewSessionAsync(
+            DysonAgentModes.MetaAgent, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(fresh.IsSuccess, fresh.IsError ? fresh.Error : null);
+        Assert.NotEqual(metaId, host.ActiveSessionId);
+        Assert.Equal(DysonAgentModes.Work, host.Session!.Mode);
+
+        var plan = await host.StartNewSessionAsync(
+            DysonAgentModes.Plan, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(plan.IsSuccess, plan.IsError ? plan.Error : null);
+        Assert.Equal(DysonAgentModes.Plan, host.Session!.Mode);
+
+        var roots = await harness.Sessions.ListSessionsAsync(harness.WorkDirectoryId, rootsOnly: true);
+        Assert.Single(roots.Value, s => DysonSessionPolicy.IsMetaAgent(s.AgentMode));
+        Assert.Equal(3, roots.Value.Count);
+    }
+
+    [Fact]
+    public async Task OpenMetaAgentRoot_from_parallel_hosts_creates_exactly_one_root()
+    {
+        await using var harness = await HostHarness.CreateAsync();
+        var hosts = Enumerable.Range(0, 8).Select(_ => harness.CreateHost()).ToArray();
+        try
+        {
+            var results = await Task.WhenAll(hosts.Select(h => Task.Run(
+                () => h.OpenMetaAgentRootAsync(harness.WorkDirectoryId, harness.SlugId))));
+            Assert.All(results, r => Assert.True(r.IsSuccess, r.IsError ? r.Error : null));
+
+            var ids = hosts.Select(h => h.ActiveSessionId).Distinct().ToArray();
+            Assert.Single(ids);
+            var roots = await harness.Sessions.ListSessionsAsync(harness.WorkDirectoryId, rootsOnly: true);
+            var meta = Assert.Single(roots.Value, s => DysonSessionPolicy.IsMetaAgent(s.AgentMode));
+            Assert.Equal(meta.Id, ids[0]);
+        }
+        finally
+        {
+            foreach (var h in hosts)
+                await h.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -448,6 +502,8 @@ public class DysonUiHostRuntimeDelegationTests
 
         await Task.Delay(300);
 
+        // A user halt is not a failure: the synthetic report closes the parent's loop while the
+        // child keeps Stopped, so the UI can still tell "I stopped this" from "this died".
         Assert.Equal(DysonSessionStatus.Stopped, child.Status);
         Assert.False(child.HasActiveBackgroundRun);
         Assert.False(host.IsSessionBusy(parentId));
@@ -529,7 +585,7 @@ public class DysonUiHostRuntimeDelegationTests
 
         await host.StopAllExecution();
         await WaitUntilAsync(
-            () => child.Status == DysonSessionStatus.Stopped && !child.HasActiveBackgroundRun,
+            () => child.Status == DysonSessionStatus.Failed && !child.HasActiveBackgroundRun,
             TimeSpan.FromSeconds(5));
 
         Assert.False(host.IsSessionBusy(childId));
@@ -755,6 +811,189 @@ public class DysonUiHostRuntimeDelegationTests
         var respond = host.SubmitUserDialogAction("Publish", skipped: false);
         Assert.True(respond.IsSuccess, respond.IsError ? respond.Error : null);
         await dialogTask.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task Host_owned_prompt_defers_while_a_background_run_owns_the_session()
+    {
+        await using var harness = await HostHarness.CreateAsync();
+        await using var host = harness.CreateHost(attachRuntime: false);
+
+        var started = await host.StartNewSessionAsync(
+            DysonAgentModes.Work, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
+        var session = host.Session ?? throw new InvalidOperationException("Expected focused session.");
+        Assert.False(harness.Runtime.TryGetSession(session.PersistenceId, out _));
+
+        var runs = 0;
+        Func<DysonAgentSession, CancellationToken, Task<VoidResult<string>>> run = (_, _) =>
+        {
+            Interlocked.Increment(ref runs);
+            return Task.FromResult(VoidResult<string>.Success);
+        };
+
+        // A run already attached: deferred before any gate is taken.
+        using var firstRun = new CancellationTokenSource();
+        InvokeSessionRunMethod(session, "AttachBackgroundRun", firstRun);
+        var deferred = await InvokeExecutePromptOnSessionAsync(host, session, run);
+        Assert.Equal(DysonSessionRuntime.PromptDeferredError, deferred.Error);
+        InvokeSessionRunMethod(session, "DetachBackgroundRun", firstRun);
+
+        // A run attaches while the prompt waits on the session gate: the re-check defers it.
+        await session.EnterPromptGateAsync(CancellationToken.None);
+        var waiting = InvokeExecutePromptOnSessionAsync(host, session, run);
+        using var secondRun = new CancellationTokenSource();
+        InvokeSessionRunMethod(session, "AttachBackgroundRun", secondRun);
+        session.ExitPromptGate();
+        var deferredAfterGate = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(DysonSessionRuntime.PromptDeferredError, deferredAfterGate.Error);
+        Assert.Equal(0, Volatile.Read(ref runs));
+
+        // The deferred return released the session gate exactly once: one holder fits, a second waits.
+        await session.EnterPromptGateAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        using (var shortWait = new CancellationTokenSource(TimeSpan.FromMilliseconds(100)))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => session.EnterPromptGateAsync(shortWait.Token));
+        }
+
+        session.ExitPromptGate();
+
+        InvokeSessionRunMethod(session, "DetachBackgroundRun", secondRun);
+        var ran = await InvokeExecutePromptOnSessionAsync(host, session, run).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(ran.IsSuccess, ran.IsError ? ran.Error : null);
+        Assert.Equal(1, Volatile.Read(ref runs));
+    }
+
+    [Fact]
+    public async Task Deferred_turn_goes_to_the_queue_head_and_runs_once_the_run_detaches()
+    {
+        await using var harness = await HostHarness.CreateAsync(waiting: true);
+        await using var host = harness.CreateHost();
+        harness.WaitingFactory!.Release.TrySetResult();
+
+        var started = await host.StartNewSessionAsync(
+            DysonAgentModes.Work, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
+        var session = (WaitingSession)(host.Session ?? throw new InvalidOperationException("Expected focused session."));
+        var sessionId = session.PersistenceId;
+
+        using var runCts = new CancellationTokenSource();
+        session.AttachRunForTest(runCts);
+        var later = harness.Runtime.EnqueuePrompt(sessionId, DysonAgentSession.CreateNormalTurn("later"));
+        Assert.True(later.IsSuccess, later.IsError ? later.Error : null);
+
+        var method = typeof(DysonUiHost).GetMethod(
+            "PromptHarnessTurnOnSessionAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        var result = await (Task<VoidResult<string>>)method.Invoke(
+            host,
+            [session, DysonAgentSession.CreateNormalTurn("deferred"), Array.Empty<string>(), CancellationToken.None])!;
+
+        Assert.True(result.IsSuccess, result.IsError ? result.Error : null);
+        Assert.Equal(2, harness.Runtime.GetQueuedPromptCount(sessionId));
+        Assert.True(harness.Runtime.TryPeekPrompt(sessionId, out var head));
+        Assert.Equal("deferred", head.Turn.Instruction);
+        Assert.DoesNotContain(session.Turns, t => t.Instruction == "deferred");
+
+        session.DetachRunForTest(runCts);
+        await WaitUntilAsync(
+            () => session.Turns.Count(t => t.Instruction is "deferred" or "later") == 2,
+            TimeSpan.FromSeconds(5));
+
+        Assert.Equal(
+            new[] { "deferred", "later" },
+            session.Turns.Where(t => t.Instruction is "deferred" or "later").Select(t => t.Instruction).ToArray());
+    }
+
+    [Fact]
+    public async Task Deferred_auto_turn_keeps_report_order_and_retries_after_the_run_detaches()
+    {
+        await using var harness = await HostHarness.CreateAsync(waiting: true);
+        await using var host = harness.CreateHost();
+        harness.WaitingFactory!.Release.TrySetResult();
+
+        var started = await host.StartNewSessionAsync(
+            DysonAgentModes.Work, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
+        var session = (WaitingSession)(host.Session ?? throw new InvalidOperationException("Expected focused session."));
+
+        using var runCts = new CancellationTokenSource();
+        session.AttachRunForTest(runCts);
+
+        var reports = (ConcurrentDictionary<Guid, ConcurrentQueue<DysonAgentInterrupt>>)typeof(DysonUiHost)
+            .GetField("_pendingReportsByParent", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(host)!;
+        var queue = reports.GetOrAdd(session.PersistenceId, _ => new ConcurrentQueue<DysonAgentInterrupt>());
+        queue.Enqueue(new DysonAgentInterrupt { Kind = DysonAgentInterruptKind.SubagentCompleted, SubagentId = 101 });
+        queue.Enqueue(new DysonAgentInterrupt { Kind = DysonAgentInterruptKind.SubagentCompleted, SubagentId = 102 });
+
+        var drain = typeof(DysonUiHost).GetMethod(
+            "DrainAutoTurnsAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(drain);
+        await (Task)drain.Invoke(host, [session.PersistenceId])!;
+
+        Assert.Equal(new[] { 101, 102 }, queue.Select(i => i.SubagentId).ToArray());
+        Assert.Empty(harness.WaitingFactory.ReportOrder);
+
+        session.DetachRunForTest(runCts);
+        await WaitUntilAsync(() => harness.WaitingFactory.ReportOrder.Count == 2, TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { 101, 102 }, harness.WaitingFactory.ReportOrder.ToArray());
+    }
+
+    [Fact]
+    public async Task Host_follow_up_starts_a_child_reflection_on_its_own_run()
+    {
+        await using var harness = await HostHarness.CreateAsync(waiting: true);
+        await using var host = harness.CreateHost();
+
+        var started = await host.StartNewSessionAsync(
+            DysonAgentModes.Work, harness.SlugId, harness.WorkDirectoryId);
+        Assert.True(started.IsSuccess, started.IsError ? started.Error : null);
+        var session = host.Session ?? throw new InvalidOperationException("Expected focused session.");
+
+        var spawned = await session.CreateChildAsync(DysonAgentModes.Explore, "hold");
+        Assert.True(spawned.IsSuccess, spawned.IsError ? spawned.Error : null);
+        Assert.True(session.TryGetSubagent(spawned.Value.SubagentId, out var child));
+        await harness.WaitingFactory!.ChildEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        CancelBackgroundRunForTests(child);
+        await WaitUntilAsync(() => harness.WaitingFactory.CancelObserved == 1, TimeSpan.FromSeconds(5));
+
+        // TaskEndReflect cannot enter the host FIFO; it must not be dropped either.
+        child.EnqueuePendingTurn(new DysonAgentTurn { Kind = DysonAgentTurnKind.TaskEndReflect, Instruction = "reflect" });
+        var followUp = typeof(DysonUiHost).GetMethod(
+            "EnqueueHostFollowUpWork",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(followUp);
+        followUp.Invoke(host, [child]);
+
+        var waiting = (WaitingSession)child;
+        await WaitUntilAsync(() => waiting.LastPrompted?.Kind == DysonAgentTurnKind.TaskEndReflect, TimeSpan.FromSeconds(5));
+        Assert.Equal(DysonAgentTurnKind.TaskEndReflect, waiting.LastPrompted?.Kind);
+        Assert.True(child.HasActiveBackgroundRun);
+        Assert.False(child.HasPendingTurn);
+        Assert.Equal(0, harness.Runtime.GetQueuedPromptCount(child.PersistenceId));
+    }
+
+    private static Task<VoidResult<string>> InvokeExecutePromptOnSessionAsync(
+        DysonUiHost host,
+        DysonAgentSession session,
+        Func<DysonAgentSession, CancellationToken, Task<VoidResult<string>>> run)
+    {
+        var method = typeof(DysonUiHost).GetMethod(
+            "ExecutePromptOnSessionAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        return (Task<VoidResult<string>>)method.Invoke(host, [session, run, CancellationToken.None])!;
+    }
+
+    private static void InvokeSessionRunMethod(DysonAgentSession session, string name, CancellationTokenSource runCts)
+    {
+        var method = typeof(DysonAgentSession).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(method);
+        method.Invoke(session, [runCts]);
     }
 
     private static void CancelBackgroundRunForTests(DysonAgentSession session)
@@ -984,6 +1223,7 @@ public class DysonUiHostRuntimeDelegationTests
                     sessions,
                     models,
                     workDirectories,
+                    workDirectoryConfigurations,
                     new DysonWorkDirectoryService(workDirectories),
                     configBuilder);
             }
@@ -1027,6 +1267,7 @@ public class DysonUiHostRuntimeDelegationTests
                 Models,
                 WorkDirectories,
                 WorkDirectoryConfigurations,
+                DysonTempDb.Plans(Accessor),
                 Settings,
                 Shells,
                 new HttpClient(),
@@ -1106,6 +1347,7 @@ public class DysonUiHostRuntimeDelegationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int CancelObserved;
         public int ReportProcessingCalls;
+        public readonly ConcurrentQueue<int> ReportOrder = new();
         public bool EnqueueFollowUp;
         public IDysonSessionRepository Sessions => sessions;
         public Guid WorkDirectoryId { get; private set; }
@@ -1162,6 +1404,12 @@ public class DysonUiHostRuntimeDelegationTests
         }
 
         public void SetPersistenceIdForTest(Guid persistenceId) => SetPersistenceId(persistenceId);
+
+        public volatile DysonAgentTurn? LastPrompted;
+
+        public void AttachRunForTest(CancellationTokenSource runCts) => AttachBackgroundRun(runCts);
+
+        public void DetachRunForTest(CancellationTokenSource runCts) => DetachBackgroundRun(runCts);
 
         public override async Task<Result<DysonStartSubagentResult, string>> CreateChildAsync(
             string agentMode,
@@ -1237,6 +1485,7 @@ public class DysonUiHostRuntimeDelegationTests
             DysonAgentTurn turn,
             CancellationToken cancellationToken = default)
         {
+            LastPrompted = turn;
             if (Parent is not null)
             {
                 _factory.ChildEntered.TrySetResult();
@@ -1285,9 +1534,9 @@ public class DysonUiHostRuntimeDelegationTests
             string? title = null,
             CancellationToken cancellationToken = default)
         {
-            _ = interrupt;
             _ = title;
             _ = cancellationToken;
+            _factory.ReportOrder.Enqueue(interrupt.SubagentId);
             Interlocked.Increment(ref _factory.ReportProcessingCalls);
             return Task.FromResult(VoidResult<string>.Success);
         }

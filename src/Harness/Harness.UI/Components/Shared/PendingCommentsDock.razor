@@ -1,0 +1,112 @@
+@namespace Harness.UI.Components.Shared
+
+@* Shared pending-comments dock (Meta chat + file viewer). Presentational: the host owns the list, editor and send call.
+   Collapsed = "N comments" + Send. Hover / keyboard focus expands the list upward (pure CSS); the count button pins it open.
+   At N = 0 it stays in the DOM, fades out and is inert; it keeps the last non-empty list so the fade never shows "0 comments". *@
+<section class="pcd @(Visible ? null : "pcd--hidden") @(_pinned ? "pcd--pinned" : null)"
+         aria-label="Pending comments"
+         inert="@(!Visible)">
+    <div class="pcd__panel">
+        <div class="pcd__panel-inner">
+            <ul class="pcd__list">
+                @foreach (var item in _shown)
+                {
+                    var id = item.Id;
+                    <li class="pcd__row" @key="id">
+                        <div class="pcd__label" title="@item.LabelTitle">@item.Label</div>
+                        <div class="pcd__excerpt mono">@item.Excerpt</div>
+                        <div class="pcd__text">@item.Text</div>
+                        <div class="pcd__actions">
+                            <button type="button" class="pcd__icon" title="Edit comment" aria-label="Edit comment"
+                                    disabled="@Sending"
+                                    @onclick="() => OnEdit.InvokeAsync(id)">✎</button>
+                            <button type="button" class="pcd__icon" title="Remove comment" aria-label="Remove comment"
+                                    disabled="@Sending"
+                                    @onclick="() => OnRemove.InvokeAsync(id)">×</button>
+                        </div>
+                    </li>
+                }
+            </ul>
+            <div class="pcd__footer">
+                @if (_confirmDiscard)
+                {
+                    <span class="pcd__confirm-text">Discard @_shownCount @(_shownCount == 1 ? "comment" : "comments")?</span>
+                    <button type="button" class="btn btn-ghost pcd__small" disabled="@Sending" @onclick="DiscardAsync">Discard</button>
+                    <button type="button" class="btn btn-ghost pcd__small" @onclick="() => _confirmDiscard = false">Keep</button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-ghost pcd__small" disabled="@Sending" @onclick="() => _confirmDiscard = true">Discard all</button>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="pcd__bar">
+        <button type="button"
+                class="pcd__count"
+                aria-expanded="@(_pinned ? "true" : "false")"
+                title="Show pending comments"
+                @onclick="() => _pinned = !_pinned">
+            @_shownCount @(_shownCount == 1 ? "comment" : "comments")
+        </button>
+        <span class="pcd__error" role="status">@Error</span>
+        <button type="button"
+                class="btn btn-primary pcd__send"
+                disabled="@Sending"
+                @onclick="SendAsync">
+            @if (Sending)
+            {
+                <span class="turn-block__spinner" aria-hidden="true"></span>
+            }
+            Send
+        </button>
+    </div>
+</section>
+
+@code {
+    private IReadOnlyList<PendingCommentView> _shown = [];
+    private int _shownCount;
+    private bool _pinned;
+    private bool _confirmDiscard;
+
+    [Parameter] public IReadOnlyList<PendingCommentView> Items { get; set; } = [];
+    [Parameter] public bool Sending { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback<Guid> OnEdit { get; set; }
+    [Parameter] public EventCallback<Guid> OnRemove { get; set; }
+    [Parameter] public EventCallback OnDiscardAll { get; set; }
+    [Parameter] public EventCallback OnSend { get; set; }
+
+    private bool Visible => Items.Count > 0;
+
+    protected override void OnParametersSet()
+    {
+        if (Items.Count > 0)
+        {
+            // Snapshot: the host mutates its list in place, and the fade-out must keep the last rows.
+            _shown = Items.ToArray();
+            _shownCount = _shown.Count;
+        }
+        else
+        {
+            _pinned = false;
+            _confirmDiscard = false;
+        }
+    }
+
+    private async Task SendAsync()
+    {
+        // The host sets its sending flag before its first await; this only drops a click already rendered disabled.
+        if (Sending || !Visible)
+            return;
+
+        await OnSend.InvokeAsync();
+    }
+
+    private async Task DiscardAsync()
+    {
+        _confirmDiscard = false;
+        if (!Sending)
+            await OnDiscardAll.InvokeAsync();
+    }
+}

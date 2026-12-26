@@ -34,6 +34,30 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("app_settings", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(65536)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("SubjectId");
+
+                    b.ToTable("composer_drafts", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonConfiguredShellEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -78,6 +102,261 @@ namespace Harness.LocalDb.Migrations
                         .IsUnique();
 
                     b.ToTable("configured_shells", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonFileChangeEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasAnnotation("Sqlite:Autoincrement", true);
+
+                    b.Property<string>("AddedText")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AgentChain")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BranchName")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("ByteLength")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ContextAfter")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ContextBefore")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsTruncated")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RelativePath")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RemovedText")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RootPath")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("RootSessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("StartLine")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ToolName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("WorkDirectoryId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorktreeName")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("RootSessionId", "Id");
+
+                    b.HasIndex("SubjectId", "RootSessionId");
+
+                    b.ToTable("file_changes", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthClientEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ClientSecretExpiresUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Issuer")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("ProtectedValue")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("RedirectUri")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RegistrationEndpoint")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenEndpointAuthMethod")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("SubjectId", "Issuer")
+                        .IsUnique();
+
+                    b.ToTable("mcp_oauth_clients", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthCredentialEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AuthorizationServer")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("CallbackPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ExpiresUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GrantedScopes")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("ProtectedValue")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("ResourceUri")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RevocationEndpoint")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("WorkDirectoryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("WorkDirectoryId");
+
+                    b.HasIndex("SubjectId", "WorkDirectoryId", "ServerId")
+                        .IsUnique();
+
+                    b.ToTable("mcp_oauth_credentials", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaScratchFileEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("SortIndex")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("WorkDirectoryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WorkDirectoryId", "SortIndex");
+
+                    b.ToTable("meta_scratch_files", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasAnnotation("Sqlite:Autoincrement", true);
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Report")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "Id");
+
+                    b.HasIndex("SubjectId", "SessionId");
+
+                    b.ToTable("meta_subagent_reports", (string)null);
                 });
 
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
@@ -202,6 +481,115 @@ namespace Harness.LocalDb.Migrations
                         .IsUnique();
 
                     b.ToTable("model_slugs", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonPendingUserQuestionEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasAnnotation("Sqlite:Autoincrement", true);
+
+                    b.Property<bool>("AllowCustomAnswer")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Choices")
+                        .IsRequired()
+                        .HasColumnType("TEXT")
+                        .HasColumnName("ChoicesJson");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("MultiSelect")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Question")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("QuestionGuid")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("SubagentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("TurnId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("SubjectId", "SessionId");
+
+                    b.ToTable("pending_user_questions", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonPlanEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("ArchivedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("BuildAgentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Markdown")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Note")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PlanRelativePath")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("WorkDirectoryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WorkDirectoryId", "PlanRelativePath")
+                        .IsUnique()
+                        .HasFilter("\"PlanRelativePath\" IS NOT NULL");
+
+                    b.ToTable("plans", (string)null);
                 });
 
             modelBuilder.Entity("DysonHarness.DysonPluginHookAuditEntity", b =>
@@ -497,6 +885,161 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("plugin_variable_values", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonRemoteDeviceEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AppVersion")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastSeenUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("RevokedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SecretHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenId")
+                        .IsRequired()
+                        .HasMaxLength(22)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("TokenId")
+                        .IsUnique();
+
+                    b.ToTable("remote_devices", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonRemotePairingRequestEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AppVersion")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DecidedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeviceName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ExpiresUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PairingCode")
+                        .IsRequired()
+                        .HasMaxLength(6)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RemoteAddress")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TicketHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeviceId");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("TicketHash")
+                        .IsUnique();
+
+                    b.ToTable("remote_pairing_requests", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonRemotePeer", b =>
+                {
+                    b.Property<Guid>("PeerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("AutoReconnect")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("LastConnectedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastHost")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Port")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<byte[]>("TokenEnvelope")
+                        .HasColumnType("BLOB");
+
+                    b.HasKey("PeerId");
+
+                    b.ToTable("remote_peers", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSessionEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -507,8 +1050,14 @@ namespace Harness.LocalDb.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("CompactionPendingTurnId")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedUtc")
                         .HasColumnType("TEXT");
+
+                    b.Property<bool>("HudManual")
+                        .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("LastActivityUtc")
                         .HasColumnType("TEXT");
@@ -550,6 +1099,15 @@ namespace Harness.LocalDb.Migrations
 
                     b.Property<Guid?>("WorkDirectoryId")
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("WorktreeAbsolutePath")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorktreeBranch")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("WorktreeEnabled")
+                        .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 
@@ -604,6 +1162,47 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("session_logs", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonSessionSecretEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Secret")
+                        .IsRequired()
+                        .HasMaxLength(8192)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "Key")
+                        .IsUnique();
+
+                    b.HasIndex("SubjectId", "SessionId");
+
+                    b.ToTable("session_secrets", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSessionTodoEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -647,6 +1246,157 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("session_todos", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonSpeechModelEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Capability")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InstalledVariant")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("IsInstalled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RuntimeId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RuntimeKind")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("SupportsVoicePrompt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("SubjectId", "RuntimeId")
+                        .IsUnique();
+
+                    b.ToTable("speech_models", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonSpeechVoiceEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModelRuntimeId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SourceFileName")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("VoiceId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("SubjectId", "ModelRuntimeId", "VoiceId")
+                        .IsUnique();
+
+                    b.ToTable("speech_voices", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonSpeechWakeNameEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant1")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant2")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant3")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant4")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant5")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant6")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant7")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Variant8")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId")
+                        .IsUnique();
+
+                    b.ToTable("speech_wake_names", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSubjectEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -669,6 +1419,9 @@ namespace Harness.LocalDb.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("A2uiSurfaceJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("AgentTitle")
                         .HasColumnType("TEXT");
 
@@ -684,7 +1437,13 @@ namespace Harness.LocalDb.Migrations
                     b.Property<string>("ContextSummary")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ConversationActionsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("HiddenInstruction")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Instruction")
@@ -708,6 +1467,9 @@ namespace Harness.LocalDb.Migrations
                     b.Property<string>("ReasoningText")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SecureDataRequestJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("Sequence")
                         .HasColumnType("INTEGER");
 
@@ -725,6 +1487,12 @@ namespace Harness.LocalDb.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("UserImagesJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UserQuestionJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("VisualizationId")
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
@@ -799,6 +1567,42 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("usage_requests", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonVoiceSidecarMemoryEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("SubjectId", "SessionId")
+                        .IsUnique();
+
+                    b.ToTable("voice_sidecar_memory", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonWorkDirectoryConfigurationEntity", b =>
                 {
                     b.Property<Guid>("WorkDirectoryId")
@@ -864,6 +1668,66 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("work_directories", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonComposerDraftEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonFileChangeEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "RootSession")
+                        .WithMany()
+                        .HasForeignKey("RootSessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("DysonHarness.DysonSessionEntity", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("RootSession");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthCredentialEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonWorkDirectoryEntity", "WorkDirectory")
+                        .WithMany()
+                        .HasForeignKey("WorkDirectoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("WorkDirectory");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaScratchFileEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonWorkDirectoryEntity", "WorkDirectory")
+                        .WithMany()
+                        .HasForeignKey("WorkDirectoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("WorkDirectory");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMetaSubagentReportEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
             modelBuilder.Entity("DysonHarness.DysonModelFavoriteEntity", b =>
                 {
                     b.HasOne("DysonHarness.DysonModelSlugEntity", "ModelSlug")
@@ -884,6 +1748,28 @@ namespace Harness.LocalDb.Migrations
                         .IsRequired();
 
                     b.Navigation("Provider");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonPendingUserQuestionEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonPlanEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonWorkDirectoryEntity", "WorkDirectory")
+                        .WithMany()
+                        .HasForeignKey("WorkDirectoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("WorkDirectory");
                 });
 
             modelBuilder.Entity("DysonHarness.DysonPluginHookAuditEntity", b =>
@@ -940,6 +1826,14 @@ namespace Harness.LocalDb.Migrations
                     b.Navigation("Installation");
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonRemotePairingRequestEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonRemoteDeviceEntity", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSessionEntity", b =>
                 {
                     b.HasOne("DysonHarness.DysonModelSlugEntity", "ModelSlug")
@@ -975,6 +1869,17 @@ namespace Harness.LocalDb.Migrations
                     b.Navigation("Session");
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonSessionSecretEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
             modelBuilder.Entity("DysonHarness.DysonSessionTodoEntity", b =>
                 {
                     b.HasOne("DysonHarness.DysonSessionEntity", "Session")
@@ -990,6 +1895,17 @@ namespace Harness.LocalDb.Migrations
                 {
                     b.HasOne("DysonHarness.DysonSessionEntity", "Session")
                         .WithMany("Turns")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonVoiceSidecarMemoryEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonSessionEntity", "Session")
+                        .WithMany()
                         .HasForeignKey("SessionId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();

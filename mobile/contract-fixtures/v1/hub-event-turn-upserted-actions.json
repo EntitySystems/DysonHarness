@@ -1,0 +1,21 @@
+[
+  "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70",
+  {
+    "id": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+    "kind": "DisplayInfo",
+    "assistantText": "Plan 464 is ready. Pick what to open.",
+    "startedUtc": "2026-12-07T09:00:00Z",
+    "completedUtc": "2026-12-07T09:00:00Z",
+    "toolCallCount": 0,
+    "actions": [
+      { "label": "Open plan", "func": "open_plan:464", "runsOn": "phone" },
+      { "label": "Scratch notes", "func": "open_scratch:12", "runsOn": "phone" },
+      { "label": "README", "func": "open_file:docs/remote/README.md", "runsOn": "phone" },
+      { "label": "Repo root", "func": "open_folder:.", "runsOn": "phone" },
+      { "label": "Docs site", "func": "open_url:https://example.com/docs", "runsOn": "phone" },
+      { "label": "Rebuild", "func": "rebuild_index", "runsOn": "pc" },
+      { "label": "Bad path", "func": "open_file:../secrets.txt", "runsOn": "pc" },
+      { "label": "Wear it", "func": "open_plan:7", "runsOn": "watch", "futureField": true }
+    ]
+  }
+]

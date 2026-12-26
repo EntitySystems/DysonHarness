@@ -15,7 +15,8 @@ public static class DysonSessionToolsetBuilder
         string agentMode,
         int interAgentDepth = 0,
         bool omitRootTaskCompletionTools = false,
-        Guid? modelSlugId = null)
+        Guid? modelSlugId = null,
+        IReadOnlySet<string>? discoveredCustomMcps = null)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -37,10 +38,12 @@ public static class DysonSessionToolsetBuilder
         // Dynamic sources merge after the general structural gates. This dedicated provider gate
         // deliberately runs after the merge, so neither a custom nor plugin catalog can expose
         // GenerateImage when the session did not configure an image-generation provider.
-        config.CustomMcpHost?.ApplyToPipeline(pipeline);
+        config.CustomMcpHost?.ApplyToPipeline(pipeline, discoveredCustomMcps);
         config.PluginMcpHost?.ApplyToPipeline(pipeline);
         ApplyImageGenerationProviderGate(pipeline, config);
+        ApplyCustomMcpDiscoveryGate(pipeline, config);
         ApplyDisabledTools(pipeline, ResolveDisabledTools(config, agentMode, modelSlugId));
+        ApplyModeCatalog(pipeline, agentMode, config);
         return pipeline;
     }
 
@@ -52,7 +55,8 @@ public static class DysonSessionToolsetBuilder
     public static DysonMcpPipeline BuildInitial(
         DysonAgentSessionConfig config,
         string agentMode,
-        Guid? modelSlugId = null)
+        Guid? modelSlugId = null,
+        IReadOnlySet<string>? discoveredCustomMcps = null)
     {
         ArgumentNullException.ThrowIfNull(config);
 
@@ -64,10 +68,12 @@ public static class DysonSessionToolsetBuilder
 
         pipeline.ConfigureShellExecuteForMode(
             string.Equals(agentMode, DysonAgentModes.Plan, StringComparison.OrdinalIgnoreCase));
-        config.CustomMcpHost?.ApplyToPipeline(pipeline);
+        config.CustomMcpHost?.ApplyToPipeline(pipeline, discoveredCustomMcps);
         config.PluginMcpHost?.ApplyToPipeline(pipeline);
         ApplyImageGenerationProviderGate(pipeline, config);
+        ApplyCustomMcpDiscoveryGate(pipeline, config);
         ApplyDisabledTools(pipeline, ResolveDisabledTools(config, agentMode, modelSlugId));
+        ApplyModeCatalog(pipeline, agentMode, config);
         return pipeline;
     }
 
@@ -100,21 +106,39 @@ public static class DysonSessionToolsetBuilder
     }
 
     /// <summary>
+    /// <c>ListCustomMcps</c> / <c>DiscoverCustomMcp</c> need a custom MCP host; without one they are removed.
+    /// </summary>
+    private static void ApplyCustomMcpDiscoveryGate(
+        DysonMcpPipeline pipeline,
+        DysonAgentSessionConfig config)
+    {
+        if (config.CustomMcpHost is not null)
+            return;
+
+        pipeline.Tools.Remove(DysonMcpPipeline.ListCustomMcpsToolName);
+        pipeline.Tools.Remove(DysonMcpPipeline.DiscoverCustomMcpToolName);
+    }
+
+    /// <summary>
     /// Re-apply denylist after structural gates that may <c>Ensure*</c> tools back into the catalog.
+    /// <paramref name="discoveredCustomMcps"/> is the owning session's active discovered set (null = none).
     /// </summary>
     public static void ReapplyDisabledTools(
         DysonMcpPipeline pipeline,
         DysonAgentSessionConfig config,
         string agentMode,
-        Guid? modelSlugId = null)
+        Guid? modelSlugId = null,
+        IReadOnlySet<string>? discoveredCustomMcps = null)
     {
         ArgumentNullException.ThrowIfNull(pipeline);
         ArgumentNullException.ThrowIfNull(config);
         // Reapply dynamic sources first; the provider gate and mode policy remain authoritative.
-        config.CustomMcpHost?.ApplyToPipeline(pipeline);
+        config.CustomMcpHost?.ApplyToPipeline(pipeline, discoveredCustomMcps);
         config.PluginMcpHost?.ApplyToPipeline(pipeline);
         ApplyImageGenerationProviderGate(pipeline, config);
+        ApplyCustomMcpDiscoveryGate(pipeline, config);
         ApplyDisabledTools(pipeline, ResolveDisabledTools(config, agentMode, modelSlugId));
+        ApplyModeCatalog(pipeline, agentMode, config);
     }
 
     /// <summary>
@@ -151,6 +175,40 @@ public static class DysonSessionToolsetBuilder
 
         return config.DisabledTools
             ?? (IReadOnlySet<string>)new HashSet<string>(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Meta Agent: strip to the allowlist (no project file/shell/wait/completion; temp-scoped WriteTempFile and ReadTempFile stay).
+    /// Browser tools already on the pipeline stay. Meta Agent never completes.
+    /// MessageVoiceModeSidecar is added only when <see cref="DysonAgentSessionConfig.Voice"/> is set.
+    /// Meta Agent Drone: drop AskQuestionFromParent and PromptUserDialogFromParent
+    /// (TriggerParentEvent stays) and add ReadMetaPlan / EditMetaPlan / SubmitMetaPlan.
+    /// Voice sidecar: exactly the five sidecar tools, voice on or off.
+    /// </summary>
+    private static void ApplyModeCatalog(
+        DysonMcpPipeline pipeline,
+        string agentMode,
+        DysonAgentSessionConfig config)
+    {
+        if (string.Equals(agentMode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
+        {
+            OmitRootTaskCompletionTools(pipeline);
+            DysonMetaAgentTools.ApplyAllowlist(pipeline);
+            if (config.Voice is not null)
+                pipeline.Tools[DysonVoiceSidecarTools.MessageVoiceModeSidecar.Name] =
+                    DysonVoiceSidecarTools.MessageVoiceModeSidecar;
+            return;
+        }
+
+        if (string.Equals(agentMode, DysonAgentModes.MetaAgentDrone, StringComparison.OrdinalIgnoreCase))
+            DysonMetaAgentTools.ApplyDroneAllowlist(pipeline);
+
+        if (DysonSessionPolicy.IsVoiceSidecar(agentMode))
+        {
+            OmitRootTaskCompletionTools(pipeline);
+            OmitSubmitSubagentReport(pipeline);
+            DysonVoiceSidecarTools.ApplyAllowlist(pipeline);
+        }
     }
 
     public static void OmitRootTaskCompletionTools(DysonMcpPipeline pipeline)

@@ -40,6 +40,12 @@ public sealed class DysonOpenRulesEntryDto
     /// runtime provider id is listed (case-insensitive).
     /// </summary>
     public string[]? Providers { get; set; }
+
+    /// <summary>
+    /// Optional agent-mode filter for AutoInclude. Null/empty → all modes; otherwise inject only
+    /// when the session agent mode is listed (case- and space-insensitive, e.g. <c>MetaAgent</c>).
+    /// </summary>
+    public string[]? Modes { get; set; }
 }
 
 /// <summary>Raw <c>openrules.json</c> document (PascalCase property names).</summary>
@@ -67,6 +73,12 @@ public sealed class DysonOpenRulesResolvedEntry
     /// runtime provider id is listed (case-insensitive).
     /// </summary>
     public IReadOnlyList<string>? Providers { get; init; }
+
+    /// <summary>
+    /// Optional agent-mode filter for AutoInclude. Null/empty → all modes; otherwise inject only
+    /// when the session agent mode is listed (case- and space-insensitive).
+    /// </summary>
+    public IReadOnlyList<string>? Modes { get; init; }
 }
 
 /// <summary>Loaded openrules config (manifest or implicit default).</summary>
@@ -157,23 +169,58 @@ public static class DysonOpenRules
     }
 
     /// <summary>
+    /// Empty/omitted <paramref name="modes"/> → all agent modes. Non-empty → only when
+    /// <paramref name="agentMode"/> is listed; a null/blank <paramref name="agentMode"/> is excluded
+    /// so a mode-scoped entry never leaks into an unknown context. Comparison ignores case and
+    /// spaces, so <c>MetaAgent</c> matches <see cref="DysonAgentModes.MetaAgent"/> (<c>Meta Agent</c>)
+    /// but not <c>Meta Agent Drone</c>.
+    /// </summary>
+    // ponytail: the mode is fixed when the suffix is built (create/load/mode switch) and only work
+    // roots whose openrules.json lists the entry get it. dyson-a2ui is also embedded and composed by
+    // DysonAgentSystemPrompts.BuildA2uiSkillBlock for every root Meta Agent (deduped against this copy).
+    public static bool AppliesToMode(IReadOnlyList<string>? modes, string? agentMode)
+    {
+        if (modes is null || modes.Count == 0)
+            return true;
+        if (string.IsNullOrWhiteSpace(agentMode))
+            return false;
+
+        var id = agentMode.Replace(" ", "", StringComparison.Ordinal);
+        for (var i = 0; i < modes.Count; i++)
+        {
+            var m = modes[i];
+            if (!string.IsNullOrWhiteSpace(m)
+                && string.Equals(m.Replace(" ", "", StringComparison.Ordinal), id, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Loads openrules from the work root. Missing manifest → implicit
     /// <c>{ Root: AGENTS.md, Rules: [], Skills: [] }</c> when <c>AGENTS.md</c> exists;
     /// otherwise returns null (no open-rules block).
     /// </summary>
-    public static Result<DysonOpenRulesConfig?, string> TryLoad(IDysonWorkspaceFileSystem fs)
+    public static async Task<Result<DysonOpenRulesConfig?, string>> TryLoadAsync(
+        IDysonWorkspaceFileSystem fs,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fs);
         if (!fs.IsInitialized)
             return Result<DysonOpenRulesConfig?, string>.AsError("Workspace filesystem is not initialized.");
 
-        var manifestExists = fs.FileExists(ManifestFileName);
+        var manifestExists = await fs.FileExistsAsync(ManifestFileName, cancellationToken)
+            .ConfigureAwait(false);
         if (manifestExists.IsError)
             return Result<DysonOpenRulesConfig?, string>.AsError(manifestExists.Error);
 
         if (!manifestExists.Value)
         {
-            var agentsExists = fs.FileExists(DefaultRootPath);
+            var agentsExists = await fs.FileExistsAsync(DefaultRootPath, cancellationToken)
+                .ConfigureAwait(false);
             if (agentsExists.IsError)
                 return Result<DysonOpenRulesConfig?, string>.AsError(agentsExists.Error);
             if (!agentsExists.Value)
@@ -189,7 +236,8 @@ public static class DysonOpenRules
             });
         }
 
-        var text = fs.ReadAllText(ManifestFileName);
+        var text = await fs.ReadAllTextAsync(ManifestFileName, cancellationToken)
+            .ConfigureAwait(false);
         if (text.IsError)
             return Result<DysonOpenRulesConfig?, string>.AsError(text.Error);
 
@@ -209,14 +257,17 @@ public static class DysonOpenRules
             ? DefaultRootPath
             : NormalizePath(doc.Root);
 
-        var rootExistsResult = fs.FileExists(rootPath);
+        var rootExistsResult = await fs.FileExistsAsync(rootPath, cancellationToken)
+            .ConfigureAwait(false);
         var rootExists = !rootExistsResult.IsError && rootExistsResult.Value;
 
-        var rules = ResolveEntries(fs, doc.Rules, isSkill: false);
+        var rules = await ResolveEntriesAsync(fs, doc.Rules, isSkill: false, cancellationToken)
+            .ConfigureAwait(false);
         if (rules.IsError)
             return Result<DysonOpenRulesConfig?, string>.AsError(rules.Error);
 
-        var skills = ResolveEntries(fs, doc.Skills, isSkill: true);
+        var skills = await ResolveEntriesAsync(fs, doc.Skills, isSkill: true, cancellationToken)
+            .ConfigureAwait(false);
         if (skills.IsError)
             return Result<DysonOpenRulesConfig?, string>.AsError(skills.Error);
 
@@ -255,27 +306,31 @@ public static class DysonOpenRules
     /// If <c>openrules.json</c> exists, returns its contents (<paramref name="created"/> false).
     /// If missing, writes the default document and returns it (<paramref name="created"/> true).
     /// </summary>
-    public static Result<(string Json, bool Created), string> InitializeOrRead(
-        IDysonWorkspaceFileSystem fs)
+    public static async Task<Result<(string Json, bool Created), string>> InitializeOrReadAsync(
+        IDysonWorkspaceFileSystem fs,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fs);
         if (!fs.IsInitialized)
             return Result<(string, bool), string>.AsError("Workspace filesystem is not initialized.");
 
-        var exists = fs.FileExists(ManifestFileName);
+        var exists = await fs.FileExistsAsync(ManifestFileName, cancellationToken)
+            .ConfigureAwait(false);
         if (exists.IsError)
             return Result<(string, bool), string>.AsError(exists.Error);
 
         if (exists.Value)
         {
-            var text = fs.ReadAllText(ManifestFileName);
+            var text = await fs.ReadAllTextAsync(ManifestFileName, cancellationToken)
+                .ConfigureAwait(false);
             if (text.IsError)
                 return Result<(string, bool), string>.AsError(text.Error);
             return Result<(string, bool), string>.AsValue((text.Value, false));
         }
 
         var json = JsonSerializer.Serialize(CreateDefaultDocument(), JsonOptions);
-        var write = fs.WriteAllText(ManifestFileName, json);
+        var write = await fs.WriteAllTextAsync(ManifestFileName, json, cancellationToken)
+            .ConfigureAwait(false);
         if (write.IsError)
             return Result<(string, bool), string>.AsError(write.Error);
 
@@ -287,10 +342,11 @@ public static class DysonOpenRules
     /// Creates <c>openrules.json</c> from <see cref="CreateDefaultDocument"/> when missing.
     /// Returns true when a row was added; false when already referenced.
     /// </summary>
-    public static Result<bool, string> EnsureAgentOptionalSkill(
+    public static async Task<Result<bool, string>> EnsureAgentOptionalSkillAsync(
         IDysonWorkspaceFileSystem fs,
         string skillMarkdownRelativePath,
-        string? description = null)
+        string? description = null,
+        CancellationToken cancellationToken = default)
     {
         // ponytail: DTO round-trip drops comments/unknown properties. Same serializer as
         // InitializeOrRead. Upgrade path: JsonNode merge.
@@ -320,7 +376,8 @@ public static class DysonOpenRules
         if (resolved.IsError)
             return Result<bool, string>.AsError(resolved.Error);
 
-        var loaded = TryReadManifestDocument(fs, createIfMissing: true);
+        var loaded = await TryReadManifestDocumentAsync(fs, createIfMissing: true, cancellationToken)
+            .ConfigureAwait(false);
         if (loaded.IsError)
             return Result<bool, string>.AsError(loaded.Error);
 
@@ -339,18 +396,19 @@ public static class DysonOpenRules
             Description = desc,
         });
 
-        return WriteManifest(fs, doc, value: true);
+        return await WriteManifestAsync(fs, doc, value: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Sets Mode on an existing Rules or Skills row. Does not create <c>openrules.json</c>.
     /// Returns true when Mode changed; false when already that mode.
     /// </summary>
-    public static Result<bool, string> SetEntryMode(
+    public static async Task<Result<bool, string>> SetEntryModeAsync(
         IDysonWorkspaceFileSystem fs,
         string path,
         bool isSkill,
-        string mode)
+        string mode,
+        CancellationToken cancellationToken = default)
     {
         // ponytail: DTO round-trip drops comments/unknown properties. Same serializer as
         // InitializeOrRead. Upgrade path: JsonNode merge.
@@ -366,7 +424,8 @@ public static class DysonOpenRules
                 $"'{DysonOpenRulesModes.AgentOptional}'.");
         }
 
-        var loaded = TryReadManifestDocument(fs, createIfMissing: false);
+        var loaded = await TryReadManifestDocumentAsync(fs, createIfMissing: false, cancellationToken)
+            .ConfigureAwait(false);
         if (loaded.IsError)
             return Result<bool, string>.AsError(loaded.Error);
 
@@ -388,7 +447,7 @@ public static class DysonOpenRules
             return Result<bool, string>.AsValue(false);
 
         entry.Mode = canonical;
-        return WriteManifest(fs, doc, value: true);
+        return await WriteManifestAsync(fs, doc, value: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -436,42 +495,19 @@ public static class DysonOpenRules
     }
 
     /// <summary>
-    /// Builds the AutoInclude open-rules markdown block for the session system prompt.
-    /// Local files only for URL entries (emits a short unfetched note). Prefer
-    /// <see cref="BuildSystemPromptBlockAsync(IDysonWorkspaceFileSystem, string?, CancellationToken)"/>.
-    /// </summary>
-    public static string? BuildSystemPromptBlock(
-        IDysonWorkspaceFileSystem fs,
-        string? providerId = null)
-    {
-        ArgumentNullException.ThrowIfNull(fs);
-        if (!fs.IsInitialized)
-            return null;
-
-        var loaded = TryLoad(fs);
-        if (loaded.IsError || loaded.Value is null)
-            return null;
-
-        return BuildSystemPromptBlockCore(
-            loaded.Value,
-            fs,
-            providerId,
-            urlBodyLoader: null);
-    }
-
-    /// <summary>
     /// Async AutoInclude block: fetches http(s) Path bodies; local files via FS.
     /// </summary>
     public static async Task<string?> BuildSystemPromptBlockAsync(
         IDysonWorkspaceFileSystem fs,
         string? providerId = null,
+        string? agentMode = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fs);
         if (!fs.IsInitialized)
             return null;
 
-        var loaded = TryLoad(fs);
+        var loaded = await TryLoadAsync(fs, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError || loaded.Value is null)
             return null;
 
@@ -479,6 +515,7 @@ public static class DysonOpenRules
                 loaded.Value,
                 fs,
                 providerId,
+                agentMode,
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -486,6 +523,7 @@ public static class DysonOpenRules
     /// <summary>
     /// Creates a local FS for <paramref name="workDirectoryAbsolutePath"/> and builds the block.
     /// Returns null when path is empty, FS init fails, or there is no open-rules content.
+    /// No agent mode: entries with <c>Modes</c> are excluded (use the providerId/agentMode overload).
     /// </summary>
     public static async Task<string?> BuildSystemPromptBlockAsync(
         string? workDirectoryAbsolutePath,
@@ -493,16 +531,18 @@ public static class DysonOpenRules
         await BuildSystemPromptBlockAsync(
                 workDirectoryAbsolutePath,
                 DysonOpenRulesProviders.Dyson,
+                agentMode: null,
                 cancellationToken)
             .ConfigureAwait(false);
 
     /// <summary>
     /// Creates a local FS for <paramref name="workDirectoryAbsolutePath"/> and builds the block
-    /// filtered for <paramref name="providerId"/>.
+    /// filtered for <paramref name="providerId"/> and <paramref name="agentMode"/>.
     /// </summary>
     public static async Task<string?> BuildSystemPromptBlockAsync(
         string? workDirectoryAbsolutePath,
         string? providerId,
+        string? agentMode = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(workDirectoryAbsolutePath))
@@ -514,16 +554,17 @@ public static class DysonOpenRules
         if (fsResult.IsError)
             return null;
 
-        return await BuildSystemPromptBlockAsync(fsResult.Value, providerId, cancellationToken)
+        return await BuildSystemPromptBlockAsync(fsResult.Value, providerId, agentMode, cancellationToken)
             .ConfigureAwait(false);
     }
 
     /// <summary>AgentOptional Rules + Skills for skill catalog / LoadSkill resolve.</summary>
-    public static IReadOnlyList<DysonOpenRulesResolvedEntry> ListAgentOptional(
+    public static async Task<IReadOnlyList<DysonOpenRulesResolvedEntry>> ListAgentOptionalAsync(
         IDysonWorkspaceFileSystem fs,
-        string? providerId = null)
+        string? providerId = null,
+        CancellationToken cancellationToken = default)
     {
-        var loaded = TryLoad(fs);
+        var loaded = await TryLoadAsync(fs, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError || loaded.Value is null)
             return [];
 
@@ -541,13 +582,15 @@ public static class DysonOpenRules
     /// JSON summary for <c>GetOpenRulesConfig</c> (no file bodies). Returns all manifest rows
     /// (no provider filter). Missing manifest notes the implicit Root default when applicable.
     /// </summary>
-    public static string FormatConfigSummaryJson(IDysonWorkspaceFileSystem fs)
+    public static async Task<string> FormatConfigSummaryJsonAsync(
+        IDysonWorkspaceFileSystem fs,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fs);
         if (!fs.IsInitialized)
             return """{"error":"Workspace filesystem is not initialized."}""";
 
-        var loaded = TryLoad(fs);
+        var loaded = await TryLoadAsync(fs, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError)
         {
             return JsonSerializer.Serialize(new { error = loaded.Error }, JsonOptions);
@@ -732,6 +775,7 @@ public static class DysonOpenRules
         DysonOpenRulesConfig config,
         IDysonWorkspaceFileSystem fs,
         string? providerId,
+        string? agentMode,
         CancellationToken cancellationToken)
     {
         // Pre-fetch URL AutoInclude bodies that apply to this provider.
@@ -742,7 +786,8 @@ public static class DysonOpenRules
         foreach (var entry in config.Rules.Concat(config.Skills)
                      .Where(e => DysonOpenRulesModes.IsAutoInclude(e.Mode)
                          && e.IsUrl
-                         && AppliesToProvider(e, id)))
+                         && AppliesToProvider(e, id)
+                         && AppliesToMode(e.Modes, agentMode)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (urlBodies.ContainsKey(entry.Path))
@@ -754,10 +799,11 @@ public static class DysonOpenRules
                 urlBodies[entry.Path + "\0error"] = fetched.Error;
         }
 
-        return BuildSystemPromptBlockCore(
+        return await BuildSystemPromptBlockCoreAsync(
             config,
             fs,
             providerId,
+            agentMode,
             urlPath =>
             {
                 if (urlBodies.TryGetValue(urlPath, out var body) && body is not null)
@@ -767,14 +813,17 @@ public static class DysonOpenRules
                     ? e
                     : "URL body unavailable";
                 return Result<string, string>.AsError(err);
-            });
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
-    private static string? BuildSystemPromptBlockCore(
+    private static async Task<string?> BuildSystemPromptBlockCoreAsync(
         DysonOpenRulesConfig config,
         IDysonWorkspaceFileSystem fs,
         string? providerId,
-        Func<string, Result<string, string>>? urlBodyLoader)
+        string? agentMode,
+        Func<string, Result<string, string>>? urlBodyLoader,
+        CancellationToken cancellationToken)
     {
         var id = string.IsNullOrWhiteSpace(providerId)
             ? DysonOpenRulesProviders.Dyson
@@ -790,58 +839,66 @@ public static class DysonOpenRules
         sb.AppendLine();
 
         var remaining = MaxTotalChars;
-        AppendFileSection(
+        remaining = await AppendFileSectionAsync(
             sb,
-            ref remaining,
+            remaining,
             header: $"[OpenRules Manifest: {ManifestFileName}]",
             path: ManifestFileName,
             description: null,
             fs,
             exists: config.ManifestPresent,
             isUrl: false,
-            urlBodyLoader);
+            urlBodyLoader,
+            cancellationToken).ConfigureAwait(false);
 
-        AppendFileSection(
+        remaining = await AppendFileSectionAsync(
             sb,
-            ref remaining,
+            remaining,
             header: $"[OpenRules Root: {config.RootPath}]",
             path: config.RootPath,
             description: null,
             fs,
             exists: config.RootExists,
             isUrl: false,
-            urlBodyLoader);
+            urlBodyLoader,
+            cancellationToken).ConfigureAwait(false);
 
         foreach (var entry in config.Rules.Where(e =>
-                     DysonOpenRulesModes.IsAutoInclude(e.Mode) && AppliesToProvider(e, id)))
+                     DysonOpenRulesModes.IsAutoInclude(e.Mode)
+                     && AppliesToProvider(e, id)
+                     && AppliesToMode(e.Modes, agentMode)))
         {
-            AppendFileSection(
+            remaining = await AppendFileSectionAsync(
                 sb,
-                ref remaining,
+                remaining,
                 header: $"[OpenRules AutoInclude Rule: {entry.Path}]",
                 path: entry.Path,
                 description: entry.Description,
                 fs,
                 exists: entry.Exists,
                 isUrl: entry.IsUrl,
-                urlBodyLoader);
+                urlBodyLoader,
+                cancellationToken).ConfigureAwait(false);
             if (remaining <= 0)
                 break;
         }
 
         foreach (var entry in config.Skills.Where(e =>
-                     DysonOpenRulesModes.IsAutoInclude(e.Mode) && AppliesToProvider(e, id)))
+                     DysonOpenRulesModes.IsAutoInclude(e.Mode)
+                     && AppliesToProvider(e, id)
+                     && AppliesToMode(e.Modes, agentMode)))
         {
-            AppendFileSection(
+            remaining = await AppendFileSectionAsync(
                 sb,
-                ref remaining,
+                remaining,
                 header: $"[OpenRules AutoInclude Skill: {entry.Path}]",
                 path: entry.Path,
                 description: entry.Description,
                 fs,
                 exists: entry.Exists,
                 isUrl: entry.IsUrl,
-                urlBodyLoader);
+                urlBodyLoader,
+                cancellationToken).ConfigureAwait(false);
             if (remaining <= 0)
                 break;
         }
@@ -866,12 +923,14 @@ public static class DysonOpenRules
             exists = e.Exists,
             isUrl = e.IsUrl,
             Providers = e.Providers is { Count: > 0 } ? e.Providers : null,
+            Modes = e.Modes is { Count: > 0 } ? e.Modes : null,
         };
 
-    private static Result<IReadOnlyList<DysonOpenRulesResolvedEntry>, string> ResolveEntries(
+    private static async Task<Result<IReadOnlyList<DysonOpenRulesResolvedEntry>, string>> ResolveEntriesAsync(
         IDysonWorkspaceFileSystem fs,
         List<DysonOpenRulesEntryDto>? entries,
-        bool isSkill)
+        bool isSkill,
+        CancellationToken cancellationToken)
     {
         if (entries is null || entries.Count == 0)
             return Result<IReadOnlyList<DysonOpenRulesResolvedEntry>, string>.AsValue([]);
@@ -901,13 +960,15 @@ public static class DysonOpenRules
             else
             {
                 exists = false;
-                var existsFile = fs.FileExists(path);
+                var existsFile = await fs.FileExistsAsync(path, cancellationToken)
+                    .ConfigureAwait(false);
                 if (!existsFile.IsError)
                 {
                     exists = existsFile.Value;
                     if (!exists)
                     {
-                        var existsDir = fs.DirectoryExists(path);
+                        var existsDir = await fs.DirectoryExistsAsync(path, cancellationToken)
+                            .ConfigureAwait(false);
                         if (!existsDir.IsError)
                             exists = existsDir.Value;
                     }
@@ -926,6 +987,17 @@ public static class DysonOpenRules
                     providers = null;
             }
 
+            IReadOnlyList<string>? modes = null;
+            if (raw.Modes is { Length: > 0 })
+            {
+                modes = raw.Modes
+                    .Where(m => !string.IsNullOrWhiteSpace(m))
+                    .Select(m => m.Trim())
+                    .ToArray();
+                if (modes.Count == 0)
+                    modes = null;
+            }
+
             list.Add(new DysonOpenRulesResolvedEntry
             {
                 Path = path,
@@ -937,25 +1009,27 @@ public static class DysonOpenRules
                 IsSkill = isSkill,
                 IsUrl = isUrl,
                 Providers = providers,
+                Modes = modes,
             });
         }
 
         return Result<IReadOnlyList<DysonOpenRulesResolvedEntry>, string>.AsValue(list);
     }
 
-    private static void AppendFileSection(
+    private static async Task<int> AppendFileSectionAsync(
         StringBuilder sb,
-        ref int remaining,
+        int remaining,
         string header,
         string path,
         string? description,
         IDysonWorkspaceFileSystem fs,
         bool exists,
         bool isUrl,
-        Func<string, Result<string, string>>? urlBodyLoader)
+        Func<string, Result<string, string>>? urlBodyLoader,
+        CancellationToken cancellationToken)
     {
         if (remaining <= 0)
-            return;
+            return remaining;
 
         sb.AppendLine(header);
         if (!string.IsNullOrWhiteSpace(description))
@@ -966,8 +1040,7 @@ public static class DysonOpenRules
             var warn = $"(missing: {path})";
             sb.AppendLine(warn);
             sb.AppendLine();
-            remaining -= header.Length + warn.Length + 8;
-            return;
+            return remaining - header.Length - warn.Length - 8;
         }
 
         string body;
@@ -975,11 +1048,10 @@ public static class DysonOpenRules
         {
             if (urlBodyLoader is null)
             {
-                var warn = $"(url not fetched in sync path: {path})";
+                var warn = $"(unreadable url: {path} — URL body unavailable)";
                 sb.AppendLine(warn);
                 sb.AppendLine();
-                remaining -= header.Length + warn.Length + 8;
-                return;
+                return remaining - header.Length - warn.Length - 8;
             }
 
             var fetched = urlBodyLoader(path);
@@ -988,22 +1060,20 @@ public static class DysonOpenRules
                 var warn = $"(unreadable url: {path} — {fetched.Error})";
                 sb.AppendLine(warn);
                 sb.AppendLine();
-                remaining -= header.Length + warn.Length + 8;
-                return;
+                return remaining - header.Length - warn.Length - 8;
             }
 
             body = fetched.Value;
         }
         else
         {
-            var text = fs.ReadAllText(path);
+            var text = await fs.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
             if (text.IsError)
             {
                 var warn = $"(unreadable: {path} — {text.Error})";
                 sb.AppendLine(warn);
                 sb.AppendLine();
-                remaining -= header.Length + warn.Length + 8;
-                return;
+                return remaining - header.Length - warn.Length - 8;
             }
 
             body = text.Value;
@@ -1016,14 +1086,15 @@ public static class DysonOpenRules
 
         sb.AppendLine(body.TrimEnd());
         sb.AppendLine();
-        remaining -= header.Length + body.Length + 8;
+        return remaining - header.Length - body.Length - 8;
     }
 
-    private static Result<DysonOpenRulesDocumentDto, string> TryReadManifestDocument(
+    private static async Task<Result<DysonOpenRulesDocumentDto, string>> TryReadManifestDocumentAsync(
         IDysonWorkspaceFileSystem fs,
-        bool createIfMissing)
+        bool createIfMissing,
+        CancellationToken cancellationToken)
     {
-        var exists = fs.FileExists(ManifestFileName);
+        var exists = await fs.FileExistsAsync(ManifestFileName, cancellationToken).ConfigureAwait(false);
         if (exists.IsError)
             return Result<DysonOpenRulesDocumentDto, string>.AsError(exists.Error);
 
@@ -1034,7 +1105,7 @@ public static class DysonOpenRules
             return Result<DysonOpenRulesDocumentDto, string>.AsValue(CreateDefaultDocument());
         }
 
-        var text = fs.ReadAllText(ManifestFileName);
+        var text = await fs.ReadAllTextAsync(ManifestFileName, cancellationToken).ConfigureAwait(false);
         if (text.IsError)
             return Result<DysonOpenRulesDocumentDto, string>.AsError(text.Error);
 
@@ -1051,13 +1122,15 @@ public static class DysonOpenRules
         }
     }
 
-    private static Result<bool, string> WriteManifest(
+    private static async Task<Result<bool, string>> WriteManifestAsync(
         IDysonWorkspaceFileSystem fs,
         DysonOpenRulesDocumentDto doc,
-        bool value)
+        bool value,
+        CancellationToken cancellationToken)
     {
         var json = JsonSerializer.Serialize(doc, JsonOptions);
-        var write = fs.WriteAllText(ManifestFileName, json);
+        var write = await fs.WriteAllTextAsync(ManifestFileName, json, cancellationToken)
+            .ConfigureAwait(false);
         if (write.IsError)
             return Result<bool, string>.AsError(write.Error);
         return Result<bool, string>.AsValue(value);

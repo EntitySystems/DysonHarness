@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -8,7 +7,7 @@ namespace DysonHarness;
 /// <summary>
 /// Shared Begin / Complete / Verify connection flow for CLIProxy-backed managed providers.
 /// </summary>
-public abstract class ManagedInferenceProviderBase
+public abstract class ManagedInferenceProviderBase : IManagedConnectionProvider
 {
     public static readonly string[] DefaultReasoningModes =
         ["none", "minimal", "low", "medium", "high", "xhigh"];
@@ -40,6 +39,10 @@ public abstract class ManagedInferenceProviderBase
 
     /// <summary>owned_by / type tokens used to filter <c>/v1/models</c>.</summary>
     protected abstract IReadOnlyList<string> ModelOwnerTokens { get; }
+
+    /// <summary>CLIProxy keeps its own credentials; Disconnect is local tracking only (no-op).</summary>
+    public Task<VoidResult<string>> DisconnectAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(VoidResult<string>.Success);
 
     public async Task<VoidResult<string>> EnsureProxyAsync(
         IProgress<CliProxyDownloadProgress>? progress = null,
@@ -78,6 +81,17 @@ public abstract class ManagedInferenceProviderBase
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
     }
+
+    /// <summary>Manual multi-account UI. Only Claude is supported; other providers return false.</summary>
+    public virtual bool SupportsManualAccounts => false;
+
+    /// <summary>
+    /// Runs from <see cref="CompleteConnectionAsync"/> only when auth-status is complete.
+    /// Default is success (no extra pin).
+    /// </summary>
+    protected virtual Task<VoidResult<string>> OnConnectionCompletedAsync(
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(VoidResult<string>.Success);
 
     /// <summary>
     /// Provider-specific checks before the management auth-url GET (e.g. Codex OAuth port).
@@ -133,7 +147,7 @@ public abstract class ManagedInferenceProviderBase
             obj["expires_in"]?.GetValue<int?>());
 
         if (openBrowser)
-            TryOpenBrowser(begin.AuthUrl);
+            begin = await begin.OpenInBrowserAsync(DysonOsLauncher.OpenUrlAsync).ConfigureAwait(false);
 
         return Result<ManagedConnectionBegin, string>.AsValue(begin);
     }
@@ -169,6 +183,13 @@ public abstract class ManagedInferenceProviderBase
             ?? obj?["message"]?.GetValue<string>();
 
         var isComplete = string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase);
+        if (isComplete)
+        {
+            var pinned = await OnConnectionCompletedAsync(cancellationToken).ConfigureAwait(false);
+            if (pinned.IsError)
+                return Result<ManagedConnectionComplete, string>.AsError(pinned.Error);
+        }
+
         return Result<ManagedConnectionComplete, string>.AsValue(
             new ManagedConnectionComplete(status, isComplete, message));
     }
@@ -385,21 +406,6 @@ public abstract class ManagedInferenceProviderBase
             .ConfigureAwait(false);
     }
 
-    private static void TryOpenBrowser(string url)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = url,
-                UseShellExecute = true,
-            });
-        }
-        catch
-        {
-            // UI still shows the URL
-        }
-    }
 }
 
 public sealed record ManagedModelInfo(

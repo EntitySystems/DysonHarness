@@ -47,6 +47,7 @@ Not an MCP catalog tool. Only recognized when `Function` is exactly `JDSL:Return
 - Max action nesting depth **8**
 - Max nested invocations **50** (ReturnOutput does not increment)
 - No self-call of this tool
+- No nested `SubmitSubagentReport` (fatal; call it directly so the no-summarize flag, failure strikes and report gate see it)
 - Nested `Stage` inherits outer call; `CallId` = `{parent}/n{i}`
 - Nested `EndsCurrentTurn` stops after that node’s success/failure path (skips `ContinueWith`) and surfaces on the outer result
 
@@ -65,7 +66,7 @@ flowchart TD
 - **FunctionCall:** resolve args → dispatch → `IsError` ? `OnFailure` : `OnSuccess` → then `ContinueWith` (unless `EndsCurrentTurn` or prior `ReturnOutput`)
 - **`JDSL:ReturnOutput`:** resolve `output` → on success set return + stop; on arg error use normal `OnFailure` path
 - **Loop:** while Condition is `!IsError` and under `MaxIterations`, run Action; Condition `IsError` exits normally; `ReturnOutput` stops the loop
-- **Outer IsError:** parse/cap/unknown-tool/self-call, or unhandled leaf error (no successful `OnFailure` path)
+- **Outer IsError:** parse/cap/unknown-tool/self-call/nested-report, or unhandled leaf error (no successful `OnFailure` path)
 
 ## Flow result (UI)
 

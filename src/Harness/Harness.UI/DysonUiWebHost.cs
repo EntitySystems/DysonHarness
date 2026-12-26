@@ -2,6 +2,7 @@ using ApexCharts;
 using DysonHarness;
 using Harness.UI.Components;
 using Harness.UI.Demo;
+using Harness.UI.UiHost;
 using Harness.UI.Files;
 using Harness.UI.Logging;
 using Harness.UI.Services;
@@ -12,7 +13,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Harness.UI;
 
-/// <summary>Shared Blazor Interactive Server host used by CLI <c>Harness.UI</c> and the Windows CEF shell.</summary>
+/// <summary>Shared Blazor Interactive Server host used by CLI <c>Harness.UI</c> and the Windows WebView2 shell.</summary>
 public static class DysonUiWebHost
 {
     public static WebApplication Create(string[] args, DysonUiWebHostOptions? options = null)
@@ -39,9 +40,27 @@ public static class DysonUiWebHost
         if (!builder.Environment.IsDevelopment())
             builder.WebHost.UseStaticWebAssets();
 
+        // Debug port. launchSettings.json (http/https profiles) is 5181, but `dotnet run
+        // --no-launch-profile` never reads that file and would otherwise fall back to Kestrel
+        // :5000. Development with no explicit URL binds 5181. The installed Windows shell does
+        // not use a fixed port: App.xaml.cs passes http://127.0.0.1:0 (ephemeral loopback).
+        // Published Linux Harness.UI has no launchSettings and is Production, so it keeps
+        // the Kestrel default (http://localhost:5000) unless the caller passes a URL.
+        // The macOS desktop shell passes http://127.0.0.1:0, same as the Windows shell.
+        // An explicit URL still wins: --urls, ASPNETCORE_URLS, or DysonUiWebHostOptions.Urls.
+        if (builder.Environment.IsDevelopment()
+            && string.IsNullOrWhiteSpace(options.Urls)
+            && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+            builder.WebHost.UseUrls("http://localhost:5181");
+
         builder.Services.AddRazorComponents()
             .AddInteractiveServerComponents();
         builder.Services.AddApexCharts();
+        // Controllers are filtered by exact namespace; the default ControllerFeatureProvider is replaced
+        // so remote LAN controllers (Harness.UI.Remote.Controllers) are never mapped on the loopback UI app.
+        builder.Services.AddControllers()
+            .ConfigureApplicationPartManager(m =>
+                global::Harness.UI.Remote.DysonControllerNamespaceFilter.Apply(m, "Harness.UI.Remote.Controllers.UiHost"));
 
         builder.Services.AddHttpClient();
         builder.Services.AddHttpClient(SkillsHubSkillExplorerProvider.ProviderId, client =>
@@ -116,6 +135,10 @@ public static class DysonUiWebHost
         builder.Services.AddScoped<IDysonPluginPackageService, DysonPluginPackageService>();
         builder.Services.AddScoped<DysonPluginLifecycleService>();
         builder.Services.AddScoped(sp => DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current));
+        builder.Services.AddSingleton(sp => new DysonMcpOAuthService(
+            sp.GetRequiredService<IDysonMcpOAuthCredentialRepository>(),
+            DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current),
+            hostingMode));
         builder.Services.AddScoped<DysonPluginVariableService>();
         builder.Services.AddScoped<DysonPluginHookSecurityService>();
         builder.Services.AddSingleton<DysonPluginMcpResolver>();
@@ -126,27 +149,112 @@ public static class DysonUiWebHost
             return new DysonCliProxyHost(factory.CreateClient("cliproxy"));
         });
         builder.Services.AddHttpClient("cliproxy");
-        builder.Services.AddScoped(sp =>
+        // Process lifetime, not the circuit. AdoptLiveSession (4f35c0d) hands this client to
+        // DysonSessionRuntime; disposing it with the circuit made the next request throw ObjectDisposedException.
+        AddSessionHttpClient(builder.Services);
+        // Native xAI/Grok: host-level client identity overrides (config Dyson:XaiGrok), a plain "xai-oauth" client for
+        // the OAuth endpoints, and XaiGrokRequestHandler on the DEFAULT client (acts only on dyson-xai:<guid> bearers).
+        builder.Services.AddSingleton(
+            builder.Configuration.GetSection(XaiGrokClientOptions.SectionName).Get<XaiGrokClientOptions>()
+            ?? new XaiGrokClientOptions());
+        builder.Services.AddHttpClient("xai-oauth");
+        builder.Services.AddSingleton(sp =>
         {
             var factory = sp.GetRequiredService<IHttpClientFactory>();
-            return factory.CreateClient();
+            return new XaiOAuthClient(() => factory.CreateClient("xai-oauth"));
         });
+        builder.Services.AddSingleton<XaiGrokAuthService>();
+        builder.Services.AddTransient<XaiGrokRequestHandler>();
+        // Native ChatGPT Codex: User-Agent override (config Dyson:OpenAiCodex), a plain "openai-codex-oauth"
+        // client for the token endpoint, and OpenAiCodexRequestHandler on the DEFAULT client
+        // (acts only on dyson-openai-codex:<guid> bearers).
+        builder.Services.AddSingleton(
+            builder.Configuration.GetSection(OpenAiCodexClientOptions.SectionName).Get<OpenAiCodexClientOptions>()
+            ?? new OpenAiCodexClientOptions());
+        builder.Services.AddHttpClient("openai-codex-oauth");
+        builder.Services.AddSingleton(sp =>
+        {
+            var factory = sp.GetRequiredService<IHttpClientFactory>();
+            return new OpenAiCodexOAuthClient(() => factory.CreateClient("openai-codex-oauth"));
+        });
+        builder.Services.AddSingleton<OpenAiCodexAuthService>();
+        builder.Services.AddTransient<OpenAiCodexRequestHandler>();
+        builder.Services.AddHttpClient(Microsoft.Extensions.Options.Options.DefaultName)
+            .AddHttpMessageHandler<XaiGrokRequestHandler>()
+            .AddHttpMessageHandler<OpenAiCodexRequestHandler>();
         builder.Services.AddScoped<ManagedInferenceProviderCatalog>();
 #if WINDOWS
-        builder.Services.AddSingleton<IDysonBrowserControl, DysonCefBrowserControl>();
+        builder.Services.AddSingleton<IDysonBrowserControl, DysonWebView2BrowserControl>();
+        builder.Services.AddSingleton<IDysonAudioPlayback, DysonWindowsAudioPlayback>();
+        builder.Services.AddSingleton<IDysonAudioCapture, DysonWindowsAudioCapture>();
 #endif
+        options.ConfigureServices?.Invoke(builder.Services);
         builder.Services.AddSingleton<IDysonSessionRuntimeScopeFactory, DysonUiSessionRuntimeScopeFactory>();
         builder.Services.AddSingleton<DysonSessionRuntimeRegistry>();
         builder.Services.AddSingleton<DysonMessageBus>();
+        builder.Services.AddSingleton(sp => new DysonDesktopPresence());
+        global::Harness.UI.Remote.DysonRemoteAccessHost.Register(builder.Services, hostingMode);
+        // Master machines (local now; remote peers register themselves later). Local needs the facade registered above.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            builder.Services.AddSingleton<DysonLocalMasterMachine>();
+            builder.Services.AddSingleton<DysonMasterMachineRegistry>();
+            builder.Services.AddSingleton<IDysonMdnsBrowser, global::Harness.UI.Remote.Mdns.DysonMdnsBrowser>();
+            builder.Services.AddSingleton<IDysonPeerDiscovery>(sp => new DysonLanMdnsDiscovery(
+                sp.GetRequiredService<IDysonMdnsBrowser>(),
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var id = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteInstallId, ct).ConfigureAwait(false);
+                    return id.IsSuccess ? id.Value : null;
+                }));
+            // Remote peers (this desktop as a client). The sealer takes its own protector: the scoped one cannot feed a singleton.
+            builder.Services.AddSingleton(_ => new DysonRemotePeerTokenSealer(DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current)));
+            builder.Services.AddSingleton<IDysonPeerTransport, DysonLanHubTransport>();
+            builder.Services.AddSingleton<DysonPeerPairingClient>();
+            builder.Services.AddSingleton(sp => new DysonRemotePeerConnectorOptions(
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var id = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteInstallId, ct).ConfigureAwait(false);
+                    return id.IsSuccess ? id.Value : null;
+                },
+                async ct =>
+                {
+                    await using var scope = sp.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                    var name = await scope.ServiceProvider.GetRequiredService<IDysonSubjectSettingsRepository>()
+                        .GetSettingAsync(DysonAppSettingKeys.RemoteAccessDisplayName, ct).ConfigureAwait(false);
+                    return name.IsSuccess && !string.IsNullOrWhiteSpace(name.Value) ? name.Value.Trim() : Environment.MachineName;
+                },
+                () => DysonAppVersionInfo.Local.Version,
+                () => sp.GetService<global::Harness.UI.Remote.DysonRemoteAccessHost>()?.Fingerprint));
+            builder.Services.AddSingleton<DysonRemotePeerConnector>();
+        }
+        builder.Services.AddSingleton<DysonGitRepoChangePublisher>();
+        // Cloud registers no provider: gh would carry the operator's credentials across subjects.
+        if (hostingMode == DysonHostingMode.Local)
+            builder.Services.AddSingleton<DysonVersionControlProviderFactory>(_ => () => new DysonGitHubVersionControlProvider());
+        builder.Services.AddSingleton<DysonVersionControlRegistry>();
         builder.Services.AddSingleton<DysonSessionEventPublisher>();
         builder.Services.AddScoped<DysonUiRuntimeAttachment>();
         builder.Services.AddScoped<IDysonAgentSessionRuntimeFactory, DysonUiAgentSessionRuntimeFactory>();
         builder.Services.AddScoped<DysonUiAgentSessionRuntimeConfigBuilder>();
-        builder.Services.AddScoped<DysonSessionRuntime>();
+        // In-memory work-directory owner. One per scope, including the retained subject scope. Not Windows-only. Not a singleton.
+        builder.Services.AddScoped<DysonWorkDirectoryFocus>();
         builder.Services.AddScoped<DysonUiHost>();
+#if DYSON_PREVIEW
+        builder.Services.AddScoped<IDysonDemoHooks, DysonUiDemoHooks>();
+#endif
+        // Stub on stable (IsRunning is always false); real runner when DYSON_PREVIEW is defined.
+        builder.Services.AddScoped<DysonDemoScenarioRunner>();
         builder.Services.AddSingleton<DysonFilePreviewStore>();
         builder.Services.AddScoped<ThemeService>();
         builder.Services.AddScoped<ConfirmDialogService>();
+        // Per circuit, outside MainLayout: the layout instance is replaced on / <-> /settings/*, dismissals must survive that.
+        builder.Services.AddScoped<DysonMcpSignInPromptState>();
+        builder.Services.AddScoped<FileStorageConnectService>();
         builder.Services.AddSingleton<DysonFileTreeService>();
         builder.Services.AddSingleton<DysonGitChangesService>();
         builder.Services.AddHttpClient(DysonGitHubReleaseClient.HttpClientName, client =>
@@ -170,6 +278,59 @@ public static class DysonUiWebHost
             var factory = sp.GetRequiredService<IHttpClientFactory>();
             return new DysonEmbeddedRuntimeInstaller(factory.CreateClient("embedded-runtimes"));
         });
+        builder.Services.AddSingleton(sp =>
+        {
+            var version = DysonAppVersionInfo.Local;
+            var root = DysonSpeechPaths.GetInstallRoot(
+                DysonBuildInfo.Current,
+                version.IsStampedRelease ? version.EffectiveChannel : null);
+            var factory = sp.GetRequiredService<IHttpClientFactory>();
+            return new DysonSpeechInstaller(factory.CreateClient("embedded-runtimes"), root);
+        });
+        // Extensions (plan 558): Local only. Cloud would run Gortex as the server operator against server paths.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            builder.Services.AddSingleton<DysonRuntimeExtensionMcpPipeline>();
+            builder.Services.AddSingleton<IDysonExtension>(sp => new DysonGortexExtension(
+                sp.GetRequiredService<DysonRuntimeExtensionMcpPipeline>(),
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient("embedded-runtimes"),
+                DysonAppPaths.GetExtensionsDirectory(DysonBuildInfo.Current)));
+            builder.Services.AddSingleton(sp => new DysonExtensionService(
+                sp.GetServices<IDysonExtension>(),
+                sp.GetRequiredService<DysonRuntimeExtensionMcpPipeline>()));
+        }
+        builder.Services.AddScoped(sp => new DysonActiveSpeechToText(
+            sp.GetRequiredService<IDysonSpeechModelRepository>(),
+            sp.GetRequiredService<IDysonSubjectSettingsRepository>(),
+            sp.GetRequiredService<DysonSpeechInstaller>().InstallRoot));
+        builder.Services.AddScoped<IDysonSpeechToText>(sp => sp.GetRequiredService<DysonActiveSpeechToText>());
+        builder.Services.AddScoped(sp => new DysonActiveTextToSpeech(
+            sp.GetRequiredService<IDysonSpeechModelRepository>(),
+            sp.GetRequiredService<IDysonSubjectSettingsRepository>(),
+            sp.GetRequiredService<DysonSpeechInstaller>().InstallRoot));
+        builder.Services.AddScoped<IDysonTextToSpeech>(sp => sp.GetRequiredService<DysonActiveTextToSpeech>());
+#if WINDOWS
+        // Circuit Settings and the retained voice service each get a tryout. Both share the singleton playback and capture devices.
+        builder.Services.AddScoped<DysonSpeechTryout>();
+        // One voice service in the retained subject scope (DysonSessionRuntime.Voice). Circuits must not resolve it.
+        // Not a singleton and not a static.
+        builder.Services.AddScoped<DysonVoiceMode>();
+#endif
+        // After the bus and (on Windows) DysonVoiceMode, so the runtime gets both.
+        builder.Services.AddSingleton(sp => new DysonSlugDefaultMaxTargetContextChanged((slugId, tokens) =>
+            sp.GetRequiredService<DysonMessageBus>().Publish(
+                DysonBusScopes.Wildcard,
+                new DysonSlugDefaultMaxTargetContextChangedEvent(slugId, tokens))));
+        builder.Services.AddScoped<DysonSessionRuntime>(sp => new DysonSessionRuntime(
+            sp.GetRequiredService<IDysonSubjectContext>(),
+            sp.GetRequiredService<IDysonSessionRepository>(),
+            sp.GetRequiredService<IDysonAgentSessionRuntimeFactory>(),
+            sp.GetService<DysonSessionEventPublisher>(),
+            sp.GetService<DysonWorkDirectoryFocus>(),
+            sp.GetService<DysonVoiceMode>(),
+            sp.GetService<DysonMessageBus>(),
+            sp.GetService<DysonVersionControlRegistry>(),
+            sp.GetService<IDysonWorkDirectoryRepository>()));
 
         if (hostingMode == DysonHostingMode.Cloud)
             builder.Services.AddScoped<CircuitHandler, DysonCloudSubjectCircuitHandler>();
@@ -180,6 +341,8 @@ public static class DysonUiWebHost
         builder.Services.Configure<Microsoft.AspNetCore.Components.Server.CircuitOptions>(o =>
         {
             o.DetailedErrors = hostingMode != DysonHostingMode.Cloud;
+            // Framework calls we do not own (hash scroll) must not pin the circuit for a minute.
+            o.JSInteropDefaultCallTimeout = DysonCircuitJs.Timeout;
         });
 
         var app = builder.Build();
@@ -191,6 +354,12 @@ public static class DysonUiWebHost
                 .CreateDbContext();
             db.EnsureMigrated();
         }
+
+        // Read version.json before any circuit exists (rules_blazor_circuit).
+        _ = DysonAppVersionInfo.Local;
+
+        // Backstop for RequestSecureData temp files a crash left behind.
+        _ = Task.Run(() => DysonSecureDataFiles.SweepStale());
 
         app.Lifetime.ApplicationStopping.Register(() =>
         {
@@ -213,7 +382,83 @@ public static class DysonUiWebHost
             {
                 // ignore shutdown races
             }
+
+            // Extensions (plan 558 §7): cancel installs + stop the Gortex daemon, release pipeline holds, then dispose every
+            // custom MCP host (and so every stdio child, file or extension). Each step is capped at 5 s.
+            StopWithCap(() => app.Services.GetService<DysonExtensionService>()?.DisposeAsync() ?? ValueTask.CompletedTask);
+            StopWithCap(() => app.Services.GetService<DysonRuntimeExtensionMcpPipeline>()?.DisposeAsync() ?? ValueTask.CompletedTask);
+            StopWithCap(() => new ValueTask(DysonCustomMcpHostRegistry.DisposeAllAsync()));
+
+            DysonSecureDataFiles.DeleteAllTracked();
+            DysonPhononSpeech.StopSidecar();
+            DysonCrispSpeech.StopSidecar();
+            DysonNemotronSpeech.Stop();
+            DysonPocketSpeech.StopBridge();
+            DysonQwenSpeech.StopBridge();
+            DysonChatterboxSpeech.StopBridge();
         });
+
+        DysonCustomMcpHostRegistry.OAuth = app.Services.GetRequiredService<DysonMcpOAuthService>();
+
+        if (app.Services.GetService<DysonRuntimeExtensionMcpPipeline>() is { } extensionPipeline)
+        {
+            DysonCustomMcpHostRegistry.ExtensionPipeline = extensionPipeline;
+            app.Lifetime.ApplicationStarted.Register(() =>
+            {
+                var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DysonHarness.Extensions");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        // Backstop for children a crash left behind; path-matched only (never by name alone).
+                        DysonExtensionProcessSweep.KillOwnedOrphans(
+                            Path.Combine(DysonAppPaths.GetExtensionsDirectory(DysonBuildInfo.Current), "gortex"));
+                        await using var scope = app.Services.GetRequiredService<IServiceScopeFactory>().CreateAsyncScope();
+                        var sp = scope.ServiceProvider;
+                        await app.Services.GetRequiredService<DysonExtensionService>().InitializeAsync(
+                            new DysonExtensionStores(
+                                sp.GetRequiredService<IDysonSubjectSettingsRepository>(),
+                                sp.GetRequiredService<IDysonWorkDirectoryRepository>(),
+                                sp.GetRequiredService<IDysonWorkDirectoryConfigurationRepository>()),
+                            app.Lifetime.ApplicationStopping);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Extension initialization failed.");
+                    }
+                });
+            });
+        }
+
+        // Peers left connected at last exit reconnect in the background (plan 468 Q7). Never blocks startup; the container
+        // disposes the connector (and its loops / channels) on shutdown.
+        if (hostingMode == DysonHostingMode.Local)
+        {
+            app.Lifetime.ApplicationStarted.Register(() =>
+            {
+                if (app.Services.GetService<DysonRemotePeerConnector>() is { } connector)
+                {
+                    var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("DysonHarness.RemotePeers");
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await connector.AutoReconnectAsync(app.Lifetime.ApplicationStopping);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogError(ex, "Auto-reconnect of paired PCs failed.");
+                        }
+                    });
+                }
+            });
+        }
 
         if (!app.Environment.IsDevelopment())
         {
@@ -231,21 +476,34 @@ public static class DysonUiWebHost
         app.UseAntiforgery();
 
         app.MapStaticAssets();
-        app.MapGet(DysonFilePreviewStore.RoutePrefix + "/{id}", (string id, DysonFilePreviewStore store) =>
-        {
-            // ponytail: unguessable GUID tokens only; no subject binding — fine for local, tighten if cloud shares previews.
-            if (!store.TryGet(id, out var entry))
-                return Results.NotFound();
-
-            return Results.File(entry.Bytes, entry.ContentType, enableRangeProcessing: true);
-        });
+        app.MapControllers();
         app.MapRazorComponents<App>()
             .AddInteractiveServerRenderMode();
 
         return app;
     }
 
+    /// <summary>
+    /// Default named client (<see cref="XaiGrokRequestHandler"/> is registered on that name) as a singleton.
+    /// <see cref="IHttpClientFactory"/> owns the handler pipeline, so this registration does not dispose the client.
+    /// </summary>
+    internal static void AddSessionHttpClient(IServiceCollection services) =>
+        services.AddSingleton(sp => sp.GetRequiredService<IHttpClientFactory>().CreateClient());
+
     private static int _processExceptionHooksRegistered;
+
+    /// <summary>Shutdown helper: run one async dispose, wait at most 5 s, swallow shutdown races.</summary>
+    private static void StopWithCap(Func<ValueTask> stop)
+    {
+        try
+        {
+            stop().AsTask().Wait(TimeSpan.FromSeconds(5));
+        }
+        catch
+        {
+            // ignore shutdown races
+        }
+    }
 
     /// <summary>
     /// Subscribe process-wide exception events once so a second <see cref="Create"/>

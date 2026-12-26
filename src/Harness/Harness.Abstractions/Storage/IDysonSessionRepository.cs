@@ -19,6 +19,16 @@ public interface IDysonSessionRepository
         DysonTurnEntity turn,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Hard-deletes the given turn rows for <paramref name="sessionId"/>. Empty
+    /// <paramref name="turnIds"/> is a no-op success. Missing ids are ignored.
+    /// Cross-subject session ids → error.
+    /// </summary>
+    Task<VoidResult<string>> DeleteTurnsAsync(
+        Guid sessionId,
+        IReadOnlyList<Guid> turnIds,
+        CancellationToken ct = default);
+
     Task<VoidResult<string>> AppendLogAsync(
         DysonSessionLogEntry entry,
         CancellationToken cancellationToken = default);
@@ -38,6 +48,31 @@ public interface IDysonSessionRepository
 
     Task<Result<DysonPersistedSession, string>> GetFullSessionAsync(
         Guid sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="DysonSessionEntity.CompactionPendingTurnId"/> only (read at prompt start).
+    /// Missing or cross-subject session → error.
+    /// </summary>
+    Task<Result<Guid?, string>> GetCompactionPendingTurnIdAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="DysonSessionEntity.HudManual"/> (desktop HUD open mode; false = Auto).
+    /// Missing or cross-subject session → error.
+    /// </summary>
+    Task<Result<bool, string>> GetHudManualAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sets <see cref="DysonSessionEntity.HudManual"/> only; does not touch the session timestamps.
+    /// Missing or cross-subject session → error.
+    /// </summary>
+    Task<VoidResult<string>> SetHudManualAsync(
+        Guid sessionId,
+        bool manual,
         CancellationToken cancellationToken = default);
 
     /// <summary>

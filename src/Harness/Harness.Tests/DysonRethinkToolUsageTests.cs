@@ -9,18 +9,22 @@ namespace Harness.Tests;
 public class DysonRethinkToolUsageTests
 {
     [Fact]
-    public void Run()
+    public async Task Run()
     {
         AssertEnumAndFactories();
         AssertRethinkInstructionContent();
+        AssertMetaAgentPromptDoesNotPromiseRethink();
         AssertMaxToolRounds();
         AssertSoftPauseEnqueuesRethink();
         AssertSoftPauseOnRethinkDoesNotReenqueue();
         AssertSoftPauseOnExploreDoesNotEnqueue();
-        AssertResumePhaseGuardAndEnqueue();
-        AssertResumeSurvivesPlanResultAppend();
-        AssertResumeSurvivesPrematureCompletedUtc();
-        AssertWaitForSecondsRange();
+        AssertSoftPauseOnMetaAgentDoesNotEnqueue();
+        AssertSoftPauseOnMetaAgentDroneEnqueues();
+        AssertSoftPauseOnReviewModesStillEnqueue();
+        await AssertResumePhaseGuardAndEnqueue();
+        await AssertResumeSurvivesPlanResultAppend();
+        await AssertResumeSurvivesPrematureCompletedUtc();
+        await AssertWaitForSecondsRange();
     }
 
     private static void AssertEnumAndFactories()
@@ -106,22 +110,85 @@ public class DysonRethinkToolUsageTests
             throw new InvalidOperationException(
                 "SharedPreamble must say independent reads, searches, and listings belong together in one round.");
         }
+
+        if (prompt.IndexOf(
+                "at most one WriteFile per file per stage",
+                StringComparison.Ordinal) < 0)
+        {
+            throw new InvalidOperationException(
+                "SharedPreamble must say at most one WriteFile per file per stage.");
+        }
+    }
+
+    private static void AssertMetaAgentPromptDoesNotPromiseRethink()
+    {
+        var meta = PromptFor(DysonAgentModes.MetaAgent);
+        if (meta.IndexOf("Meta Agent mode does not get rethink turns", StringComparison.Ordinal) < 0
+            || meta.IndexOf("Non-Explore: schedules a RethinkToolUsage turn", StringComparison.Ordinal) >= 0)
+        {
+            throw new InvalidOperationException(
+                "Meta Agent prompt must say Meta Agent mode does not get a rethink turn.");
+        }
+
+        foreach (var mode in new[]
+        {
+            DysonAgentModes.MetaAgentDrone,
+            DysonAgentModes.BugReview,
+            DysonAgentModes.SecurityReview,
+        })
+        {
+            var prompt = PromptFor(mode);
+            if (prompt.IndexOf("schedules a RethinkToolUsage turn", StringComparison.Ordinal) < 0
+                || prompt.IndexOf($"{mode} does not get rethink", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                throw new InvalidOperationException(
+                    $"{mode} prompt must still say a rethink turn is scheduled.");
+            }
+        }
+
+        var explore = PromptFor(DysonAgentModes.Explore);
+        if (explore.IndexOf(
+                "Explore sessions do not get rethink turns: hitting the budget yields one final no-tools recap reply (findings may be incomplete).",
+                StringComparison.Ordinal) < 0)
+        {
+            throw new InvalidOperationException(
+                "Explore prompt must keep the no-rethink recap sentence.");
+        }
+    }
+
+    private static string PromptFor(string mode)
+    {
+        var prompt = DysonAgentSystemPrompts.ForMode(mode);
+        if (prompt.IsError)
+            throw new InvalidOperationException(prompt.Error);
+        return prompt.Value;
     }
 
     private static void AssertMaxToolRounds()
     {
-        if (OpenAiCompatibleAgentSession.MaxToolRounds != 50
+        if (OpenAiCompatibleAgentSession.MaxToolRounds != 80
             || OpenAiCompatibleAgentSession.MaxToolRoundsExplore != 120)
         {
-            throw new InvalidOperationException("MaxToolRounds must be 50; Explore 120.");
+            throw new InvalidOperationException("MaxToolRounds must be 80; Explore 120.");
         }
 
-        if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Work) != 50
-            || OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Ask) != 50
-            || OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Explore) != 120)
+        foreach (var mode in new[]
         {
-            throw new InvalidOperationException(
-                "ResolveMaxToolRounds: Explore=120, non-Explore=50.");
+            DysonAgentModes.Work, DysonAgentModes.Ask, DysonAgentModes.Drone,
+            DysonAgentModes.MetaAgent, DysonAgentModes.MetaAgentDrone,
+        })
+        {
+            if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(mode) != 80)
+                throw new InvalidOperationException($"ResolveMaxToolRounds({mode}) must be 80.");
+        }
+
+        foreach (var mode in new[]
+        {
+            DysonAgentModes.Explore, DysonAgentModes.BugReview, DysonAgentModes.SecurityReview,
+        })
+        {
+            if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(mode) != 120)
+                throw new InvalidOperationException($"ResolveMaxToolRounds({mode}) must be 120.");
         }
     }
 
@@ -196,12 +263,76 @@ public class DysonRethinkToolUsageTests
         }
     }
 
-    private static void AssertResumePhaseGuardAndEnqueue()
+    private static void AssertSoftPauseOnMetaAgentDoesNotEnqueue()
+    {
+        var session = new StubSession(DysonAgentModes.MetaAgent);
+        var turn = new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.Normal,
+            Instruction = "orchestrate",
+            StartedUtc = DateTime.UtcNow,
+        };
+        session.AddTurnForTest(turn);
+
+        var result = OpenAiCompatibleAgentSession.SoftPauseAfterToolLoopExhaustion(
+            session, turn, OpenAiCompatibleAgentSession.MaxToolRounds);
+        if (result.IsError)
+            throw new InvalidOperationException("Meta Agent soft-pause must not return an error string.");
+
+        if (session.TryDequeuePendingTurn(out _))
+        {
+            throw new InvalidOperationException(
+                "Soft-pause on Meta Agent must not enqueue RethinkToolUsage.");
+        }
+
+        if (string.IsNullOrWhiteSpace(turn.AssistantText)
+            || turn.AssistantText.IndexOf("rethink", StringComparison.OrdinalIgnoreCase) >= 0
+            || turn.AssistantText.IndexOf("ResumeCurrentTask", StringComparison.Ordinal) >= 0)
+        {
+            throw new InvalidOperationException(
+                "Meta Agent soft-pause note must not promise a rethink turn.");
+        }
+    }
+
+    private static void AssertSoftPauseOnMetaAgentDroneEnqueues() =>
+        AssertSoftPauseEnqueuesForMode(DysonAgentModes.MetaAgentDrone);
+
+    private static void AssertSoftPauseOnReviewModesStillEnqueue()
+    {
+        AssertSoftPauseEnqueuesForMode(DysonAgentModes.BugReview);
+        AssertSoftPauseEnqueuesForMode(DysonAgentModes.SecurityReview);
+    }
+
+    private static void AssertSoftPauseEnqueuesForMode(string mode)
+    {
+        var session = new StubSession(mode);
+        var turn = new DysonAgentTurn
+        {
+            Kind = DysonAgentTurnKind.Normal,
+            Instruction = mode,
+            StartedUtc = DateTime.UtcNow,
+        };
+        session.AddTurnForTest(turn);
+
+        var result = OpenAiCompatibleAgentSession.SoftPauseAfterToolLoopExhaustion(
+            session, turn, OpenAiCompatibleAgentSession.MaxToolRounds);
+        if (result.IsError)
+            throw new InvalidOperationException($"Soft-pause on {mode} must not return an error string.");
+
+        if (!session.TryDequeuePendingTurn(out var pending)
+            || pending.Kind != DysonAgentTurnKind.RethinkToolUsage)
+        {
+            throw new InvalidOperationException(
+                $"Soft-pause on {mode} must enqueue RethinkToolUsage.");
+        }
+    }
+
+    private static async Task AssertResumePhaseGuardAndEnqueue()
     {
         var session = new StubSession(DysonAgentModes.Work);
         session.ConfigureRootForTest();
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(session, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, Path.GetTempPath(), http);
 
         var outside = executor.ExecuteAsync(new DysonToolCall
         {
@@ -259,12 +390,12 @@ public class DysonRethinkToolUsageTests
     /// Mid-prompt <see cref="DysonAgentSession.AppendPlanResultTurn"/> displaces
     /// <c>TurnHistory[^1]</c>; Resume must still succeed via <see cref="DysonAgentSession.InFlightPromptTurn"/>.
     /// </summary>
-    private static void AssertResumeSurvivesPlanResultAppend()
+    private static async Task AssertResumeSurvivesPlanResultAppend()
     {
         var session = new StubSession(DysonAgentModes.Work);
         session.ConfigureRootForTest();
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(session, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, Path.GetTempPath(), http);
 
         var rethink = DysonRethinkToolUsageFlow.CreateTurn();
         session.AddTurnForTest(rethink);
@@ -308,12 +439,12 @@ public class DysonRethinkToolUsageTests
     /// Host may stamp <see cref="DysonAgentTurn.CompletedUtc"/> mid-tool-loop on child sessions
     /// (no <c>_busySessions</c>). Phase guard must still trust <see cref="DysonAgentSession.InFlightPromptTurn"/>.
     /// </summary>
-    private static void AssertResumeSurvivesPrematureCompletedUtc()
+    private static async Task AssertResumeSurvivesPrematureCompletedUtc()
     {
         var session = new StubSession(DysonAgentModes.Work);
         session.ConfigureRootForTest();
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(session, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, Path.GetTempPath(), http);
 
         var rethink = DysonRethinkToolUsageFlow.CreateTurn();
         session.AddTurnForTest(rethink);
@@ -351,12 +482,12 @@ public class DysonRethinkToolUsageTests
         }
     }
 
-    private static void AssertWaitForSecondsRange()
+    private static async Task AssertWaitForSecondsRange()
     {
         var session = new StubSession(DysonAgentModes.Work);
         session.ConfigureRootForTest();
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(session, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, Path.GetTempPath(), http);
 
         var zero = executor.ExecuteAsync(new DysonToolCall
         {

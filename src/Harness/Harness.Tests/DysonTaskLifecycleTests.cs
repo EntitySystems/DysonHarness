@@ -103,13 +103,18 @@ public class DysonTaskLifecycleTests
     private const int TaskEndReflectValue = 14;
     private const int BugReviewValue = 15;
     private const int FullSummarizeValue = 16;
+    private const int WorktreeCreatingValue = 17;
+    private const int MetaMaintenanceValue = 18;
+    private const int ChildReportReminderValue = 19;
+    private const int ParentEventValue = 20;
+    private const int PostMessageReminderValue = 21;
 
     [Fact]
-    public void Run()
+    public async Task Run()
     {
         AssertAppendOnlyKindContract();
         AssertLegacySettingKeysRemainReadable();
-        AssertCompletionChainStillStopsAtReportSummaryEnqueue();
+        await AssertCompletionChainStillStopsAtReportSummaryEnqueue();
         AssertBugReviewDefaultUsesOmittedModelSlug();
         AssertHasActiveDescendantIsHostAuthority();
 
@@ -120,6 +125,7 @@ public class DysonTaskLifecycleTests
         AssertLifecycleFlowWhenPresent(reflect, bugReview);
         AssertActionAwareBugReviewPrompts();
         AssertEvaluationGatesAndDedup(reflect, bugReview);
+        AssertLastTurnKeysCompletionBoundary();
         AssertChildReflectionGate(reflect);
         AssertAutomaticReviewCompletionSuppression();
     }
@@ -142,16 +148,26 @@ public class DysonTaskLifecycleTests
             || (int)DysonAgentTurnKind.DropContext != LastPreLifecycleKindValue)
         {
             throw new InvalidOperationException(
-                "DysonAgentTurnKind values 0–13 must stay stable; append TaskEndReflect=14, BugReview=15, FullSummarize=16.");
+                "DysonAgentTurnKind values 0–13 must stay stable; append TaskEndReflect=14, BugReview=15, FullSummarize=16, WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20, PostMessageReminder=21.");
+        }
+
+        if ((int)DysonAgentTurnKind.WorktreeCreating != WorktreeCreatingValue
+            || (int)DysonAgentTurnKind.MetaMaintenance != MetaMaintenanceValue
+            || (int)DysonAgentTurnKind.ChildReportReminder != ChildReportReminderValue
+            || (int)DysonAgentTurnKind.ParentEvent != ParentEventValue
+            || (int)DysonAgentTurnKind.PostMessageReminder != PostMessageReminderValue)
+        {
+            throw new InvalidOperationException(
+                "DysonAgentTurnKind must stay WorktreeCreating=17, MetaMaintenance=18, ChildReportReminder=19, ParentEvent=20, PostMessageReminder=21.");
         }
 
         var max = Enum.GetValues<DysonAgentTurnKind>().Select(k => (int)k).Max();
         if (max < LastPreLifecycleKindValue)
             throw new InvalidOperationException("DysonAgentTurnKind lost DropContext=13.");
-        if (max > FullSummarizeValue)
+        if (max > PostMessageReminderValue)
         {
             throw new InvalidOperationException(
-                $"Unexpected DysonAgentTurnKind value {max}; expected append-only through FullSummarize=16.");
+                $"Unexpected DysonAgentTurnKind value {max}; expected append-only through PostMessageReminder=21.");
         }
     }
 
@@ -165,7 +181,7 @@ public class DysonTaskLifecycleTests
         }
     }
 
-    private static void AssertCompletionChainStillStopsAtReportSummaryEnqueue()
+    private static async Task AssertCompletionChainStillStopsAtReportSummaryEnqueue()
     {
         // CompleteTask → confirm → ConfirmTaskComplete still only enqueues ReportSummary.
         // Host terminal persist must move to the lifecycle evaluator (CodeReviewReady /
@@ -174,15 +190,15 @@ public class DysonTaskLifecycleTests
         session.ConfigureRootForTest();
         session.AddTurnForTest(DysonTaskCompletionFlow.CreateCompletionConfirmTurn("prior"));
         using var http = new HttpClient();
-        var executor = DysonWorkspaceTestFs.CreateExecutor(session, Path.GetTempPath(), http);
+        var executor = await DysonWorkspaceTestFs.CreateExecutorAsync(session, Path.GetTempPath(), http);
 
-        var result = executor.ExecuteAsync(new DysonToolCall
+        var result = await executor.ExecuteAsync(new DysonToolCall
         {
             CallId = "lc-confirm",
             ToolName = "ConfirmTaskComplete",
             Stage = 0,
             ArgumentsJson = """{"rationale":"verified"}""",
-        }).GetAwaiter().GetResult();
+        });
 
         if (result.IsError)
             throw new InvalidOperationException("ConfirmTaskComplete should succeed: " + result.Content);
@@ -240,7 +256,7 @@ public class DysonTaskLifecycleTests
     private static void AssertHasActiveDescendantIsHostAuthority()
     {
         var root = new StubSession();
-        if (Harness.UI.Demo.DysonSubagentHostLogic.HasActiveDescendant(root))
+        if (Harness.UI.UiHost.DysonSubagentHostLogic.HasActiveDescendant(root))
             throw new InvalidOperationException("Empty root must not report an active descendant.");
     }
 
@@ -498,6 +514,36 @@ public class DysonTaskLifecycleTests
             throw new InvalidOperationException("Session lifecycle turn helpers mismatch.");
     }
 
+    private static void AssertLastTurnKeysCompletionBoundary()
+    {
+        var session = CreateRootWithCompletedTodoAndReport();
+        var reviewReady = session.EvaluateTaskLifecycle(hasActiveDescendant: false);
+        if (reviewReady.Kind != DysonTaskLifecycleKind.CodeReviewReady)
+        {
+            throw new InvalidOperationException(
+                "ReportSummary + complete todos (no BugReview) should raise CodeReviewReady.");
+        }
+
+        session.AddTurnForTest(Completed(
+            DysonTaskLifecycleFlow.CreateBugReviewTurn(DysonAutomaticCodeReviewLevel.Low)));
+        var finalize = session.EvaluateTaskLifecycle(hasActiveDescendant: false);
+        if (finalize.Kind != DysonTaskLifecycleKind.ReadyToFinalize)
+            throw new InvalidOperationException("Completed BugReview as last turn should raise ReadyToFinalize.");
+
+        session.AddTurnForTest(Completed(DysonAgentSession.CreateNormalTurn("reopened user prompt")));
+        ExpectNoLifecycle(
+            session.EvaluateTaskLifecycle(hasActiveDescendant: false),
+            "completed Normal after BugReview must not re-finalize");
+
+        session.AddTurnForTest(Completed(DysonTaskCompletionFlow.CreateReportSummaryTurn("second cycle")));
+        var secondCycle = session.EvaluateTaskLifecycle(hasActiveDescendant: false);
+        if (secondCycle.Kind != DysonTaskLifecycleKind.ReadyToFinalize)
+        {
+            throw new InvalidOperationException(
+                "ReportSummary after historical BugReview should ReadyToFinalize, not a second review.");
+        }
+    }
+
     private static void AssertChildReflectionGate(DysonAgentTurnKind reflect)
     {
         var parent = new StubSession();
@@ -514,7 +560,8 @@ public class DysonTaskLifecycleTests
         if (!DysonTaskEndReflectFlow.TryCreateForChild(child, out var reflection)
             || reflection is null
             || reflection.Kind != reflect
-            || !reflection.Instruction!.Contains("Finish verification", StringComparison.Ordinal)
+            || !reflection.Instruction!.StartsWith(DysonTaskEndReflectFlow.ChildInstruction, StringComparison.Ordinal)
+            || !reflection.Instruction.Contains("Finish verification", StringComparison.Ordinal)
             || !reflection.Instruction.Contains("Ongoing", StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
@@ -547,7 +594,7 @@ public class DysonTaskLifecycleTests
             StartedUtc = DateTime.UtcNow,
         }))
         {
-            if (!Harness.UI.Demo.DysonSubagentHostLogic
+            if (!Harness.UI.UiHost.DysonSubagentHostLogic
                     .ShouldSuppressAutomaticReviewCompletion(parent, completed))
             {
                 throw new InvalidOperationException(
@@ -555,7 +602,7 @@ public class DysonTaskLifecycleTests
             }
         }
 
-        if (Harness.UI.Demo.DysonSubagentHostLogic
+        if (Harness.UI.UiHost.DysonSubagentHostLogic
             .ShouldSuppressAutomaticReviewCompletion(parent, completed))
         {
             throw new InvalidOperationException(

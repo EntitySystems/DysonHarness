@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace DysonHarness;
@@ -7,6 +8,9 @@ public sealed class DysonSessionRepository(
     DysonDbAccessor accessor,
     IDysonSubjectContext subjectContext) : IDysonSessionRepository
 {
+
+    public const string TodoLimitMessage =
+        "Todo limit reached (50/50). Remove todos that are no longer relevant with RemoveTodos (check updatedUtc in ListTodos) before adding a new one.";
     private static readonly JsonSerializerOptions TodoJsonOptions = new();
 
     private readonly DysonDbAccessor _accessor = accessor ?? throw new ArgumentNullException(nameof(accessor));
@@ -54,9 +58,24 @@ public sealed class DysonSessionRepository(
             }
             catch (Exception ex)
             {
-                return new VoidResult<string>($"Failed to upsert turn: {ex.Message}");
+                return new VoidResult<string>($"Failed to upsert turn: {InnermostMessage(ex)}");
             }
         }
+    }
+
+    public Task<VoidResult<string>> DeleteTurnsAsync(
+        Guid sessionId,
+        IReadOnlyList<Guid> turnIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(turnIds);
+        if (turnIds.Count == 0)
+            return Task.FromResult(VoidResult<string>.Success);
+
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync(
+            (db, token) => DeleteTurnsCoreAsync(db, subjectId, sessionId, turnIds, token),
+            ct);
     }
 
     public Task<VoidResult<string>> AppendLogAsync(
@@ -95,6 +114,35 @@ public sealed class DysonSessionRepository(
     {
         var subjectId = _subjectContext.SubjectId;
         return _accessor.RunAsync((db, ct) => GetFullSessionCoreAsync(db, subjectId, sessionId, ct), cancellationToken);
+    }
+
+    public Task<Result<Guid?, string>> GetCompactionPendingTurnIdAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync(
+            (db, ct) => GetCompactionPendingTurnIdCoreAsync(db, subjectId, sessionId, ct),
+            cancellationToken);
+    }
+
+    public Task<Result<bool, string>> GetHudManualAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync((db, ct) => GetHudManualCoreAsync(db, subjectId, sessionId, ct), cancellationToken);
+    }
+
+    public Task<VoidResult<string>> SetHudManualAsync(
+        Guid sessionId,
+        bool manual,
+        CancellationToken cancellationToken = default)
+    {
+        var subjectId = _subjectContext.SubjectId;
+        return _accessor.RunAsync(
+            (db, ct) => SetHudManualCoreAsync(db, subjectId, sessionId, manual, ct),
+            cancellationToken);
     }
 
     public Task<Result<IReadOnlyList<DysonSessionUnfinishedWorkSummary>, string>>
@@ -224,13 +272,49 @@ public sealed class DysonSessionRepository(
                 Status = request.Status,
                 Title = request.Title,
                 SystemPromptSnapshot = request.SystemPromptSnapshot,
+                WorktreeEnabled = request.WorktreeEnabled,
+                WorktreeAbsolutePath = request.WorktreeAbsolutePath,
+                WorktreeBranch = request.WorktreeBranch,
                 CreatedUtc = now,
                 UpdatedUtc = now,
                 LastActivityUtc = now,
             };
 
+            // ponytail: the one-root-Meta rule is enforced only for NEW inserts (no unique index, no migration:
+            // legacy duplicates stay). BEGIN IMMEDIATE takes the SQLite write lock before the check, so two
+            // processes cannot both pass it. Ceiling: a root Meta renamed into this mode later is not checked.
+            var guardMetaRoot = request.ParentSessionId is null
+                && request.WorkDirectoryId is not null
+                && DysonSessionPolicy.IsMetaAgent(request.AgentMode);
+            if (!guardMetaRoot)
+            {
+                db.Sessions.Add(entity);
+                await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+                return Result<Guid, string>.AsValue(entity.Id);
+            }
+
+            await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var connection = (SqliteConnection)db.Database.GetDbConnection();
+            await using var tx = connection.BeginTransaction(deferred: false);
+            await db.Database.UseTransactionAsync(tx, cancellationToken).ConfigureAwait(false);
+
+            var metaMode = DysonSessionPolicy.MetaAgentMode.ToLowerInvariant();
+            var wd = request.WorkDirectoryId!.Value;
+            var exists = await db.Sessions
+                .AsNoTracking()
+                .AnyAsync(
+                    s => s.SubjectId == subjectId
+                        && s.WorkDirectoryId == wd
+                        && s.ParentSessionId == null
+                        && s.AgentMode.ToLower() == metaMode,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (exists)
+                return Result<Guid, string>.AsError(DysonSessionPolicy.MetaRootExistsMessage);
+
             db.Sessions.Add(entity);
             await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             return Result<Guid, string>.AsValue(entity.Id);
         }
         catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
@@ -277,11 +361,23 @@ public sealed class DysonSessionRepository(
             if (update.UpdateMaxTargetContextTokens)
                 entity.MaxTargetContextTokens = update.MaxTargetContextTokens;
 
+            if (update.UpdateCompactionPending)
+                entity.CompactionPendingTurnId = update.CompactionPendingTurnId;
+
             if (update.AgentMode is not null)
                 entity.AgentMode = update.AgentMode;
 
             if (update.SystemPromptSnapshot is not null)
                 entity.SystemPromptSnapshot = update.SystemPromptSnapshot;
+
+            if (update.UpdateWorktreeEnabled)
+                entity.WorktreeEnabled = update.WorktreeEnabled;
+
+            if (update.UpdateWorktreeLocation)
+            {
+                entity.WorktreeAbsolutePath = update.WorktreeAbsolutePath;
+                entity.WorktreeBranch = update.WorktreeBranch;
+            }
 
             var now = DateTime.UtcNow;
             entity.UpdatedUtc = now;
@@ -323,21 +419,36 @@ public sealed class DysonSessionRepository(
                 if (turn.CreatedUtc == default)
                     turn.CreatedUtc = DateTime.UtcNow;
 
+                // Holes below MAX are still "taken" for ordering: a caller index after a
+                // prefix delete would sort before older survivors. Append instead.
+                var max = await db.Turns
+                    .Where(t => t.SessionId == turn.SessionId)
+                    .MaxAsync(t => (int?)t.Sequence, cancellationToken)
+                    .ConfigureAwait(false);
+                if (max is int currentMax && turn.Sequence <= currentMax)
+                    turn.Sequence = currentMax + 1;
+
                 db.Turns.Add(turn);
             }
             else
             {
                 existing.SessionId = turn.SessionId;
-                existing.Sequence = turn.Sequence;
+
                 existing.Kind = turn.Kind;
                 existing.AgentTitle = turn.AgentTitle;
                 existing.PlanRelativePath = turn.PlanRelativePath;
                 existing.Instruction = turn.Instruction;
+                existing.HiddenInstruction = turn.HiddenInstruction;
                 existing.AssistantText = turn.AssistantText;
                 existing.ReasoningText = turn.ReasoningText;
                 existing.ReasoningLogJson = turn.ReasoningLogJson;
                 existing.SkillsUsedJson = turn.SkillsUsedJson;
                 existing.UserImagesJson = turn.UserImagesJson;
+                existing.ConversationActionsJson = turn.ConversationActionsJson;
+                existing.VisualizationId = turn.VisualizationId;
+                existing.UserQuestionJson = turn.UserQuestionJson;
+                existing.SecureDataRequestJson = turn.SecureDataRequestJson;
+                existing.A2uiSurfaceJson = turn.A2uiSurfaceJson;
                 existing.ToolStateJson = turn.ToolStateJson;
                 existing.ToolHistoryOptimized = turn.ToolHistoryOptimized;
                 existing.CompactToolHistory = turn.CompactToolHistory;
@@ -356,8 +467,20 @@ public sealed class DysonSessionRepository(
         }
         catch (Exception ex) when (!DysonDbAccessor.IsContention(ex))
         {
-            return new VoidResult<string>($"Failed to upsert turn: {ex.Message}");
+            return new VoidResult<string>($"Failed to upsert turn: {InnermostMessage(ex)}");
         }
+    }
+
+    private static string InnermostMessage(Exception ex)
+    {
+        var message = ex.Message;
+        for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (!string.IsNullOrWhiteSpace(inner.Message))
+                message = inner.Message;
+        }
+
+        return message;
     }
 
     private static async Task<VoidResult<string>> AppendLogCoreAsync(
@@ -430,6 +553,8 @@ public sealed class DysonSessionRepository(
                     WorkDirectoryId = s.WorkDirectoryId,
                     CreatedUtc = s.CreatedUtc,
                     LastActivityUtc = s.LastActivityUtc,
+                    WorktreeEnabled = s.WorktreeEnabled,
+                    HasWorktree = s.WorktreeAbsolutePath != null && s.WorktreeAbsolutePath != "",
                 })
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -467,6 +592,8 @@ public sealed class DysonSessionRepository(
                     WorkDirectoryId = s.WorkDirectoryId,
                     CreatedUtc = s.CreatedUtc,
                     LastActivityUtc = s.LastActivityUtc,
+                    WorktreeEnabled = s.WorktreeEnabled,
+                    HasWorktree = s.WorktreeAbsolutePath != null && s.WorktreeAbsolutePath != "",
                 })
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -529,6 +656,81 @@ public sealed class DysonSessionRepository(
         {
             return Result<DysonPersistedSession, string>.AsError(
                 $"Failed to load full session: {ex.Message}");
+        }
+    }
+
+    private static async Task<Result<Guid?, string>> GetCompactionPendingTurnIdCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var row = await db.Sessions
+                .AsNoTracking()
+                .Where(s => s.Id == sessionId && s.SubjectId == subjectId)
+                .Select(s => new { s.CompactionPendingTurnId })
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            return row is null
+                ? Result<Guid?, string>.AsError($"Session '{sessionId}' not found.")
+                : Result<Guid?, string>.AsValue(row.CompactionPendingTurnId);
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return Result<Guid?, string>.AsError($"Failed to read compaction marker: {ex.Message}");
+        }
+    }
+
+    private static async Task<Result<bool, string>> GetHudManualCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var row = await db.Sessions
+                .AsNoTracking()
+                .Where(s => s.Id == sessionId && s.SubjectId == subjectId)
+                .Select(s => new { s.HudManual })
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            return row is null
+                ? Result<bool, string>.AsError($"Session '{sessionId}' not found.")
+                : Result<bool, string>.AsValue(row.HudManual);
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return Result<bool, string>.AsError($"Failed to read HUD mode: {ex.Message}");
+        }
+    }
+
+    private static async Task<VoidResult<string>> SetHudManualCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        bool manual,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // A view preference: no UpdatedUtc / LastActivityUtc bump, so the session list order stays put.
+            var updated = await db.Sessions
+                .Where(s => s.Id == sessionId && s.SubjectId == subjectId)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.HudManual, manual), cancellationToken)
+                .ConfigureAwait(false);
+
+            return updated == 0
+                ? new VoidResult<string>($"Session '{sessionId}' not found.")
+                : VoidResult<string>.Success;
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return new VoidResult<string>($"Failed to save HUD mode: {ex.Message}");
         }
     }
 
@@ -633,6 +835,8 @@ public sealed class DysonSessionRepository(
                     WorkDirectoryId = s.WorkDirectoryId,
                     CreatedUtc = s.CreatedUtc,
                     LastActivityUtc = s.LastActivityUtc,
+                    WorktreeEnabled = s.WorktreeEnabled,
+                    HasWorktree = s.WorktreeAbsolutePath != null && s.WorktreeAbsolutePath != "",
                 })
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -643,6 +847,44 @@ public sealed class DysonSessionRepository(
         {
             return Result<IReadOnlyList<DysonSessionSummary>, string>.AsError(
                 $"Failed to list active descendant sessions: {ex.Message}");
+        }
+    }
+
+    private static async Task<VoidResult<string>> DeleteTurnsCoreAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid sessionId,
+        IReadOnlyList<Guid> turnIds,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var sessionExists = await db.Sessions
+                .AnyAsync(s => s.Id == sessionId && s.SubjectId == subjectId, cancellationToken)
+                .ConfigureAwait(false);
+            if (!sessionExists)
+                return new VoidResult<string>($"Session '{sessionId}' not found.");
+
+            var matches = await db.Turns
+                .Where(t => t.SessionId == sessionId && turnIds.Contains(t.Id))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (matches.Count == 0)
+                return VoidResult<string>.Success;
+
+            // session_logs.TurnId is an index, not an FK: drop the deleted turns' log rows with them.
+            var logs = await db.SessionLogs
+                .Where(l => l.SessionId == sessionId && l.TurnId != null && turnIds.Contains(l.TurnId.Value))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            db.SessionLogs.RemoveRange(logs);
+            db.Turns.RemoveRange(matches);
+            await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
+            return VoidResult<string>.Success;
+        }
+        catch (Exception ex) when (!DysonDbAccessor.IsSqliteBusyOrLocked(ex))
+        {
+            return new VoidResult<string>($"Failed to delete turns: {ex.Message}");
         }
     }
 
@@ -661,33 +903,16 @@ public sealed class DysonSessionRepository(
             if (root is null)
                 return new VoidResult<string>($"Session '{sessionId}' not found.");
 
-            var ordered = new List<Guid>();
-            var pending = new Queue<Guid>();
-            pending.Enqueue(sessionId);
-            while (pending.Count > 0)
+            if (DysonSessionPolicy.IsMetaAgent(root.AgentMode))
+                return new VoidResult<string>(DysonSessionPolicy.CannotDeleteMessage);
+
+            if (!string.IsNullOrEmpty(root.WorktreeAbsolutePath))
             {
-                var id = pending.Dequeue();
-                ordered.Add(id);
-                var childIds = await db.Sessions
-                    .Where(s => s.ParentSessionId == id && s.SubjectId == subjectId)
-                    .Select(s => s.Id)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                foreach (var childId in childIds)
-                    pending.Enqueue(childId);
+                return new VoidResult<string>(
+                    "Merge or delete this session's worktree before deleting the session.");
             }
 
-            for (var i = ordered.Count - 1; i >= 0; i--)
-            {
-                var entity = i == 0
-                    ? root
-                    : await db.Sessions
-                        .FirstOrDefaultAsync(s => s.Id == ordered[i] && s.SubjectId == subjectId, cancellationToken)
-                        .ConfigureAwait(false);
-                if (entity is not null)
-                    db.Sessions.Remove(entity);
-            }
-
+            await RemoveSessionTreeAsync(db, subjectId, sessionId, cancellationToken).ConfigureAwait(false);
             await DysonDbAccessor.SaveChangesAsync(db, cancellationToken).ConfigureAwait(false);
             return VoidResult<string>.Success;
         }
@@ -695,6 +920,46 @@ public sealed class DysonSessionRepository(
         {
             return new VoidResult<string>($"Failed to delete session: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Collects <paramref name="rootId"/> and its descendants (BFS) and marks them removed
+    /// deepest-first on <paramref name="db"/> without saving; <c>ParentSessionId</c> is
+    /// Restrict, turns/logs/todos cascade. Returns the collected ids (root first).
+    /// </summary>
+    internal static async Task<IReadOnlyList<Guid>> RemoveSessionTreeAsync(
+        DysonDbContext db,
+        string subjectId,
+        Guid rootId,
+        CancellationToken cancellationToken)
+    {
+        var ordered = new List<Guid>();
+        var pending = new Queue<Guid>();
+        pending.Enqueue(rootId);
+        while (pending.Count > 0)
+        {
+            var id = pending.Dequeue();
+            ordered.Add(id);
+            var childIds = await db.Sessions
+                .Where(s => s.ParentSessionId == id && s.SubjectId == subjectId)
+                .Select(s => s.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var childId in childIds)
+                pending.Enqueue(childId);
+        }
+
+        for (var i = ordered.Count - 1; i >= 0; i--)
+        {
+            var targetId = ordered[i];
+            var entity = await db.Sessions
+                .FirstOrDefaultAsync(s => s.Id == targetId && s.SubjectId == subjectId, cancellationToken)
+                .ConfigureAwait(false);
+            if (entity is not null)
+                db.Sessions.Remove(entity);
+        }
+
+        return ordered;
     }
 
     private static async Task<Result<IReadOnlyList<DysonSessionTodo>, string>> ListTodosCoreAsync(
@@ -767,6 +1032,12 @@ public sealed class DysonSessionRepository(
                 return Result<DysonSessionTodo, string>.AsError(
                     $"Todo TaskCode '{taskCode}' already exists on session '{request.SessionId}'.");
             }
+
+            var count = await db.SessionTodos
+                .CountAsync(t => t.SessionId == request.SessionId, cancellationToken)
+                .ConfigureAwait(false);
+            if (count >= DysonSessionTodoLimits.MaxPerSession)
+                return Result<DysonSessionTodo, string>.AsError(DysonSessionTodoLimits.LimitMessage);
 
             var now = DateTime.UtcNow;
             var sequence = await NextTodoSequenceAsync(db, request.SessionId, cancellationToken)
@@ -927,6 +1198,9 @@ public sealed class DysonSessionRepository(
                 return Result<IReadOnlyList<DysonSessionTodo>, string>.AsError(
                     $"Session '{sessionId}' not found.");
             }
+
+            if (items.Count > DysonSessionTodoLimits.MaxPerSession)
+                return Result<IReadOnlyList<DysonSessionTodo>, string>.AsError(DysonSessionTodoLimits.LimitMessage);
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (var i = 0; i < items.Count; i++)

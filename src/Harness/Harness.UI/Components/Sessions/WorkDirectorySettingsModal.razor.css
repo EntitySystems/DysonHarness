@@ -1,0 +1,48 @@
+/* Per-server include-mode picker in the MCP servers list (sits next to the On toggle). */
+.workdir-settings-include-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+}
+
+.workdir-settings-include-mode__label {
+    color: var(--text-dim);
+}
+
+/* Extension-owned rows (plan 558): read-only, with the extension's status note as help text. */
+.workdir-settings-server__note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.workdir-settings-server__managed {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+/* OAuth sign-in states (plan 546 §4). The label text carries the meaning; colour is a second cue. */
+.workdir-settings-server__state.is-warn {
+    color: var(--warning);
+    font-weight: var(--fw-medium);
+}
+
+.workdir-settings-server__state.is-busy {
+    color: var(--accent);
+    font-weight: var(--fw-medium);
+}
+
+.workdir-settings-server__auth {
+    font-size: var(--fs-2xs);
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    background: var(--bg-3);
+    border-radius: var(--radius-full);
+    padding: 1px var(--sp-2);
+    cursor: default;
+}

@@ -1,0 +1,96 @@
+{
+  "cases": [
+    {
+      "name": "multi-comment-three-items",
+      "planId": 12,
+      "title": "Mobile plan viewer",
+      "comments": [
+        {
+          "selection": "Scope: Android only",
+          "comment": "Say why iOS waits."
+        },
+        {
+          "selection": "Draft is kept per plan",
+          "comment": "Is this lost on process death?"
+        },
+        {
+          "selection": "Send comments (N)",
+          "comment": "Keep the label short."
+        }
+      ],
+      "message": "# Plan comments on `metaplan:12/mobile-plan-viewer.md`\n\nPlan 12 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** Scope: Android only\n\nSay why iOS waits.\n\n---\n\n**On:** Draft is kept per plan\n\nIs this lost on process death?\n\n---\n\n**On:** Send comments (N)\n\nKeep the label short.\n"
+    },
+    {
+      "name": "single-comment",
+      "planId": 5,
+      "title": "Hello World",
+      "comments": [
+        {
+          "selection": "the recap block",
+          "comment": "tighten the scope"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:5/hello-world.md`\n\nPlan 5 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** the recap block\n\ntighten the scope\n"
+    },
+    {
+      "name": "title-punctuation-underscore-dot-spaces-non-ascii",
+      "planId": 7,
+      "title": "  Fix: the __init__.py -- Café  résumé!  v2.0 ",
+      "comments": [
+        {
+          "selection": "a heading",
+          "comment": "rename it"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:7/fix-the-init-py-caf-rsum-v2-0.md`\n\nPlan 7 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** a heading\n\nrename it\n"
+    },
+    {
+      "name": "blank-title-falls-back-to-plan",
+      "planId": 3,
+      "title": "   ",
+      "comments": [
+        {
+          "selection": "intro",
+          "comment": "clarify"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:3/plan.md`\n\nPlan 3 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** intro\n\nclarify\n"
+    },
+    {
+      "name": "selection-with-crlf-lines",
+      "planId": 21,
+      "title": "Release notes",
+      "comments": [
+        {
+          "selection": "  first line\r\nsecond line\r\nthird line  \r\n",
+          "comment": "merge these into one sentence"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:21/release-notes.md`\n\nPlan 21 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** first line second line third line\n\nmerge these into one sentence\n"
+    },
+    {
+      "name": "selection-longer-than-120-chars",
+      "planId": 4,
+      "title": "Long quote",
+      "comments": [
+        {
+          "selection": "0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 tail that is cut",
+          "comment": "too wordy"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:4/long-quote.md`\n\nPlan 4 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789\n\ntoo wordy\n"
+    },
+    {
+      "name": "comment-with-whitespace-and-inner-newlines",
+      "planId": 9,
+      "title": "Spacing",
+      "comments": [
+        {
+          "selection": "some text",
+          "comment": "  \n  First paragraph.\n\nSecond paragraph.  \n\n"
+        }
+      ],
+      "message": "# Plan comments on `metaplan:9/spacing.md`\n\nPlan 9 can be edited in place with EditMetaPlan (ReadMetaPlan first for the exact text). Apply small fixes yourself; relay substantive revisions to the authoring drone. Do not ask for a new plan.\n\n**On:** some text\n\nFirst paragraph.\n\nSecond paragraph.\n"
+    }
+  ]
+}

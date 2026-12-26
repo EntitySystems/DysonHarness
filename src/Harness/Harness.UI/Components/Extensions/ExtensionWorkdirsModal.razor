@@ -1,0 +1,423 @@
+@namespace Harness.UI.Components.Extensions
+@implements IDisposable
+@using Microsoft.AspNetCore.Components.Web
+
+<DysonTransition TItem="string" Item="@(_open ? _id : null)" ExitMs="140" RestoreFocus="true" OnEntered="FocusDialogAsync" Context="ctx">
+    <div class="workdir-modal-backdrop dyson-fade-scale @ctx.StateClass"
+         @onclick="() => { if (!ctx.IsExiting) Close(); }"
+         @onkeydown="OnKeyDown">
+        <div class="workdir-settings-modal ext-wd"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="ext-wd-title"
+             tabindex="-1"
+             @ref="_dialogEl"
+             @onclick:stopPropagation="true">
+            <div class="workdir-modal__header">
+                <h3 id="ext-wd-title">@_name · Work directories</h3>
+                <button type="button" class="btn btn-ghost workdir-modal__close" aria-label="Close" @onclick="() => { if (!ctx.IsExiting) Close(); }">×</button>
+            </div>
+
+            <div class="workdir-settings-modal__body ext-wd__body">
+                <p class="ext-wd__hint">
+                    Turn @_name on per work directory. Discover keeps its tools hidden until a session calls DiscoverCustomMcp; Include adds them to every session. Changes apply when you press Apply.
+                </p>
+
+                @if (!string.IsNullOrEmpty(_error))
+                {
+                    <p class="ext-wd__error" role="alert">@_error</p>
+                }
+
+                @if (_rows is null)
+                {
+                    <div class="ext-wd__skeleton" role="status" aria-label="Loading work directories">
+                        <span></span><span></span><span></span>
+                    </div>
+                }
+                else if (_rows.Count == 0)
+                {
+                    <p class="workdir-modal__empty">No work directories yet. Open a folder from the work-directory switcher first.</p>
+                }
+                else
+                {
+                    var runtime = CurrentRuntime();
+                    <div class="ext-wd__table-wrap">
+                        <table class="ext-wd__table">
+                            <caption class="sr-only">@_name per work directory</caption>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Work directory</th>
+                                    <th scope="col">Enabled</th>
+                                    <th scope="col">MCP mode</th>
+                                    <th scope="col">Status</th>
+                                    <th scope="col"><span class="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var r in _rows)
+                                {
+                                    var row = r;
+                                    var (enabled, mode) = Effective(row);
+                                    var dirty = enabled != row.Enabled || mode != row.IncludeMode;
+                                    <tr class="@(dirty ? "is-dirty" : null)">
+                                        <td data-label="Work directory" class="ext-wd__name-cell">
+                                            <span class="ext-wd__name">@row.Name</span>
+                                            <span class="ext-wd__path mono" title="@row.AbsolutePath">@row.AbsolutePath</span>
+                                            @if (!row.PathExists)
+                                            {
+                                                <span class="ext-wd__note"><span aria-hidden="true">! </span>Folder not found</span>
+                                            }
+                                            else if (!row.McpActive)
+                                            {
+                                                <span class="ext-wd__note">Custom MCP is off for this work directory. @_name will not run until you turn it on in Work Directory settings.</span>
+                                            }
+                                        </td>
+                                        <td data-label="Enabled">
+                                            <input type="checkbox"
+                                                   checked="@enabled"
+                                                   disabled="@(_applying || (!row.PathExists && !enabled))"
+                                                   aria-label="Enable @_name for @row.Name"
+                                                   @onchange="e => SetEnabled(row, e)" />
+                                        </td>
+                                        <td data-label="MCP mode">
+                                            <PopupPicker Options="ModeOptions"
+                                                         Value="@mode.ToString()"
+                                                         ShowEmpty="false"
+                                                         SectionLabel="MCP mode"
+                                                         TriggerAriaLabel="@($"MCP mode for {row.Name}")"
+                                                         Disabled="@_applying"
+                                                         OnPick="value => SetMode(row, value)" />
+                                        </td>
+                                        <td data-label="Status">
+                                            <div class="ext-wd__status-cell">
+                                            @if (!row.Enabled)
+                                            {
+                                                <span class="ext-status is-off"><span class="ext-status__icon" aria-hidden="true">○</span><span>Off</span></span>
+                                            }
+                                            else
+                                            {
+                                                var (trackState, trackMessage) = TrackFor(runtime, row);
+                                                var (icon, text, cls) = TrackChip(trackState);
+                                                <span class="ext-status @cls">
+                                                    @if (trackState == DysonExtensionTrackState.Tracking)
+                                                    {
+                                                        <span class="ext-spinner" aria-hidden="true"></span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="ext-status__icon" aria-hidden="true">@icon</span>
+                                                    }
+                                                    <span>@text</span>
+                                                </span>
+                                                <span class="ext-wd__sub">@McpText(row)</span>
+                                                @if (row.AttachedSessions > 0)
+                                                {
+                                                    <span class="ext-wd__sub">@row.AttachedSessions open @(row.AttachedSessions == 1 ? "session" : "sessions")</span>
+                                                }
+                                                @if (trackState == DysonExtensionTrackState.Error && !string.IsNullOrEmpty(trackMessage))
+                                                {
+                                                    <span class="ext-wd__row-error">@trackMessage</span>
+                                                }
+                                            }
+                                            @if (!string.IsNullOrEmpty(row.LastError))
+                                            {
+                                                <span class="ext-wd__row-error">@row.LastError</span>
+                                            }
+                                            </div>
+                                        </td>
+                                        <td data-label="Actions">
+                                            @if (row.Enabled && row.State is DysonCustomMcpServerConnectionState.Connected or DysonCustomMcpServerConnectionState.Error)
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-ghost"
+                                                        disabled="@_applying"
+                                                        aria-label="Restart @_name for @row.Name"
+                                                        @onclick="() => Restart(row)">
+                                                    Restart
+                                                </button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+
+            <div class="ext-wd__footer">
+                @{
+                    var impact = Impact();
+                }
+                @if (impact is not null && (impact.AffectedSessions > 0 || impact.AnyEnabling))
+                {
+                    <div class="ext-wd__warning" role="status">
+                        <span aria-hidden="true">⚠</span>
+                        <div>
+                            @if (impact.AffectedSessions > 0)
+                            {
+                                var names = string.Join(", ", impact.Rows.Where(x => x.AttachedSessions > 0).Select(x => x.Name));
+                                <p>This changes the tool list of @impact.AffectedSessions open @(impact.AffectedSessions == 1 ? "session" : "sessions") in @names. Their next model request rebuilds the prompt cache (one slower, more expensive request).</p>
+                                @if (impact.AnyDiscover)
+                                {
+                                    <p>Discover keeps tools hidden until a session calls DiscoverCustomMcp, so only those sessions are affected.</p>
+                                }
+                            }
+                            @if (impact.AnyEnabling)
+                            {
+                                <p>@_name indexes the folder in its background service. The first index of a large repository takes minutes; later starts reload the saved index in seconds.</p>
+                            }
+                        </div>
+                    </div>
+                }
+                <div class="btn-row ext-wd__buttons">
+                    <button type="button" class="btn btn-ghost" @onclick="() => { if (!ctx.IsExiting) Close(); }">Cancel</button>
+                    <button type="button"
+                            class="btn btn-primary"
+                            disabled="@(_applying || PendingChanges().Count == 0)"
+                            @onclick="() => ctx.IsExiting ? Task.CompletedTask : ApplyAsync()">
+                        @(_applying ? "Applying…" : "Apply")
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</DysonTransition>
+
+@code {
+    private static readonly IReadOnlyList<PopupPicker.PopupPickerOption> ModeOptions =
+    [
+        new("Include", "Include"),
+        new("Discover", "Discover"),
+    ];
+
+    private const int ReloadThrottleMs = 1000;
+
+    private bool _open;
+    private bool _applying;
+    private bool _loading;
+    private bool _reloadQueued;
+    private bool _disposed;
+    private string? _id;
+    private string _name = "";
+    private string? _error;
+    private IReadOnlyList<DysonExtensionWorkdirRow>? _rows;
+    private readonly Dictionary<Guid, (bool Enabled, DysonCustomMcpIncludeMode Mode)> _edits = [];
+    private ElementReference _dialogEl;
+
+    [Parameter, EditorRequired] public DysonExtensionService Service { get; set; } = default!;
+    [Parameter, EditorRequired] public DysonExtensionStores Stores { get; set; } = default!;
+
+    protected override void OnInitialized() => Service.Changed += OnServiceChanged;
+
+    public async Task OpenAsync(string id, string displayName)
+    {
+        _id = id;
+        _name = displayName;
+        _error = null;
+        _rows = null;
+        _edits.Clear();
+        _open = true;
+        StateHasChanged();
+        await ReloadAsync();
+    }
+
+    /// <summary>Live status (pipeline, daemon, track) changed: re-list while open, coalescing bursts.</summary>
+    private void OnServiceChanged()
+    {
+        if (_disposed || !_open || _applying)
+            return;
+        _ = InvokeSafeAsync(async () =>
+        {
+            StateHasChanged();
+            await ReloadAsync();
+        });
+    }
+
+    private async Task InvokeSafeAsync(Func<Task> work)
+    {
+        try
+        {
+            await InvokeAsync(work);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            // circuit gone
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (_id is null)
+            return;
+        if (_loading)
+        {
+            _reloadQueued = true;
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            var first = true;
+            do
+            {
+                // Changed fires on every progress tick; re-list (DB + statuses) at most once a second.
+                // The track chip reads the in-memory runtime on each render, so it stays live meanwhile.
+                if (!first)
+                    await Task.Delay(ReloadThrottleMs);
+                first = false;
+                _reloadQueued = false;
+                var listed = await Service.ListWorkdirsAsync(_id, Stores, CancellationToken.None);
+                if (_disposed)
+                    return;
+                if (listed.IsError)
+                    _error = listed.Error;
+                else
+                    _rows = listed.Value;
+            } while (_reloadQueued && _open);
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        StateHasChanged();
+    }
+
+    private (bool Enabled, DysonCustomMcpIncludeMode Mode) Effective(DysonExtensionWorkdirRow row) =>
+        _edits.TryGetValue(row.WorkDirectoryId, out var edit) ? edit : (row.Enabled, row.IncludeMode);
+
+    private void SetEnabled(DysonExtensionWorkdirRow row, ChangeEventArgs e)
+    {
+        var enabled = e.Value is bool b ? b : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+        Edit(row, enabled, Effective(row).Mode);
+    }
+
+    private void SetMode(DysonExtensionWorkdirRow row, string? value)
+    {
+        // Explicit switch: Enum.TryParse would accept "1" or "discover".
+        DysonCustomMcpIncludeMode? mode = value switch
+        {
+            "Include" => DysonCustomMcpIncludeMode.Include,
+            "Discover" => DysonCustomMcpIncludeMode.Discover,
+            _ => null,
+        };
+        if (mode is { } next)
+            Edit(row, Effective(row).Enabled, next);
+    }
+
+    private void Edit(DysonExtensionWorkdirRow row, bool enabled, DysonCustomMcpIncludeMode mode)
+    {
+        if (enabled == row.Enabled && mode == row.IncludeMode)
+            _edits.Remove(row.WorkDirectoryId);
+        else
+            _edits[row.WorkDirectoryId] = (enabled, mode);
+    }
+
+    private List<DysonExtensionWorkdirChange> PendingChanges()
+    {
+        var changes = new List<DysonExtensionWorkdirChange>();
+        if (_rows is null)
+            return changes;
+        foreach (var row in _rows)
+        {
+            if (_edits.TryGetValue(row.WorkDirectoryId, out var edit)
+                && (edit.Enabled != row.Enabled || edit.Mode != row.IncludeMode))
+                changes.Add(new DysonExtensionWorkdirChange(row.WorkDirectoryId, edit.Enabled, edit.Mode));
+        }
+
+        return changes;
+    }
+
+    private DysonExtensionImpact? Impact()
+    {
+        var changes = PendingChanges();
+        return _rows is null || changes.Count == 0 ? null : DysonExtensionService.DescribeImpact(_rows, changes);
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_id is null)
+            return;
+        var changes = PendingChanges();
+        if (changes.Count == 0)
+            return;
+
+        _applying = true;
+        _error = null;
+        try
+        {
+            var applied = await Service.ApplyWorkdirChangesAsync(_id, changes, Stores, CancellationToken.None);
+            if (_disposed)
+                return;
+            if (applied.IsError)
+                _error = applied.Error;
+            _edits.Clear();
+        }
+        finally
+        {
+            _applying = false;
+        }
+
+        await ReloadAsync();
+    }
+
+    private void Restart(DysonExtensionWorkdirRow row)
+    {
+        if (_id is null)
+            return;
+        var restarted = Service.RestartWorkdir(_id, row.WorkDirectoryId);
+        _error = restarted.IsError ? restarted.Error : null;
+    }
+
+    private DysonExtensionRuntimeStatus? CurrentRuntime() =>
+        Service.GetExtensions().FirstOrDefault(v => v.Info.Id == _id)?.Runtime;
+
+    /// <summary>Live track state from the in-memory runtime snapshot, falling back to the listed row.</summary>
+    private static (DysonExtensionTrackState? State, string? Message) TrackFor(
+        DysonExtensionRuntimeStatus? runtime, DysonExtensionWorkdirRow row)
+    {
+        if (runtime is not null && runtime.Workdirs.TryGetValue(row.WorkDirectoryId, out var track))
+            return (track.State, track.Message);
+        return (row.TrackState, row.TrackMessage);
+    }
+
+    private static (string Icon, string Text, string Class) TrackChip(DysonExtensionTrackState? state) => state switch
+    {
+        DysonExtensionTrackState.Ready => ("✓", "Ready", "is-ok"),
+        DysonExtensionTrackState.Tracking => ("", "Indexing…", "is-busy"),
+        DysonExtensionTrackState.Error => ("!", "Error", "is-error"),
+        _ => ("…", "Pending", "is-off"),
+    };
+
+    private static string McpText(DysonExtensionWorkdirRow row) => row.State switch
+    {
+        DysonCustomMcpServerConnectionState.Connected => $"MCP connected · {row.ToolCount} tools",
+        DysonCustomMcpServerConnectionState.Connecting => "MCP connecting",
+        DysonCustomMcpServerConnectionState.Error => "MCP error",
+        DysonCustomMcpServerConnectionState.Disabled => "MCP off",
+        DysonCustomMcpServerConnectionState.Disconnected => "MCP not connected",
+        _ => "MCP starts when a session opens",
+    };
+
+    private void Close() => _open = false;
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+            Close();
+    }
+
+    private async Task FocusDialogAsync()
+    {
+        try { await _dialogEl.FocusAsync(); }
+        catch { /* dialog may already be gone */ }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Service.Changed -= OnServiceChanged;
+    }
+}

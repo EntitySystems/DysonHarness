@@ -1,0 +1,208 @@
+/* Card: list panel (0fr -> 1fr) above the always-visible bar. Hosts anchor and size the wrapper (::deep .pcd). */
+.pcd {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-2);
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  transition: opacity var(--motion-base) var(--ease),
+    transform var(--motion-base) var(--ease),
+    visibility 0s linear 0s;
+}
+
+/* N = 0: fade/slide out, then leave the hit-test and tab order (the inert attribute covers focus). */
+.pcd--hidden {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity var(--motion-base) var(--ease),
+    transform var(--motion-base) var(--ease),
+    visibility 0s linear var(--motion-base);
+}
+
+.pcd__panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--motion-base) var(--ease),
+    opacity var(--motion-base) var(--ease);
+}
+
+/* Hover, keyboard focus (focus-visible: a mouse click on Send must not pin it) or the pinned toggle. */
+.pcd:hover .pcd__panel,
+.pcd:has(:focus-visible) .pcd__panel,
+.pcd--pinned .pcd__panel {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pcd__panel-inner {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pcd__list {
+  list-style: none;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-2) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  overflow-y: auto;
+  max-height: var(--pcd-list-max, min(22rem, 45vh));
+}
+
+.pcd__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--sp-2);
+  row-gap: 2px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+}
+
+.pcd__label {
+  grid-column: 1;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--accent-text);
+}
+
+.pcd__excerpt {
+  grid-column: 1;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pcd__text {
+  grid-column: 1;
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pcd__actions {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  align-self: center;
+  display: flex;
+  gap: 2px;
+}
+
+.pcd__icon {
+  min-width: 28px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.pcd__icon:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pcd__icon:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pcd__icon:focus-visible,
+.pcd__count:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pcd__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+}
+
+.pcd__confirm-text {
+  margin-right: auto;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.pcd__small {
+  font-size: var(--fs-xs);
+  padding: 2px var(--sp-2);
+}
+
+.pcd__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 2.5rem;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+
+.pcd__count {
+  flex: 0 0 auto;
+  padding: 2px var(--sp-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.pcd__count[aria-expanded="true"] {
+  background: var(--accent-soft);
+}
+
+.pcd__error {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pcd__send {
+  flex: 0 0 auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pcd,
+  .pcd--hidden {
+    transform: none;
+    transition: opacity 0s, visibility 0s;
+  }
+
+  .pcd__panel {
+    transition: none;
+  }
+}

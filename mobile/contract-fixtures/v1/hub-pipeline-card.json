@@ -1,0 +1,54 @@
+{
+  "groups": [
+    {
+      "run": {
+        "runId": 12,
+        "header": "CI #345 \u00b7 attempt 2",
+        "title": "Fix the parser",
+        "meta": "main \u00b7 1a2b3c4 \u00b7 push",
+        "stateLabel": "In progress",
+        "stateClass": "neutral",
+        "isRunning": true,
+        "isActive": true,
+        "openFunc": "open_url:https://github.com/example/repo/actions/runs/12"
+      },
+      "jobs": [
+        {
+          "id": 101,
+          "name": "build",
+          "stateLabel": "Success",
+          "stateClass": "success",
+          "isRunning": false,
+          "isActive": false,
+          "duration": "1m 12s",
+          "openFunc": "open_url:https://github.com/example/repo/actions/runs/12/job/101"
+        },
+        {
+          "id": 102,
+          "name": "test",
+          "stateLabel": "In progress",
+          "stateClass": "neutral",
+          "isRunning": true,
+          "isActive": true
+        }
+      ],
+      "hiddenJobs": 3
+    },
+    {
+      "jobs": [
+        {
+          "id": 999,
+          "name": "",
+          "stateLabel": "",
+          "stateClass": "neutral",
+          "isRunning": false,
+          "isActive": false,
+          "message": "Job 999 not found"
+        }
+      ],
+      "hiddenJobs": 0
+    }
+  ],
+  "isActive": true,
+  "futureField": true
+}

@@ -20,11 +20,11 @@ Prefer JDSL when several catalog calls should run in **one** turn with branching
 {
   "FunctionCall": {
     "Function": "MCP:ShellExecute",
-    "Arguments": { "command": "cmd-a" },
+    "Arguments": { "shell": "PowerShell", "command": "cmd-a", "timeoutMs": 30000 },
     "OnFailure": {
       "FunctionCall": {
         "Function": "MCP:ShellExecute",
-        "Arguments": { "command": "cmd-b" },
+        "Arguments": { "shell": "PowerShell", "command": "cmd-b", "timeoutMs": 30000 },
         "OnFailure": {
           "FunctionCall": {
             "Function": "MCP:CompleteTask",
@@ -169,6 +169,7 @@ JDSL-only (not in the MCP catalog). `Function` must be exactly `JDSL:ReturnOutpu
 - `MaxIterations` **1–20** (missing ⇒ **5**)
 - Catalog-only for MCP tools: `MCP:ToolName` or `ToolName` must exist in the session catalog; plus intrinsic `JDSL:ReturnOutput`
 - **No self-call** of `JsonDynamicStructuredLanguageToolchain`
+- **No nested `SubmitSubagentReport`**: call it directly
 - Nested `stage` inherits the outer call; synthetic call ids `{parent}/n{i}`
 
 ## Corrected example (real tools)

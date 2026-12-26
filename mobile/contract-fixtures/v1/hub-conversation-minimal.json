@@ -1,0 +1,11 @@
+{
+  "turns": [
+    {
+      "id": "d4e5f6a7-b8c9-4d0e-9f2a-3b4c5d6e7f80",
+      "kind": "DisplayInfo",
+      "startedUtc": "2026-11-29T09:00:00Z",
+      "toolCallCount": 0
+    }
+  ],
+  "hasMore": false
+}

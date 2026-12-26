@@ -2,13 +2,13 @@
 @using System.Text.Json
 @using DysonHarness
 @using Harness.UI.Components.Tools
-@using Harness.UI.Demo
+@using Harness.UI.UiHost
 @using Harness.UI.Markdown
 @implements IAsyncDisposable
 @inject IJSRuntime Js
 @inject DysonUiHost Host
 
-<article class="turn-block @(IsExpanded ? null : "turn-block--collapsed") @(Turn.IsExcludedFromContext ? "turn-block--dropped" : null)"
+<article class="turn-block @(IsExpanded ? null : "turn-block--collapsed") @(Turn.IsExcludedFromContext ? "turn-block--dropped" : null) @(Enter ? "turn-block--enter" : null)"
          @oncontextmenu="OnContextMenu"
          @oncontextmenu:preventDefault="true"
          @oncontextmenu:stopPropagation="true">
@@ -34,6 +34,10 @@
         <div class="turn-block__header-main">
             <div class="turn-block__title-row">
                 <div class="turn-block__title">@(Turn.AgentTitle ?? DysonAgentTurnKindDisplay.GetDisplayName(Turn.Kind))</div>
+                @if (Turn.Kind == DysonAgentTurnKind.WorktreeCreating && Turn.CompletedUtc is null)
+                {
+                    <span class="turn-block__spinner" aria-hidden="true"></span>
+                }
                 @if (Turn.IsExcludedFromContext)
                 {
                     <span class="turn-block__dropped-badge">Dropped</span>
@@ -65,8 +69,12 @@
             <div class="turn-block__timestamp mono">@FormatTurnTimes()</div>
         }
     </header>
-    @if (IsExpanded)
-    {
+    @* Always mounted: collapse animates this wrapper's height instead of destroying the
+       subtree, so a new prompt no longer tears down and rebuilds every prior turn's body
+       (and with it TurnBlock's sticky-header / tools-resizer JS attach). `inert` keeps the
+       collapsed body out of the tab order and the accessibility tree. *@
+    <div class="turn-block__collapsible @(IsExpanded ? null : "turn-block__collapsible--collapsed")"
+         inert="@(!IsExpanded)">
         @if (IsUserTurn && (!string.IsNullOrWhiteSpace(Turn.Instruction) || Turn.ContextFiles.Count > 0 || Turn.UserImages.Count > 0))
         {
             <div class="turn-block__user">
@@ -137,7 +145,8 @@
             <PlanResultBlock Turn="Turn" />
         }
         else if (Turn.Kind == DysonAgentTurnKind.DisplayInfo
-                 && !string.IsNullOrWhiteSpace(Turn.AssistantText))
+                 && !string.IsNullOrWhiteSpace(Turn.AssistantText)
+                 && !DysonMetaHud.IsHudTurn(Turn))
         {
             <div class="turn-block__display-info">@MarkdownRenderer.ToHtml(Turn.AssistantText)</div>
         }
@@ -146,14 +155,25 @@
         {
             <div class="turn-block__display-info">@MarkdownRenderer.ToHtml(Turn.AssistantText)</div>
         }
+        else if (Turn.Kind == DysonAgentTurnKind.WorktreeCreating)
+        {
+            <div class="turn-block__display-info">
+                @if (Turn.CompletedUtc is null)
+                {
+                    <span class="turn-block__spinner" aria-hidden="true"></span>
+                }
+                @if (!string.IsNullOrWhiteSpace(Turn.AssistantText))
+                {
+                    @MarkdownRenderer.ToHtml(Turn.AssistantText)
+                }
+            </div>
+        }
         else if (IsHarnessInstructionTurn && !string.IsNullOrWhiteSpace(Turn.Instruction))
         {
             <div class="turn-block__instruction">@MarkdownRenderer.ToHtml(Turn.Instruction)</div>
         }
 
-        @if (Turn.Kind != DysonAgentTurnKind.DisplayInfo
-             && Turn.Kind != DysonAgentTurnKind.ModeSwitch
-             && (HasAssistantBody || HasReasoning || HasTools || HasVisualizations || HasGeneratedImages || ShowThinkingIdleDots))
+        @if (ShowsContentColumn)
         {
             <div @ref="_contentEl" class="turn-block__content">
                 <div class="turn-block__main">
@@ -163,6 +183,7 @@
                             @{
                                 var thoughtOrdinal = 0;
                                 var interimOrdinal = 0;
+                                var commentOrdinal = 0;
                                 var thoughtCount = Turn.ReasoningLog.Count(s =>
                                     s.Kind == DysonReasoningSegmentKind.Thought);
                                 var interimCount = Turn.ReasoningLog.Count(s =>
@@ -178,19 +199,18 @@
                                     var fallback = DysonReasoningHistoryUi.ThoughtFallback(
                                         thoughtOrdinal, thoughtCount, liveStreaming);
                                     var (title, body) = DysonReasoningHistoryUi.SplitSegmentTitle(segment.Text, fallback);
-                                    <div class="turn-block__reasoning" @key="@($"{Turn.Id}:{key}")">
+                                    <div class="@SegmentClass(key)" @key="@($"{Turn.Id}:{key}")">
                                         <button type="button"
                                                 class="turn-block__reasoning-summary"
                                                 aria-expanded="@IsSegmentExpanded(key)"
                                                 @onclick="() => ToggleSegment(key)"
                                                 @onclick:stopPropagation="true">
-                                            <span class="turn-block__reasoning-chevron" aria-hidden="true">@(IsSegmentExpanded(key) ? "▾" : "▸")</span>
+                                            <span class="turn-block__reasoning-chevron" aria-hidden="true">▸</span>
                                             <span>@title</span>
                                         </button>
-                                        @if (IsSegmentExpanded(key))
-                                        {
+                                        <div class="@SegmentBodyClass(key)" inert="@(!IsSegmentExpanded(key))">
                                             <div class="turn-block__body">@MarkdownRenderer.ToHtml(body)</div>
-                                        }
+                                        </div>
                                     </div>
                                     thoughtOrdinal++;
                                 }
@@ -201,21 +221,45 @@
                                     var fallback = DysonReasoningHistoryUi.InterimFallback(
                                         interimOrdinal, interimCount);
                                     var (title, body) = DysonReasoningHistoryUi.SplitSegmentTitle(segment.Text, fallback);
-                                    <div class="turn-block__reasoning turn-block__reasoning--interim" @key="@($"{Turn.Id}:{key}")">
+                                    <div class="@SegmentClass(key) turn-block__reasoning--interim" @key="@($"{Turn.Id}:{key}")">
                                         <button type="button"
                                                 class="turn-block__reasoning-summary"
                                                 aria-expanded="@IsSegmentExpanded(key)"
                                                 @onclick="() => ToggleSegment(key)"
                                                 @onclick:stopPropagation="true">
-                                            <span class="turn-block__reasoning-chevron" aria-hidden="true">@(IsSegmentExpanded(key) ? "▾" : "▸")</span>
+                                            <span class="turn-block__reasoning-chevron" aria-hidden="true">▸</span>
                                             <span>@title</span>
                                         </button>
-                                        @if (IsSegmentExpanded(key))
-                                        {
+                                        <div class="@SegmentBodyClass(key)" inert="@(!IsSegmentExpanded(key))">
                                             <div class="turn-block__body">@MarkdownRenderer.ToHtml(body)</div>
-                                        }
+                                        </div>
                                     </div>
                                     interimOrdinal++;
+                                }
+                                else if (segment.Kind == DysonReasoningSegmentKind.UserComment
+                                         && !string.IsNullOrWhiteSpace(segment.Text))
+                                {
+                                    var key = $"c:{commentOrdinal}";
+                                    var title = DysonReasoningHistoryUi.UserCommentFallback(commentOrdinal);
+                                    <div class="@SegmentClass(key) turn-block__reasoning--comment" @key="@($"{Turn.Id}:{key}")">
+                                        <button type="button"
+                                                class="turn-block__reasoning-summary"
+                                                aria-expanded="@IsSegmentExpanded(key)"
+                                                @onclick="() => ToggleSegment(key)"
+                                                @onclick:stopPropagation="true">
+                                            <span class="turn-block__reasoning-chevron" aria-hidden="true">▸</span>
+                                            <span>@title</span>
+                                        </button>
+                                        <div class="@SegmentBodyClass(key)" inert="@(!IsSegmentExpanded(key))">
+                                            <div class="turn-block__body">@MarkdownRenderer.ToHtml(segment.Text)</div>
+                                        </div>
+                                    </div>
+                                    commentOrdinal++;
+                                }
+                                else if (segment.Kind == DysonReasoningSegmentKind.HarnessNotice
+                                         && !string.IsNullOrWhiteSpace(segment.Text))
+                                {
+                                    <div class="turn-block__harness-notice">@segment.Text</div>
                                 }
                             }
 
@@ -223,21 +267,24 @@
                             {
                                 const string liveKey = "live";
                                 var liveTitle = DysonReasoningHistoryUi.LiveThoughtTitle(thoughtCount);
-                                <div class="turn-block__reasoning turn-block__reasoning--live" @key="@($"{Turn.Id}:{liveKey}")">
+                                <div class="@SegmentClass(liveKey) turn-block__reasoning--live" @key="@($"{Turn.Id}:{liveKey}")">
                                     <button type="button"
                                             class="turn-block__reasoning-summary"
                                             aria-expanded="@IsSegmentExpanded(liveKey)"
                                             @onclick="() => ToggleSegment(liveKey)"
                                             @onclick:stopPropagation="true">
-                                        <span class="turn-block__reasoning-chevron" aria-hidden="true">@(IsSegmentExpanded(liveKey) ? "▾" : "▸")</span>
+                                        <span class="turn-block__reasoning-chevron" aria-hidden="true">▸</span>
                                         <span>@liveTitle</span>
                                     </button>
-                                    @if (IsSegmentExpanded(liveKey))
-                                    {
-                                        <div class="turn-block__body turn-block__body--streaming">
-                                            @Turn.ReasoningStreamingPreview<span class="turn-block__caret" aria-hidden="true"></span>
+                                    <div class="@SegmentBodyClass(liveKey)" inert="@(!IsSegmentExpanded(liveKey))">
+                                        <div @ref="_reasoningStreamEl" class="turn-block__body turn-block__body--streaming">
+                                            @if (_streamTextUnavailable)
+                                            {
+                                                @Turn.ReasoningStreamingPreview
+                                            }
+                                            <span class="turn-block__caret" aria-hidden="true"></span>
                                         </div>
-                                    }
+                                    </div>
                                 </div>
                             }
                             else if (Turn.ReasoningLog.Count == 0 && !string.IsNullOrWhiteSpace(Turn.ReasoningText))
@@ -246,19 +293,18 @@
                                 const string legacyKey = "legacy";
                                 var (legacyTitle, legacyBody) = DysonReasoningHistoryUi.SplitSegmentTitle(
                                     Turn.ReasoningText, "Thinking");
-                                <div class="turn-block__reasoning" @key="@($"{Turn.Id}:{legacyKey}")">
+                                <div class="@SegmentClass(legacyKey)" @key="@($"{Turn.Id}:{legacyKey}")">
                                     <button type="button"
                                             class="turn-block__reasoning-summary"
                                             aria-expanded="@IsSegmentExpanded(legacyKey)"
                                             @onclick="() => ToggleSegment(legacyKey)"
                                             @onclick:stopPropagation="true">
-                                        <span class="turn-block__reasoning-chevron" aria-hidden="true">@(IsSegmentExpanded(legacyKey) ? "▾" : "▸")</span>
+                                        <span class="turn-block__reasoning-chevron" aria-hidden="true">▸</span>
                                         <span>@legacyTitle</span>
                                     </button>
-                                    @if (IsSegmentExpanded(legacyKey))
-                                    {
+                                    <div class="@SegmentBodyClass(legacyKey)" inert="@(!IsSegmentExpanded(legacyKey))">
                                         <div class="turn-block__body">@MarkdownRenderer.ToHtml(legacyBody)</div>
-                                    }
+                                    </div>
                                 </div>
                             }
                         </div>
@@ -266,13 +312,23 @@
 
                     @if (Turn.IsStreaming && !string.IsNullOrEmpty(Turn.StreamingPreview))
                     {
-                        <div class="turn-block__body turn-block__body--streaming">
-                            @Turn.StreamingPreview<span class="turn-block__caret" aria-hidden="true"></span>
+                        @* Text is declared here only as the fallback for a failed stream-text.js
+                           load. Normally wwwroot/stream-text.js owns this div's children so each
+                           delta can fade in as its own span; Blazor never re-renders children it
+                           did not declare, which is what keeps those spans alive. *@
+                        <div @ref="_streamEl" class="turn-block__body turn-block__body--streaming">
+                            @if (_streamTextUnavailable)
+                            {
+                                @Turn.StreamingPreview
+                            }
+                            <span class="turn-block__caret" aria-hidden="true"></span>
                         </div>
                     }
                     else if (!string.IsNullOrWhiteSpace(Turn.AssistantText))
                     {
-                        <div class="turn-block__body">@MarkdownRenderer.ToHtml(Turn.AssistantText)</div>
+                        @* --final only after this instance streamed, so a session load does not
+                           fade in every historic reply. *@
+                        <div class="turn-block__body @(_streamed ? "turn-block__body--final" : null)">@MarkdownRenderer.ToHtml(Turn.AssistantText)</div>
                     }
 
                     @if (HasVisualizations)
@@ -311,6 +367,44 @@
             </div>
         }
 
+        @if (CanInjectComment)
+        {
+            <div class="turn-block__inject">
+                @if (!_injectOpen)
+                {
+                    <button type="button"
+                            class="turn-block__inject-toggle"
+                            title="Inject a comment into this running turn"
+                            @onclick="OpenInject"
+                            @onclick:stopPropagation="true">
+                        Inject comment
+                    </button>
+                }
+                else
+                {
+                    <div class="turn-block__inject-form">
+                        <textarea @ref="_injectInput"
+                                  class="turn-block__inject-input"
+                                  rows="2"
+                                  placeholder="Steer this turn…"
+                                  aria-label="Inject comment"
+                                  @bind="_injectText"
+                                  @bind:event="oninput"
+                                  @onkeydown="HandleInjectKeyDown"
+                                  @onkeydown:stopPropagation="true"
+                                  @onclick:stopPropagation="true"></textarea>
+                        <button type="button"
+                                class="turn-block__inject-send"
+                                title="Send comment"
+                                @onclick="SubmitInjectComment"
+                                @onclick:stopPropagation="true">
+                            Send
+                        </button>
+                    </div>
+                }
+            </div>
+        }
+
         @if (CollectSubagentPersistenceIds() is { Count: > 0 } subagentIds)
         {
             <div class="turn-block__subagents">
@@ -320,24 +414,24 @@
                 }
             </div>
         }
-    }
+    </div>
 </article>
 
-@if (_contextMenuOpen)
-{
+<DysonTransition Item="_contextMenuOpen" ExitMs="90" RestoreFocus="true" OnEntered="FocusContextBackdropAsync" Context="ctx">
     <div class="turn-block__context-backdrop"
          tabindex="-1"
-         @onclick="CloseContextMenu"
+         @ref="_contextBackdropEl"
+         @onclick="() => { if (!ctx.IsExiting) CloseContextMenu(); }"
          @onkeydown="OnContextBackdropKeyDown"></div>
-    <div class="turn-block__context-menu"
+    <div class="turn-block__context-menu dyson-pop @ctx.StateClass"
          role="menu"
          aria-label="Turn actions"
-         style="left:@(_contextMenuX.ToString(System.Globalization.CultureInfo.InvariantCulture))px;top:@(_contextMenuY.ToString(System.Globalization.CultureInfo.InvariantCulture))px;"
+         style="left:@(_contextMenuX.ToString(System.Globalization.CultureInfo.InvariantCulture))px;top:@(_contextMenuY.ToString(System.Globalization.CultureInfo.InvariantCulture))px;--dyson-pop-origin:top left;"
          @onclick:stopPropagation="true">
         <button type="button"
                 class="turn-block__context-menu-item"
                 role="menuitem"
-                disabled="@(!CanSummarizeTurn)"
+                disabled="@(ctx.IsExiting || !CanSummarizeTurn)"
                 title="@SummarizeTurnTitle"
                 @onclick="HandleSummarizeTurnAsync">
             Summarize turn
@@ -345,19 +439,22 @@
         <button type="button"
                 class="turn-block__context-menu-item"
                 role="menuitem"
-                disabled="@(!CanDropTurn)"
+                disabled="@(ctx.IsExiting || !CanDropTurn)"
                 title="@DropTurnTitle"
                 @onclick="HandleDropTurnAsync">
             Drop turn
         </button>
     </div>
-}
+</DysonTransition>
 
 @code {
     private ElementReference _stickySentinel;
     private ElementReference _headerEl;
     private ElementReference _contentEl;
     private ElementReference _resizerEl;
+    private ElementReference _injectInput;
+    private ElementReference _streamEl;
+    private ElementReference _reasoningStreamEl;
     private DotNetObjectReference<TurnBlock>? _dotNetRef;
     private bool _stickyAttached;
     private bool _resizerAttached;
@@ -367,9 +464,17 @@
     private List<Guid> _cachedSubagentIds = [];
     private readonly HashSet<string> _expandedKeys = new(StringComparer.Ordinal);
     private string? _expandPolicyFingerprint;
+    private bool _segmentAnimate;
+    private bool _streamTextUnavailable;
+    private bool _streamed;
     private bool _contextMenuOpen;
+    private ElementReference _contextBackdropEl;
     private double _contextMenuX;
     private double _contextMenuY;
+    private Guid _injectTurnId;
+    private bool _injectOpen;
+    private bool _injectFocusPending;
+    private string _injectText = "";
 
     [Parameter, EditorRequired] public DysonAgentTurn Turn { get; set; } = default!;
 
@@ -381,6 +486,12 @@
 
     /// <summary>When false, only the header chrome is shown.</summary>
     [Parameter] public bool IsExpanded { get; set; } = true;
+
+    /// <summary>
+    /// Plays the entrance fade. Set by <see cref="ChatPanel"/> for genuinely new turns only —
+    /// never for a session-load batch or the empty-state swap.
+    /// </summary>
+    [Parameter] public bool Enter { get; set; }
 
     /// <summary>Toggles expand/collapse from the turn header.</summary>
     [Parameter] public EventCallback OnToggleExpand { get; set; }
@@ -402,7 +513,8 @@
         !IsUserTurn
         && Turn.Kind != DysonAgentTurnKind.PlanResult
         && Turn.Kind != DysonAgentTurnKind.DisplayInfo
-        && Turn.Kind != DysonAgentTurnKind.ModeSwitch;
+        && Turn.Kind != DysonAgentTurnKind.ModeSwitch
+        && Turn.Kind != DysonAgentTurnKind.WorktreeCreating;
 
     private bool CanCancel => Host.CanStopExecution() && IsLatestTurn && OnCancel.HasDelegate;
 
@@ -482,8 +594,50 @@
             t.Status is DysonToolCallStatus.Queued or DysonToolCallStatus.Working)
         || (Turn.ToolCalls.Count > 0 && Turn.TrackedToolCalls.Count == 0);
 
+    private bool CanInjectComment =>
+        Host.Session?.IsTurnInFlight(Turn.Id) == true;
+
+    /// <summary>Mirrors the content-column condition in the markup (also gates its JS attach).</summary>
+    private bool ShowsContentColumn =>
+        Turn.Kind != DysonAgentTurnKind.DisplayInfo
+        && Turn.Kind != DysonAgentTurnKind.ModeSwitch
+        && Turn.Kind != DysonAgentTurnKind.WorktreeCreating
+        && (HasAssistantBody || HasReasoning || HasTools || HasVisualizations || HasGeneratedImages || ShowThinkingIdleDots);
+
+    private bool ShowsAssistantStream =>
+        ShowsContentColumn && Turn.IsStreaming && !string.IsNullOrEmpty(Turn.StreamingPreview);
+
+    private bool ShowsReasoningStream =>
+        ShowsContentColumn && HasReasoning && DysonReasoningHistoryUi.IsLiveReasoningStreaming(Turn);
+
+    private string SegmentClass(string key) =>
+        IsSegmentExpanded(key)
+            ? "turn-block__reasoning turn-block__reasoning--open"
+            : "turn-block__reasoning";
+
+    /// <summary>
+    /// Reasoning bodies are always mounted and animate height, but <see cref="ApplyExpandPolicy"/>
+    /// rebuilds <c>_expandedKeys</c> wholesale on every reasoning transition — a whole batch of
+    /// panels changes state in one frame. Only user toggles get the transition.
+    /// </summary>
+    private string SegmentBodyClass(string key) => string.Concat(
+        "turn-block__reasoning-body",
+        IsSegmentExpanded(key) ? "" : " turn-block__reasoning-body--collapsed",
+        _segmentAnimate ? "" : " turn-block__reasoning-body--instant");
+
     protected override void OnParametersSet()
     {
+        if (Turn.IsStreaming)
+            _streamed = true;
+
+        if (_injectTurnId != Turn.Id)
+        {
+            _injectTurnId = Turn.Id;
+            _injectOpen = false;
+            _injectText = "";
+            _injectFocusPending = false;
+        }
+
         var fingerprint = BuildExpandPolicyFingerprint();
         if (fingerprint == _expandPolicyFingerprint)
             return;
@@ -513,11 +667,13 @@
 
     private void ApplyExpandPolicy()
     {
+        _segmentAnimate = false;
         _expandedKeys.Clear();
 
         var keys = new List<string>();
         var thoughtOrdinal = 0;
         var interimOrdinal = 0;
+        var commentOrdinal = 0;
         foreach (var segment in Turn.ReasoningLog)
         {
             if (segment.Kind == DysonReasoningSegmentKind.Thought)
@@ -530,6 +686,12 @@
             {
                 keys.Add($"i:{interimOrdinal}");
                 interimOrdinal++;
+            }
+            else if (segment.Kind == DysonReasoningSegmentKind.UserComment
+                     && !string.IsNullOrWhiteSpace(segment.Text))
+            {
+                keys.Add($"c:{commentOrdinal}");
+                commentOrdinal++;
             }
         }
 
@@ -568,6 +730,7 @@
 
     private void ToggleSegment(string key)
     {
+        _segmentAnimate = true;
         if (!_expandedKeys.Remove(key))
             _expandedKeys.Add(key);
     }
@@ -596,6 +759,7 @@
     private bool CanSummarizeTurn =>
         !Turn.IsExcludedFromContext
         && Turn.Kind != DysonAgentTurnKind.DisplayInfo
+        && Turn.Kind != DysonAgentTurnKind.WorktreeCreating
         && !IsSummarizing
         && !(SessionBusy && IsLatestTurn);
 
@@ -630,6 +794,19 @@
     {
         if (e.Key == "Escape")
             CloseContextMenu();
+    }
+
+    /// <summary>Escape is handled on the backdrop, so focus has to land there when the menu opens.</summary>
+    private async Task FocusContextBackdropAsync()
+    {
+        try
+        {
+            await _contextBackdropEl.FocusAsync();
+        }
+        catch
+        {
+            // Menu may already be gone.
+        }
     }
 
     private async Task HandleDropTurnAsync()
@@ -670,11 +847,60 @@
         await OnToggleExpand.InvokeAsync();
     }
 
+    private void OpenInject()
+    {
+        _injectOpen = true;
+        _injectFocusPending = true;
+    }
+
+    private void HandleInjectKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            _injectOpen = false;
+            _injectText = "";
+            _injectFocusPending = false;
+            return;
+        }
+
+        if (e.Key == "Enter" && !e.ShiftKey)
+            SubmitInjectComment();
+    }
+
+    private void SubmitInjectComment()
+    {
+        var text = _injectText.Trim();
+        if (string.IsNullOrEmpty(text))
+            return;
+
+        var result = Host.InjectTurnComment(Turn.Id, text);
+        if (result.IsError)
+            return;
+
+        _injectText = "";
+        _injectOpen = false;
+        _injectFocusPending = false;
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         await EnsureStickyHeaderAsync();
+        await PaintStreamTextAsync();
 
-        if (!IsExpanded || !HasTools)
+        if (_injectOpen && _injectFocusPending)
+        {
+            _injectFocusPending = false;
+            try
+            {
+                await _injectInput.FocusAsync();
+            }
+            catch (Exception ex) when (DysonCircuitJs.IsBenign(ex))
+            {
+            }
+        }
+
+        // Collapse no longer unmounts the resizer, so it stays attached across a class flip.
+        if (!ShowsContentColumn || !HasTools)
         {
             await DetachResizerAsync();
             return;
@@ -683,17 +909,35 @@
         if (_resizerAttached)
             return;
 
-        try
-        {
-            _dotNetRef ??= DotNetObjectReference.Create(this);
-            await Js.InvokeVoidAsync("dysonToolsCol.attach", _resizerEl, _contentEl, _dotNetRef);
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonToolsCol.attach", _resizerEl, _contentEl, _dotNetRef) is null)
             _resizerAttached = true;
-        }
-        catch (JSException)
+    }
+
+    /// <summary>
+    /// Hands the current preview to <c>stream-text.js</c>, which appends only the new suffix as a
+    /// fading span. On a hard JS failure (module never loaded) this switches the streaming divs to
+    /// Blazor-rendered plain text for the rest of the circuit — the text always shows, only the
+    /// per-chunk fade is lost.
+    /// </summary>
+    private async Task PaintStreamTextAsync()
+    {
+        if (_streamTextUnavailable)
+            return;
+
+        Exception? failure = null;
+        if (ShowsAssistantStream)
+            failure = await DysonCircuitJs.InvokeVoidAsync(Js, "dysonStreamText.paint", _streamEl, Turn.StreamingPreview);
+
+        if (failure is not JSException && ShowsReasoningStream)
+            failure = await DysonCircuitJs.InvokeVoidAsync(Js, "dysonStreamText.paint", _reasoningStreamEl, Turn.ReasoningStreamingPreview);
+
+        if (failure is JSException)
         {
-        }
-        catch (InvalidOperationException)
-        {
+            // Module never loaded. Plain text still shows; only the per-chunk fade is lost.
+            // Cancel / prerender stay on the JS path so a later render can retry.
+            _streamTextUnavailable = true;
+            StateHasChanged();
         }
     }
 
@@ -702,17 +946,8 @@
         if (_stickyAttached)
             return;
 
-        try
-        {
-            await Js.InvokeVoidAsync("dysonStickyHeader.attach", _stickySentinel, _headerEl);
+        if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonStickyHeader.attach", _stickySentinel, _headerEl) is null)
             _stickyAttached = true;
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
     }
 
     private async Task DetachStickyHeaderAsync()
@@ -721,16 +956,7 @@
             return;
 
         _stickyAttached = false;
-        try
-        {
-            await Js.InvokeVoidAsync("dysonStickyHeader.detach", _headerEl);
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonStickyHeader.detach", _headerEl);
     }
 
     [JSInvokable]
@@ -747,16 +973,7 @@
             return;
 
         _resizerAttached = false;
-        try
-        {
-            await Js.InvokeVoidAsync("dysonToolsCol.detach", _resizerEl);
-        }
-        catch (JSException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        await DysonCircuitJs.InvokeVoidAsync(Js, "dysonToolsCol.detach", _resizerEl);
     }
 
     public async ValueTask DisposeAsync()
