@@ -184,6 +184,114 @@ namespace Harness.LocalDb.Migrations
                     b.ToTable("file_changes", (string)null);
                 });
 
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthClientEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ClientSecretExpiresUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Issuer")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("ProtectedValue")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("RedirectUri")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RegistrationEndpoint")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenEndpointAuthMethod")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("SubjectId", "Issuer")
+                        .IsUnique();
+
+                    b.ToTable("mcp_oauth_clients", (string)null);
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthCredentialEntity", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AuthorizationServer")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("CallbackPort")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ExpiresUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GrantedScopes")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("ProtectedValue")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("ResourceUri")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RevocationEndpoint")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ServerId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubjectId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("WorkDirectoryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("WorkDirectoryId");
+
+                    b.HasIndex("SubjectId", "WorkDirectoryId", "ServerId")
+                        .IsUnique();
+
+                    b.ToTable("mcp_oauth_credentials", (string)null);
+                });
+
             modelBuilder.Entity("DysonHarness.DysonMetaScratchFileEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -1585,6 +1693,17 @@ namespace Harness.LocalDb.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("RootSession");
+                });
+
+            modelBuilder.Entity("DysonHarness.DysonMcpOAuthCredentialEntity", b =>
+                {
+                    b.HasOne("DysonHarness.DysonWorkDirectoryEntity", "WorkDirectory")
+                        .WithMany()
+                        .HasForeignKey("WorkDirectoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("WorkDirectory");
                 });
 
             modelBuilder.Entity("DysonHarness.DysonMetaScratchFileEntity", b =>

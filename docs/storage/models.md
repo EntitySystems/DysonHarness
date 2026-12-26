@@ -108,6 +108,15 @@ Plugin variable declarations remain package metadata in `plugin_installations.Co
 
 Threat boundary: the app-mode key is deliberately shallow local-app protection, not a hardware/keychain or per-tenant cloud KMS. File permissions are restricted to the current Unix user where supported; compromise of the same OS account or app-data root can expose both key and ciphertext. Cloud hosts must replace this local key strategy with deployment-managed key protection before claiming tenant-grade secret isolation.
 
+## MCP OAuth credentials (`mcp_oauth_credentials`, `mcp_oauth_clients`)
+
+Created by migration `AddMcpOAuthCredentials`; `AddDysonLocalDb` registers `IDysonMcpOAuthCredentialRepository`. Both tables are subject-owned.
+
+- **`mcp_oauth_credentials`** (`DysonMcpOAuthCredentialEntity`): one row per `(SubjectId, WorkDirectoryId, ServerId)` (unique index; FK to `work_directories`, cascade, so removing a work directory deletes its tokens). Columns: `ResourceUri` (normalized MCP endpoint; a changed `url` invalidates the row), `AuthorizationServer` (issuer, stored verbatim), `RevocationEndpoint?`, `CallbackPort?` (DCR only), `GrantedScopes?` (display only), `ExpiresUtc?` (access-token expiry), `ProtectedValue` (`byte[]`), `CreatedUtc` / `UpdatedUtc` (UTC).
+- **`mcp_oauth_clients`** (`DysonMcpOAuthClientEntity`): the dynamically registered (DCR) client, one per `(SubjectId, Issuer)` (unique index), shared by every server and work directory using that issuer. Columns: `RegistrationEndpoint`, `RedirectUri` (including the registered loopback port), `TokenEndpointAuthMethod`, `ClientSecretExpiresUtc?`, `ProtectedValue` (client id + secret JSON), `CreatedUtc` / `UpdatedUtc`. Deleted on `invalid_client`, expiry, or a busy registered port. CIMD and pasted client ids need no row.
+- **Encryption:** `ProtectedValue` is the AES-256-GCM envelope (same `DysonPluginVariableProtector`, key file and envelope v1 as plugin variables, via its generic `Protect` / `Unprotect(purpose, scope, …)`). Credentials: purpose `mcp-oauth`, scope `{subject}|{workDirId}|{serverId}|{resourceUri}` (the serialized SDK `TokenContainer`: access and refresh token, expiry, client registration). Clients: purpose `mcp-oauth-client`, scope `{subject}|{issuer}`. A row copied to another server, work directory, subject or resource fails to decrypt. Plaintext exists only in process memory (`DysonMcpOAuthTokenCache` mirrors it because the SDK reads it on every request) and is never logged or placed in status, errors, tool results or hub DTOs.
+- **Threat boundary:** same as plugin variables above. The key file sits on the same disk as the DB, so this guards DB-only leaks and backups, not a local attacker with the whole user account (upgrade path: DPAPI / Keychain wrapping). The installed app and the 5181 debug UI use different app modes, hence different DBs and keys; each signs in separately.
+
 ## App settings (`app_settings`)
 
 Subject-scoped key/value (`DysonAppSettingEntity`). Callers use `IDysonSubjectSettingsRepository` (`GetSettingAsync` / `SetSettingAsync`; null/whitespace value deletes). Composite PK `(SubjectId, Key)`.

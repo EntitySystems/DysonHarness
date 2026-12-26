@@ -41,11 +41,22 @@ public sealed class DysonWorkDirectoryFocus(IDysonWorkDirectoryRepository workDi
     /// <summary>UI hook: open a plan in the on-screen viewer. Bound by the mounted page.</summary>
     public Func<long, Task<VoidResult<string>>>? OpenPlan { get; set; }
 
+    /// <summary>Raised from <see cref="SetActive"/> only when the active id actually changed, outside the lock.</summary>
+    public event Action<Guid?>? ActiveChanged;
+
     /// <summary>UI only. No ownership check. Does not touch voice.</summary>
     public void SetActive(Guid? id)
     {
+        Guid? next = id is { } g && g != Guid.Empty ? g : null;
+        bool changed;
         lock (_gate)
-            _activeId = id is { } g && g != Guid.Empty ? g : null;
+        {
+            changed = _activeId != next;
+            _activeId = next;
+        }
+
+        if (changed)
+            ActiveChanged?.Invoke(next);
     }
 
     /// <summary>

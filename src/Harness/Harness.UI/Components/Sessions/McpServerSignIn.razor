@@ -1,0 +1,378 @@
+@namespace Harness.UI.Components.Sessions
+@using DysonHarness
+@using Harness.UI.Services
+@using Microsoft.AspNetCore.Components.Web
+@implements IDisposable
+@inject DysonMcpOAuthService OAuth
+@inject ConfirmDialogService Confirm
+@inject IJSRuntime Js
+
+@*
+    One UI path to the one engine call (plan 546 §4 / §4.1): the settings row and the sign-in prompt both render this.
+    A browser opens only from the Sign in / Open again clicks below (DysonMcpOAuthService / DysonOsLauncher).
+*@
+@if (Visible)
+{
+    <div class="mcp-signin">
+        @if (EndpointHost is { } endpointHost)
+        {
+            @* SR M3: name both hosts before any click, so a look-alike sign-in page is visible up front. *@
+            <p class="mcp-signin__hosts" aria-label="@HostsAriaLabel(endpointHost)" title="@HostsAriaLabel(endpointHost)">
+                <span aria-hidden="true">Server <span class="mono mcp-signin__host">@endpointHost</span></span>
+                @if (AuthorizationHost is { } authHost)
+                {
+                    <span aria-hidden="true" class="mcp-signin__hosts-sep">·</span>
+                    <span aria-hidden="true">Sign-in at <span class="mono mcp-signin__host">@authHost</span></span>
+                }
+            </p>
+        }
+        @if (Status.State == DysonCustomMcpServerConnectionState.Authorizing)
+        {
+            <div class="mcp-signin__panel" tabindex="-1" role="group" aria-label="Signing in to @Status.ServerId" @ref="_panelEl">
+                <p class="mcp-signin__lead">Finish signing in in your browser.</p>
+                @if (PendingHost is { } pendingHost)
+                {
+                    @* SR N2: the host the browser was actually sent to, in punycode, so a look-alike stays visible. *@
+                    <p class="mcp-signin__hosts" title="Your browser was sent to @pendingHost">
+                        <span>Signing in at</span>
+                        <span class="mono mcp-signin__host">@pendingHost</span>
+                        <span class="sr-only">. Your browser was sent to this host. Check that it matches the sign-in page.</span>
+                    </p>
+                }
+                <div class="btn-row">
+                    <button type="button"
+                            class="btn btn-sm"
+                            disabled="@(PendingUri is null)"
+                            aria-label="Open the sign-in page for @Status.ServerId again"
+                            @onclick="OpenAgain">
+                        Open again
+                    </button>
+                    <button type="button"
+                            class="btn btn-ghost btn-sm"
+                            disabled="@(PendingUri is null)"
+                            aria-label="Copy the sign-in link for @Status.ServerId"
+                            @onclick="CopyLinkAsync">
+                        Copy link
+                    </button>
+                    <button type="button"
+                            class="btn btn-ghost btn-sm"
+                            aria-label="Cancel signing in to @Status.ServerId"
+                            @onclick="CancelSignIn">
+                        Cancel
+                    </button>
+                </div>
+                @if (_copyNote is not null)
+                {
+                    <p class="mcp-signin__hint" role="status">@_copyNote</p>
+                }
+                @if (_copyFailed && PendingUri is not null)
+                {
+                    <label class="mcp-signin__field">
+                        <span>Sign-in link</span>
+                        <input type="text" class="mcp-signin__input" readonly value="@PendingUri" />
+                    </label>
+                }
+                <label class="mcp-signin__field" for="@_pasteId">Paste the redirect URL</label>
+                <div class="mcp-signin__paste">
+                    <input id="@_pasteId"
+                           type="url"
+                           class="mcp-signin__input"
+                           autocomplete="off"
+                           spellcheck="false"
+                           placeholder="http://127.0.0.1/callback?code=…"
+                           value="@_pasted"
+                           @oninput="e => _pasted = e.Value?.ToString() ?? string.Empty"
+                           @onkeydown="OnPasteKeyDown" />
+                    <button type="button"
+                            class="btn btn-sm"
+                            disabled="@string.IsNullOrWhiteSpace(_pasted)"
+                            @onclick="SubmitPasted">
+                        Submit
+                    </button>
+                </div>
+                <p class="mcp-signin__hint">If the browser can't reach Dyson, sign in anywhere and paste the address it ended on.</p>
+            </div>
+        }
+        else if (Status.State == DysonCustomMcpServerConnectionState.NeedsAuthorization)
+        {
+            @if (Status.NeedsClientId)
+            {
+                @if (ShowClientIdField)
+                {
+                    <label class="mcp-signin__field" for="@_clientIdId">Pre-registered client ID</label>
+                    <div class="mcp-signin__paste">
+                        <input id="@_clientIdId"
+                               type="text"
+                               class="mcp-signin__input"
+                               autocomplete="off"
+                               spellcheck="false"
+                               value="@_clientId"
+                               disabled="@_busy"
+                               @oninput="e => _clientId = e.Value?.ToString() ?? string.Empty" />
+                        <button type="button"
+                                class="btn btn-sm"
+                                disabled="@(_busy || string.IsNullOrWhiteSpace(_clientId))"
+                                @onclick="SaveClientIdAsync">
+                            Save
+                        </button>
+                    </div>
+                }
+                else
+                {
+                    <p class="mcp-signin__hint">Paste a pre-registered client ID in Work directory settings → MCP servers.</p>
+                }
+            }
+            else
+            {
+                <div class="btn-row">
+                    <button type="button"
+                            class="btn btn-primary btn-sm"
+                            disabled="@_starting"
+                            aria-label="Sign in to @Status.ServerId"
+                            @onclick="SignIn">
+                        Sign in
+                    </button>
+                </div>
+            }
+        }
+        else if (Status.State == DysonCustomMcpServerConnectionState.Connected && ShowSignOut)
+        {
+            <div class="btn-row">
+                <button type="button"
+                        class="btn btn-ghost btn-sm"
+                        disabled="@_busy"
+                        aria-label="Sign out of @Status.ServerId"
+                        @onclick="SignOutAsync">
+                    Sign out
+                </button>
+            </div>
+        }
+
+        @if (_message is not null)
+        {
+            <p class="mcp-signin__message @(_messageIsInfo ? "is-info" : null)" role="@(_messageIsInfo ? "status" : "alert")">@_message</p>
+        }
+    </div>
+}
+
+@code {
+    private readonly string _pasteId = $"mcp-paste-{Guid.NewGuid():N}";
+    private readonly string _clientIdId = $"mcp-client-{Guid.NewGuid():N}";
+    private ElementReference _panelEl;
+    private string _pasted = string.Empty;
+    private string _clientId = string.Empty;
+    private string? _message;
+    private bool _messageIsInfo;
+    private string? _copyNote;
+    private bool _copyFailed;
+    private bool _starting;
+    private bool _busy;
+    private bool _focusPanel;
+    private bool _disposed;
+    private DysonCustomMcpServerConnectionState? _lastState;
+
+    [Parameter, EditorRequired] public Guid WorkDirectoryId { get; set; }
+    [Parameter, EditorRequired] public DysonCustomMcpServerStatus Status { get; set; } = default!;
+
+    /// <summary>Settings shows the client-id paste field; the prompt points to settings instead (§4).</summary>
+    [Parameter] public bool ShowClientIdField { get; set; }
+
+    /// <summary>Settings offers Sign out on a signed-in row; the prompt never lists connected servers.</summary>
+    [Parameter] public bool ShowSignOut { get; set; }
+
+    private bool Visible =>
+        Status is not null
+        && !OAuth.IsCloud
+        && !Status.Disabled
+        && Status.ExtensionId is null
+        && Status.Auth == DysonCustomMcpAuthKind.OAuth;
+
+    private string? PendingUri =>
+        string.IsNullOrWhiteSpace(Status.PendingAuthorizationUri) ? null : Status.PendingAuthorizationUri;
+
+    // IdnHost: punycode for internationalized names, so a look-alike Unicode host cannot pass as the real one.
+    private string? PendingHost =>
+        PendingUri is { } uri && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IdnHost.Length > 0
+            ? parsed.IdnHost
+            : null;
+
+    private string? EndpointHost =>
+        string.IsNullOrWhiteSpace(Status.EndpointHost) ? null : Status.EndpointHost;
+
+    private string? AuthorizationHost =>
+        string.IsNullOrWhiteSpace(Status.AuthorizationServerHost) ? null : Status.AuthorizationServerHost;
+
+    private string HostsAriaLabel(string endpointHost) =>
+        AuthorizationHost is { } authHost
+            ? $"Server host {endpointHost}. Sign-in at {authHost}."
+            : $"Server host {endpointHost}.";
+
+    protected override void OnParametersSet()
+    {
+        if (_lastState == Status.State)
+            return;
+
+        // A state change ends the previous step's transient UI (copy note, paste text, click latch).
+        if (Status.State != DysonCustomMcpServerConnectionState.Authorizing)
+        {
+            _pasted = string.Empty;
+            _copyNote = null;
+            _copyFailed = false;
+        }
+
+        if (Status.State != DysonCustomMcpServerConnectionState.NeedsAuthorization)
+            _starting = false;
+        if (_lastState is not null)
+            _message = null;
+        _lastState = Status.State;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Focus follows the user's own Sign in click only, never a background status change (§4.1: no focus steal).
+        if (!_focusPanel || Status.State != DysonCustomMcpServerConnectionState.Authorizing)
+            return;
+
+        _focusPanel = false;
+        try { await _panelEl.FocusAsync(); }
+        catch (Exception ex) when (DysonCircuitJs.IsBenign(ex)) { /* panel already gone */ }
+    }
+
+    private void SignIn()
+    {
+        if (_starting)
+            return;
+
+        _starting = true;
+        _focusPanel = true;
+        _message = null;
+        var workDirectoryId = WorkDirectoryId;
+        var serverId = Status.ServerId;
+        // Fire-and-forget: the call waits up to 5 minutes for the browser; the row follows host.Changed meanwhile.
+        _ = Task.Run(async () =>
+        {
+            var result = await OAuth.AuthorizeAsync(workDirectoryId, serverId).ConfigureAwait(false);
+            await OnSignInFinishedAsync(result).ConfigureAwait(false);
+        });
+    }
+
+    private async Task OnSignInFinishedAsync(VoidResult<string> result)
+    {
+        if (_disposed)
+            return;
+
+        try
+        {
+            await InvokeAsync(() =>
+            {
+                if (_disposed)
+                    return;
+                _starting = false;
+                // The engine already shows its failure as the row's LastError; only surface what it could not.
+                if (result.IsError && !string.Equals(result.Error, Status.LastError, StringComparison.Ordinal))
+                    SetMessage(result.Error, info: false);
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+            // Circuit gone.
+        }
+    }
+
+    private void OpenAgain()
+    {
+        if (PendingUri is { } uri)
+            _ = DysonOsLauncher.OpenUrlAsync(uri); // click-driven; Task.Run inside, never throws
+    }
+
+    private async Task CopyLinkAsync()
+    {
+        if (PendingUri is not { } uri)
+            return;
+
+        var failed = await DysonCircuitJs.InvokeVoidAsync(Js, "navigator.clipboard.writeText", uri);
+        _copyFailed = failed is not null;
+        _copyNote = failed is null ? "Link copied." : "Couldn't copy. Select the link below and copy it.";
+    }
+
+    private void CancelSignIn()
+    {
+        _ = OAuth.CancelAuthorize(WorkDirectoryId, Status.ServerId);
+    }
+
+    private void OnPasteKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            SubmitPasted();
+    }
+
+    private void SubmitPasted()
+    {
+        if (string.IsNullOrWhiteSpace(_pasted))
+            return;
+
+        // In memory only: hands the URL to the waiting callback, no I/O.
+        var submitted = OAuth.SubmitRedirectUrl(WorkDirectoryId, Status.ServerId, _pasted);
+        if (submitted.IsError)
+        {
+            SetMessage(submitted.Error, info: false);
+            return;
+        }
+
+        _pasted = string.Empty; // never kept: it carries the authorization code
+        SetMessage("Finishing sign-in…", info: true);
+    }
+
+    private async Task SaveClientIdAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_clientId))
+            return;
+
+        _busy = true;
+        _message = null;
+        var workDirectoryId = WorkDirectoryId;
+        var serverId = Status.ServerId;
+        var clientId = _clientId.Trim();
+        // Writes .dyson/mcp/{id}.json: off the circuit.
+        var saved = await Task.Run(() => OAuth.SetClientIdAsync(workDirectoryId, serverId, clientId));
+        _busy = false;
+        if (saved.IsError)
+        {
+            SetMessage(saved.Error, info: false);
+            return;
+        }
+
+        _clientId = string.Empty;
+        SetMessage("Saved. Sign in once the server reconnects.", info: true);
+    }
+
+    private async Task SignOutAsync()
+    {
+        var serverId = Status.ServerId;
+        var confirmed = await Confirm.ConfirmAsync(
+            "Sign out",
+            $"Sign out of {serverId}? Dyson revokes its token and forgets it.",
+            confirmLabel: "Sign out",
+            danger: true);
+        if (!confirmed || _disposed)
+            return;
+
+        _busy = true;
+        _message = null;
+        var signedOut = await OAuth.DisconnectAsync(WorkDirectoryId, serverId); // Task.Run inside
+        _busy = false;
+        if (signedOut.IsError)
+            SetMessage(signedOut.Error, info: false);
+        else if (signedOut.Value is { } warning)
+            SetMessage(warning, info: true);
+    }
+
+    private void SetMessage(string message, bool info)
+    {
+        _message = message;
+        _messageIsInfo = info;
+    }
+
+    public void Dispose() => _disposed = true;
+}

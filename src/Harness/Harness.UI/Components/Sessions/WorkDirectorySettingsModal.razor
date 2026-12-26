@@ -6,6 +6,7 @@
 @inject IDysonWorkDirectoryConfigurationRepository WorkDirConfigs
 @inject ConfirmDialogService Confirm
 @inject DysonUiHost Host
+@inject DysonMcpOAuthService OAuth
 @inject IJSRuntime Js
 
 <DysonTransition TItem="DysonWorkDirectoryEntity" Item="@(_open ? WorkDirectory : null)" ExitMs="140" RestoreFocus="true" OnEntered="FocusBackdropAsync" Context="ctx">
@@ -172,16 +173,31 @@
                         <div class="workdir-settings-servers">
                             @foreach (var status in _statuses)
                             {
-                                <div class="workdir-settings-server">
+                                <div class="workdir-settings-server" @key="status.ServerId">
                                     <div class="workdir-settings-server__main">
                                         <span class="workdir-settings-server__id mono">@status.ServerId</span>
                                         <span class="workdir-settings-server__badge">@TransportLabel(status.Transport)</span>
-                                        <span class="workdir-settings-server__state @StateClass(status)">@status.State</span>
+                                        <span class="workdir-settings-server__state @StateClass(status)"
+                                              aria-label="Status: @StateLabel(status)">@StateLabel(status)</span>
+                                        @if (status.ExtensionId is null && AuthChip(status) is { } auth)
+                                        {
+                                            <span class="workdir-settings-server__auth"
+                                                  title="@auth.Tooltip"
+                                                  aria-label="@auth.Tooltip">@auth.Label</span>
+                                        }
                                         <span class="workdir-settings-server__tools">@status.ToolCount tools</span>
                                     </div>
                                     @if (!string.IsNullOrEmpty(status.LastError))
                                     {
                                         <div class="workdir-settings-server__error">@status.LastError</div>
+                                    }
+                                    @if (status.ExtensionId is null && WorkDirectory is not null && _mcpActive)
+                                    {
+                                        @* Always offered for a server that needs sign-in, whatever the prompt's dismissal or the include mode (plan 546 §4). *@
+                                        <McpServerSignIn WorkDirectoryId="@WorkDirectory.Id"
+                                                         Status="@status"
+                                                         ShowClientIdField="true"
+                                                         ShowSignOut="@status.HasCredential" />
                                     }
                                     @if (status.ExtensionId is not null)
                                     {
@@ -277,6 +293,9 @@
                                           @bind="_editJson"
                                           @bind:event="oninput"></textarea>
                             </label>
+                            <p class="workdir-settings-section__hint">
+                                Remote server: <span class="mono">{"type": "http", "url": "https://…/mcp"}</span>. Servers that need OAuth show Sign in once saved.
+                            </p>
                             <div class="btn-row">
                                 <button type="button" class="btn btn-primary btn-sm" disabled="@Busy" @onclick="() => ctx.IsExiting ? Task.CompletedTask : SaveEditorAsync()">Save</button>
                                 <button type="button" class="btn btn-ghost btn-sm" disabled="@Busy" @onclick="() => { if (!ctx.IsExiting) CancelEditor(); }">Cancel</button>
@@ -639,9 +658,12 @@
             return;
 
         _error = null;
-        var del = DysonCustomMcpConfigLoader.Delete(WorkDirectory.AbsolutePath, serverId);
+        // Signs out first (revoke + forget, plan 546 D6), then removes the file. Task.Run inside.
+        var del = await OAuth.DeleteServerAsync(WorkDirectory.Id, WorkDirectory.AbsolutePath, serverId);
         if (del.IsError)
             _error = del.Error;
+        else if (del.Value is { } warning)
+            _error = warning;
         await OnChanged.InvokeAsync();
     }
 
@@ -692,7 +714,27 @@
         DysonCustomMcpServerConnectionState.Connected => "is-ok",
         DysonCustomMcpServerConnectionState.Error => "is-error",
         DysonCustomMcpServerConnectionState.Disabled => "is-muted",
+        DysonCustomMcpServerConnectionState.NeedsAuthorization => "is-warn",
+        DysonCustomMcpServerConnectionState.Authorizing => "is-busy",
         _ => "is-muted",
+    };
+
+    private static string StateLabel(DysonCustomMcpServerStatus status) => status.State switch
+    {
+        DysonCustomMcpServerConnectionState.NeedsAuthorization => "Sign in required",
+        DysonCustomMcpServerConnectionState.Authorizing => "Waiting for browser…",
+        var other => other.ToString(),
+    };
+
+    /// <summary>"OAuth" on a signed-in OAuth server (tooltip = token expiry), "Header" on header-auth servers; null otherwise.</summary>
+    private static (string Label, string Tooltip)? AuthChip(DysonCustomMcpServerStatus status) => status.Auth switch
+    {
+        DysonCustomMcpAuthKind.OAuth when status.State == DysonCustomMcpServerConnectionState.Connected && status.AuthorizedUntilUtc is { } until =>
+            ("OAuth", $"Signed in with OAuth; token valid until {until.ToLocalTime():g} (refreshes automatically)"),
+        DysonCustomMcpAuthKind.OAuth when status.State == DysonCustomMcpServerConnectionState.Connected =>
+            ("OAuth", "Signed in with OAuth"),
+        DysonCustomMcpAuthKind.Header => ("Header", "Authenticates with a configured header"),
+        _ => null,
     };
 
     public async ValueTask DisposeAsync() => await ReleaseHostAsync();

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ModelContextProtocol;
+using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Client;
 
 namespace DysonHarness;
@@ -15,12 +16,28 @@ public static class DysonCustomMcpClientFactory
     public static Task<Result<McpClient, string>> ConnectAsync(
         DysonCustomMcpServerConfig config,
         string workRoot,
+        CancellationToken cancellationToken = default) =>
+        ConnectAsync(config, workRoot, oauth: null, handler: null, initializationTimeout: null, cancellationToken);
+
+    /// <summary>
+    /// Same, with SDK OAuth options (http/sse only), an optional HTTP handler (OAuth sign-in observer / test seam, not
+    /// disposed here) and an optional initialize timeout.
+    /// </summary>
+    public static Task<Result<McpClient, string>> ConnectAsync(
+        DysonCustomMcpServerConfig config,
+        string workRoot,
+        ClientOAuthOptions? oauth,
+        HttpMessageHandler? handler,
+        TimeSpan? initializationTimeout,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
 
         return ConnectAsync(new DysonMcpClientConnectionOptions
         {
+            OAuth = oauth,
+            HttpHandlerOverride = handler,
+            InitializationTimeout = initializationTimeout,
             ServerId = config.ServerId,
             Transport = config.Transport,
             Command = config.Command,
@@ -84,8 +101,18 @@ public static class DysonCustomMcpClientFactory
                     TransportMode = mode,
                     AdditionalHeaders = headers,
                     Name = options.ServerId,
+                    OAuth = options.OAuth,
                 };
-                if (options.DisableAutoRedirect)
+                if (options.HttpHandlerOverride is { } overrideHandler)
+                {
+                    transport = new HttpClientTransport(
+                        transportOptions,
+                        // The OAuth gate owns the sockets handler it created (the tests' fake underneath is never disposed).
+                        new HttpClient(overrideHandler, disposeHandler: overrideHandler is DysonMcpOAuthGateHandler),
+                        loggerFactory: null,
+                        ownsHttpClient: true);
+                }
+                else if (options.DisableAutoRedirect)
                 {
                     var handler = new HttpClientHandler { AllowAutoRedirect = false };
                     var httpClient = new HttpClient(handler, disposeHandler: true);
@@ -103,7 +130,7 @@ public static class DysonCustomMcpClientFactory
 
             var client = await McpClient.CreateAsync(
                     transport,
-                    new McpClientOptions { InitializationTimeout = TimeSpan.FromSeconds(30) },
+                    new McpClientOptions { InitializationTimeout = options.InitializationTimeout ?? TimeSpan.FromSeconds(30) },
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             return Result<McpClient, string>.AsValue(client);

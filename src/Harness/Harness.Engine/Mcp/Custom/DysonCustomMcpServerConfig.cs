@@ -21,6 +21,24 @@ public enum DysonCustomMcpIncludeMode
     Include = 1,
 }
 
+/// <summary>
+/// Optional <c>oauth</c> block of an http/sse server. Never holds a secret (the file is copied into worktrees and may be
+/// committed). <c>ClientId</c> is a pre-registered public client id.
+/// </summary>
+public sealed record DysonMcpOAuthConfig(
+    string? ClientId = null,
+    IReadOnlyList<string>? Scopes = null,
+    int CallbackPort = 0,
+    string? ClientMetadataUrl = null);
+
+/// <summary>How a server authenticates, for status display.</summary>
+public enum DysonCustomMcpAuthKind
+{
+    None = 0,
+    OAuth = 1,
+    Header = 2,
+}
+
 /// <summary>Parsed + env-expanded custom MCP server config from <c>.dyson/mcp/{serverId}.json</c>.</summary>
 public sealed class DysonCustomMcpServerConfig
 {
@@ -44,6 +62,12 @@ public sealed class DysonCustomMcpServerConfig
     public IReadOnlyDictionary<string, string> Env { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
     public string? Cwd { get; init; }
+
+    /// <summary>
+    /// OAuth settings; null = OAuth off (stdio, <c>"oauth": false</c>, or an explicit <c>headers.Authorization</c>).
+    /// On by default for every http/sse/auto server.
+    /// </summary>
+    public DysonMcpOAuthConfig? OAuth { get; init; }
 
     // HTTP
     public string? Url { get; init; }

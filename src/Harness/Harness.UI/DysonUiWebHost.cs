@@ -135,6 +135,10 @@ public static class DysonUiWebHost
         builder.Services.AddScoped<IDysonPluginPackageService, DysonPluginPackageService>();
         builder.Services.AddScoped<DysonPluginLifecycleService>();
         builder.Services.AddScoped(sp => DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current));
+        builder.Services.AddSingleton(sp => new DysonMcpOAuthService(
+            sp.GetRequiredService<IDysonMcpOAuthCredentialRepository>(),
+            DysonPluginVariableProtector.ForMode(DysonBuildInfo.Current),
+            hostingMode));
         builder.Services.AddScoped<DysonPluginVariableService>();
         builder.Services.AddScoped<DysonPluginHookSecurityService>();
         builder.Services.AddSingleton<DysonPluginMcpResolver>();
@@ -248,6 +252,8 @@ public static class DysonUiWebHost
         builder.Services.AddSingleton<DysonFilePreviewStore>();
         builder.Services.AddScoped<ThemeService>();
         builder.Services.AddScoped<ConfirmDialogService>();
+        // Per circuit, outside MainLayout: the layout instance is replaced on / <-> /settings/*, dismissals must survive that.
+        builder.Services.AddScoped<DysonMcpSignInPromptState>();
         builder.Services.AddScoped<FileStorageConnectService>();
         builder.Services.AddSingleton<DysonFileTreeService>();
         builder.Services.AddSingleton<DysonGitChangesService>();
@@ -391,6 +397,8 @@ public static class DysonUiWebHost
             DysonQwenSpeech.StopBridge();
             DysonChatterboxSpeech.StopBridge();
         });
+
+        DysonCustomMcpHostRegistry.OAuth = app.Services.GetRequiredService<DysonMcpOAuthService>();
 
         if (app.Services.GetService<DysonRuntimeExtensionMcpPipeline>() is { } extensionPipeline)
         {

@@ -2361,8 +2361,12 @@ public sealed class DysonMcpPipeline
         {
             Name = "WebFetch",
             Description =
-                "Default tool for fetching public page content. Summarizes with the harness summarizer by default " +
-                "(HTML never enters the parent transcript). Use fullHtml only when raw markup is required. SSRF-guarded.",
+                "Default tool for fetching one public URL. Two modes, selected by fullHtml. " +
+                "(1) Summarized (default, fullHtml omitted or false): a separate model reads the page and you get only its summary. " +
+                "Use it to pull facts from a page; say what you want in summarizePrompt. " +
+                "(2) Unsummarized (fullHtml: true): no model call; you get the response body as served, in the html field of a JSON result. " +
+                "Use it when you need exact text, code, links or markup, or the source of a text, JSON or Markdown URL. " +
+                "Unsummarized results are cut at 64K characters, with no paging. SSRF-guarded.",
             InputSchemaJson = """
                 {
                   "type": "object",
@@ -2370,15 +2374,15 @@ public sealed class DysonMcpPipeline
                     "url": { "type": "string", "description": "Public http(s) URL to fetch." },
                     "fullHtml": {
                       "type": "boolean",
-                      "description": "When true, return the fetched HTML body to the parent (capped by maxBytes / large default). When false/omitted, summarize and return summary only. Do not set true unless raw HTML is required for the task."
+                      "description": "Selects the mode. true = unsummarized: return the response body as served (HTML, text, JSON or Markdown) with no model call. false or omitted (default) = summarized: return only a model-written summary. true uses more context."
                     },
                     "summarizePrompt": {
                       "type": "string",
-                      "description": "Extra instructions for the summarizer (ignored when fullHtml is true). Tell it what to extract (e.g. list Billboard Global 200 #1 song and artist with source URL). Improves over a generic summary."
+                      "description": "Summarized mode only (ignored when fullHtml is true). What the summary should extract (e.g. list Billboard Global 200 #1 song and artist with source URL). Omit for a general summary."
                     },
                     "maxBytes": {
                       "type": "integer",
-                      "description": "Body cap in bytes. Default 64000 when summarizing; default 2000000 when fullHtml is true. Explicit maxBytes always wins."
+                      "description": "Download cap in bytes, clamped to 1024-2000000. Default 64000 when summarized, 2000000 when unsummarized. Unsummarized results are still cut at 64K characters, whatever this is set to."
                     }
                   },
                   "required": ["url"]

@@ -29,6 +29,21 @@ public class SearchTests
         Assert.False(result.IsError, result.Error);
     }
 
+    [Fact]
+    public void WebFetchCatalogNamesBothModes()
+    {
+        var tool = DysonMcpPipeline.CreateDefault(DysonMcpAccessMode.FullAccess).Tools["WebFetch"];
+
+        Assert.Contains("Summarized (default, fullHtml omitted or false)", tool.Description, StringComparison.Ordinal);
+        Assert.Contains("Unsummarized (fullHtml: true)", tool.Description, StringComparison.Ordinal);
+
+        using var schema = System.Text.Json.JsonDocument.Parse(tool.InputSchemaJson);
+        var fullHtml = schema.RootElement.GetProperty("properties").GetProperty("fullHtml")
+            .GetProperty("description").GetString();
+        Assert.Contains("true = unsummarized", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("(default) = summarized", fullHtml, StringComparison.Ordinal);
+    }
+
     private static VoidResult<string> RunSsrfChecksCore()
     {
         string[] mustBlock =

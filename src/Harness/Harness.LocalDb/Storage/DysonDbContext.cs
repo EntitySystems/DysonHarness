@@ -39,6 +39,8 @@ public sealed class DysonDbContext : DbContext
     public DbSet<DysonPluginMcpGrantEntity> PluginMcpGrants => Set<DysonPluginMcpGrantEntity>();
     public DbSet<DysonPluginHookReviewEntity> PluginHookReviews => Set<DysonPluginHookReviewEntity>();
     public DbSet<DysonPluginHookAuditEntity> PluginHookAudits => Set<DysonPluginHookAuditEntity>();
+    public DbSet<DysonMcpOAuthCredentialEntity> McpOAuthCredentials => Set<DysonMcpOAuthCredentialEntity>();
+    public DbSet<DysonMcpOAuthClientEntity> McpOAuthClients => Set<DysonMcpOAuthClientEntity>();
     public DbSet<DysonUsageRequestEntity> UsageRequests => Set<DysonUsageRequestEntity>();
     public DbSet<DysonSpeechModelEntity> SpeechModels => Set<DysonSpeechModelEntity>();
     public DbSet<DysonSpeechVoiceEntity> SpeechVoices => Set<DysonSpeechVoiceEntity>();
@@ -325,6 +327,37 @@ public sealed class DysonDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(x => x.InstallationId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMcpOAuthCredentialEntity>(e =>
+        {
+            e.ToTable("mcp_oauth_credentials");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.ServerId).IsRequired();
+            e.Property(x => x.ResourceUri).IsRequired();
+            e.Property(x => x.AuthorizationServer).IsRequired();
+            e.Property(x => x.ProtectedValue).IsRequired().HasColumnType("BLOB");
+            e.HasIndex(x => x.SubjectId);
+            e.HasIndex(x => new { x.SubjectId, x.WorkDirectoryId, x.ServerId }).IsUnique();
+            e.HasOne(x => x.WorkDirectory)
+                .WithMany()
+                .HasForeignKey(x => x.WorkDirectoryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DysonMcpOAuthClientEntity>(e =>
+        {
+            e.ToTable("mcp_oauth_clients");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.SubjectId).IsRequired();
+            e.Property(x => x.Issuer).IsRequired();
+            e.Property(x => x.RegistrationEndpoint).IsRequired();
+            e.Property(x => x.RedirectUri).IsRequired();
+            e.Property(x => x.TokenEndpointAuthMethod).IsRequired();
+            e.Property(x => x.ProtectedValue).IsRequired().HasColumnType("BLOB");
+            e.HasIndex(x => x.SubjectId);
+            e.HasIndex(x => new { x.SubjectId, x.Issuer }).IsUnique();
         });
 
         modelBuilder.Entity<DysonPluginMcpGrantEntity>(e =>
