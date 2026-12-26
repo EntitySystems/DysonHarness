@@ -71,7 +71,7 @@ Prefer JDSL when several catalog calls should run in **one** turn with branching
 {
   "FunctionCall": {
     "Function": "WebFetch",
-    "Arguments": { "url": "https://example.com", "summarize": true },
+    "Arguments": { "url": "https://example.com" },
     "OnSuccess": {
       "FunctionCall": {
         "Function": "JDSL:ReturnOutput",
@@ -173,7 +173,7 @@ JDSL-only (not in the MCP catalog). `Function` must be exactly `JDSL:ReturnOutpu
 
 ## Corrected example (real tools)
 
-WebFetch defaults to a **summarized** body (`fullHtml` omitted/false). Forward that text with `fromResult:$0`:
+WebFetch returns a **summary** by default (`fullHtml` omitted/false). Set `fullHtml: true` to get the unsummarized body instead, as JSON with the body in `html`. Forward the result with `fromResult:$0`:
 
 ```json
 {
