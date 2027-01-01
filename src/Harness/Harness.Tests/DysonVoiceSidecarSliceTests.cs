@@ -204,7 +204,7 @@ public class DysonVoiceSidecarSliceTests
         Assert.Equal(120_000, sidecar.ResolveEffectiveMaxTargetContextTokens());
 
         var meta = new StubSession(DysonAgentModes.MetaAgent);
-        Assert.Equal(180_000, meta.ResolveEffectiveMaxTargetContextTokens());
+        Assert.Equal(250_000, meta.ResolveEffectiveMaxTargetContextTokens());
 
         var instruction = DysonFullSummarizeFlow.SidecarInstruction;
         Assert.Contains("5,000", instruction, StringComparison.Ordinal);

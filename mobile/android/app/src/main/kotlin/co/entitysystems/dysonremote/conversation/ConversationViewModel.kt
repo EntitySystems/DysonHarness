@@ -537,10 +537,17 @@ class ConversationViewModel(
     private fun a2uiFailed(turnId: String, error: String) =
         _state.update { it.copy(a2uiBusy = it.a2uiBusy - turnId, a2uiErrors = it.a2uiErrors + (turnId to error)) }
 
-    /** Reloads [turnId] so a surface's answered state shows; clears the busy flag and error either way. */
+    /**
+     * Reloads [turnId] so a surface's answered state shows; clears the busy flag and error either way. The HUD turn is never in the
+     * feed (a since-cursor on it would return an unrelated page), so a HUD QuestionSlot card reloads the HUD instead.
+     */
     private suspend fun refetchTurn(turnId: String) {
-        val r = hub.getConversation(sessionId, null, turnId, null)
-        if (r is HubResult.Ok) applyTurns(r.value.turns)
+        if (metaHud != null && turnId == _hud.value?.turnId) {
+            loadHud()
+        } else {
+            val r = hub.getConversation(sessionId, null, turnId, null)
+            if (r is HubResult.Ok) applyTurns(r.value.turns)
+        }
         _state.update { it.copy(a2uiBusy = it.a2uiBusy - turnId, a2uiErrors = it.a2uiErrors - turnId) }
     }
 

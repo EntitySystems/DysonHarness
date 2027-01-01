@@ -41,6 +41,16 @@ public interface IDysonPendingUserQuestionRepository
     /// A missing row is <c>not found.</c> A non-question row is <c>not a question.</c>
     /// Does not change id, turn, kind, parked event, or <c>CreatedUtc</c>.
     /// </summary>
+    /// <summary>
+    /// Points the row for this card at <paramref name="turnId"/> in place (a moved question card). Keeps id, kind,
+    /// parked event and <c>CreatedUtc</c>. A missing row is success.
+    /// </summary>
+    Task<VoidResult<string>> RepointTurnByQuestionGuidAsync(
+        Guid questionGuid,
+        Guid sessionId,
+        Guid turnId,
+        CancellationToken cancellationToken = default);
+
     Task<VoidResult<string>> UpdateByQuestionGuidAsync(
         Guid questionGuid,
         Guid sessionId,

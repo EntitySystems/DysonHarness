@@ -8,6 +8,7 @@ namespace Harness.Tests;
 /// ponytail: retained-scope builder matches host non-UI session config for a root demo session.
 /// Theme is an input snapshot. Browser control is the injected reference, or null when none is supplied.
 /// </summary>
+[Collection("DysonCustomMcpHostRegistry")]
 public class DysonUiAgentSessionRuntimeConfigBuilderTests
 {
     [Fact]

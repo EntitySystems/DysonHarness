@@ -1,0 +1,199 @@
+.ext-wd {
+    width: min(920px, 96vw);
+}
+
+.ext-wd:focus {
+    outline: none;
+}
+
+.ext-wd__body {
+    gap: 12px;
+}
+
+.ext-wd__hint {
+    margin: 0;
+    max-width: 72ch;
+    font-size: var(--fs-sm);
+    color: var(--text-muted);
+}
+
+.ext-wd__error,
+.ext-wd__row-error {
+    margin: 0;
+    color: color-mix(in srgb, var(--danger) 78%, var(--text));
+    overflow-wrap: anywhere;
+}
+
+.ext-wd__row-error {
+    font-size: var(--fs-xs);
+}
+
+.ext-wd__skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ext-wd__skeleton span {
+    display: block;
+    height: 2.5rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-3);
+    opacity: 0.6;
+}
+
+.ext-wd__table-wrap {
+    container-type: inline-size;
+}
+
+.ext-wd__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-sm);
+}
+
+.ext-wd__table th {
+    text-align: left;
+    font-size: var(--fs-2xs);
+    font-weight: var(--fw-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+}
+
+.ext-wd__table td {
+    padding: 8px;
+    vertical-align: top;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.ext-wd__table tr.is-dirty td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.ext-wd__name-cell {
+    min-width: 0;
+    max-width: 22rem;
+}
+
+.ext-wd__name {
+    display: block;
+    font-weight: var(--fw-semibold);
+}
+
+.ext-wd__path {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-2xs);
+    color: var(--text-muted);
+}
+
+.ext-wd__note {
+    display: block;
+    margin-top: 4px;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
+.ext-wd__status-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ext-wd__sub {
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+}
+
+.ext-wd__table input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+}
+
+.ext-wd__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    background: var(--warning-soft);
+    box-shadow: inset 3px 0 0 var(--warning);
+    color: color-mix(in srgb, var(--warning) 60%, var(--text));
+    font-size: var(--fs-sm);
+}
+
+.ext-wd__warning p {
+    margin: 0;
+}
+
+.ext-wd__warning p + p {
+    margin-top: 4px;
+}
+
+.ext-wd__footer {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.ext-wd__buttons {
+    justify-content: flex-end;
+}
+
+/* Narrow (320 px, 200 % zoom): rows stack, each cell labelled by its column name. */
+@container (max-width: 560px) {
+    .ext-wd__table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+    }
+
+    .ext-wd__table,
+    .ext-wd__table tbody,
+    .ext-wd__table tr,
+    .ext-wd__table td {
+        display: block;
+        width: 100%;
+    }
+
+    .ext-wd__table tr {
+        padding: 8px 0;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .ext-wd__table td {
+        border-bottom: 0;
+        padding: 4px 8px;
+        max-width: none;
+    }
+
+    .ext-wd__table td:not(.ext-wd__name-cell)::before {
+        content: attr(data-label);
+        display: block;
+        font-size: var(--fs-2xs);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+    }
+
+    .ext-wd__table td[data-label="Actions"]:empty,
+    .ext-wd__table td[data-label="Actions"]:not(:has(button)) {
+        display: none;
+    }
+
+    .ext-wd__path {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}

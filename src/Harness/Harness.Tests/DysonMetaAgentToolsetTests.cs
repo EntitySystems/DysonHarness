@@ -19,6 +19,18 @@ public class DysonMetaAgentToolsetTests
     }
 
     [Fact]
+    public void Meta_agent_drone_catalog_has_RenameSession_and_root_does_not()
+    {
+        var drone = DysonSessionToolsetBuilder.Build(
+            new DysonAgentSessionConfig(), DysonAgentModes.MetaAgentDrone, interAgentDepth: 1, omitRootTaskCompletionTools: true);
+        Assert.Contains("RenameSession", drone.Tools.Keys);
+        Assert.Contains("mode prompt asks for an early rename", drone.Tools["RenameSession"].Description, StringComparison.Ordinal);
+
+        var root = DysonSessionToolsetBuilder.Build(new DysonAgentSessionConfig(), DysonAgentModes.MetaAgent);
+        Assert.DoesNotContain("RenameSession", root.Tools.Keys);
+    }
+
+    [Fact]
     public void CompactConversation_is_not_in_any_catalog_and_prompt_does_not_ask_for_it()
     {
         Assert.DoesNotContain("CompactConversation", DysonMetaAgentTools.AllowedToolNames);

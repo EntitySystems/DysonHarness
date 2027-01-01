@@ -1,4 +1,9 @@
 /* Folder modal: size modifier on the global confirm-dialog, plus toolbar, breadcrumb and listing table. Tokens from app.css only. */
+
+/* Below the file viewer (1000): a file click keeps this modal open and the viewer must stack on top (as ChangeStreamModal). */
+.a2ui-dir-modal-backdrop {
+  z-index: 990;
+}
 .a2ui-dir-modal {
   display: flex;
   flex-direction: column;
@@ -168,7 +173,8 @@
   cursor: pointer;
 }
 
-.a2ui-dir-modal__name:disabled {
+.a2ui-dir-modal__name:disabled,
+.a2ui-dir-modal__name[aria-disabled="true"] {
   opacity: .6;
   cursor: not-allowed;
 }

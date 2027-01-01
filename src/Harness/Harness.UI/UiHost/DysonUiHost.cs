@@ -37,6 +37,8 @@ public sealed class DysonUiHost : IAsyncDisposable
     private readonly IDysonFileChangeRepository? _fileChanges;
     private readonly IDysonMetaSubagentReportRepository? _subagentReports;
     private readonly DysonVersionControlRegistry? _vcs;
+    /// <summary>Local mode only (Cloud does not register it).</summary>
+    private readonly DysonExtensionService? _extensions;
     private readonly IDysonSubjectSettingsRepository _appSettings;
     private readonly IDysonConfiguredShellRepository _configuredShells;
     private readonly DysonCliProxyHost _cliProxy;
@@ -161,8 +163,10 @@ public sealed class DysonUiHost : IAsyncDisposable
         IDysonSessionSecretRepository? sessionSecrets = null,
         DysonVersionControlRegistry? vcs = null,
         IDysonFileChangeRepository? fileChanges = null,
-        IDysonMetaSubagentReportRepository? subagentReports = null)
+        IDysonMetaSubagentReportRepository? subagentReports = null,
+        DysonExtensionService? extensions = null)
     {
+        _extensions = extensions;
         _sessions = sessions ?? throw new ArgumentNullException(nameof(sessions));
         _models = models ?? throw new ArgumentNullException(nameof(models));
         _workDirectories = workDirectories ?? throw new ArgumentNullException(nameof(workDirectories));
@@ -1014,7 +1018,7 @@ public sealed class DysonUiHost : IAsyncDisposable
     /// <summary>
     /// Effective max target context for the composer stepper
     /// (session override → slug default → 200K; 0 = Off).
-    /// Meta Agent is pinned at 180K via <see cref="DysonAgentSession.ResolveEffectiveMaxTargetContextTokens"/>.
+    /// Meta Agent is pinned at 250K via <see cref="DysonAgentSession.ResolveEffectiveMaxTargetContextTokens"/>.
     /// </summary>
     public int SessionMaxTargetContextTokens =>
         _session is not null
@@ -1696,9 +1700,9 @@ public sealed class DysonUiHost : IAsyncDisposable
 
     /// <summary>
     /// Writes bytes under <c>.dyson/composer-uploads</c> in the active/catalog work root
-    /// and queues the workspace-relative path for the next prompt.
+    /// and queues the workspace-relative path for the next prompt. Returns that path.
     /// </summary>
-    public async Task<VoidResult<string>> QueuePendingFileFromBytesAsync(
+    public async Task<Result<string, string>> QueuePendingFileFromBytesAsync(
         string? fileName,
         byte[] bytes,
         CancellationToken cancellationToken = default)
@@ -1711,7 +1715,7 @@ public sealed class DysonUiHost : IAsyncDisposable
             {
                 LastError = $"At most {DysonComposerUploads.MaxPendingFiles} files can be attached.";
                 Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-                return new VoidResult<string>(LastError);
+                return Result<string, string>.AsError(LastError);
             }
         }
 
@@ -1720,7 +1724,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = "Select a work directory before attaching files.";
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(LastError);
+            return Result<string, string>.AsError(LastError);
         }
 
         var fsResult = await DysonWorkspaceFileSystems
@@ -1730,7 +1734,7 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = fsResult.Error;
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(fsResult.Error);
+            return Result<string, string>.AsError(fsResult.Error);
         }
 
         var written = await DysonComposerUploads
@@ -1740,13 +1744,13 @@ public sealed class DysonUiHost : IAsyncDisposable
         {
             LastError = written.Error;
             Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-            return new VoidResult<string>(written.Error);
+            return Result<string, string>.AsError(written.Error);
         }
 
         QueuePendingFilePath(written.Value);
         LastError = null;
         Notify(DysonHostChangeKind.Transcript | DysonHostChangeKind.Error);
-        return VoidResult<string>.Success;
+        return Result<string, string>.AsValue(written.Value);
     }
 
     /// <summary>Catalog for <c>/skill-</c> searcher (included + <c>.dyson/skills</c> + openrules AgentOptional when a workdir is available).</summary>
@@ -3218,7 +3222,28 @@ public sealed class DysonUiHost : IAsyncDisposable
         var deleted = await _workDirectories.DeleteAsync(workDirectoryId, cancellationToken)
             .ConfigureAwait(false);
         if (deleted.IsSuccess)
+        {
             _vcs?.Remove(workDirectoryId);
+            // Bug M2: stop extension processes and pull their tools for the deleted row. In the background: the row is
+            // already gone, and the hook may wait on an extension gate during a long install, so it never blocks or
+            // breaks the delete; its result and any exception are logged.
+            if (_extensions is { } extensions)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var cleaned = await extensions.OnWorkdirDeletedAsync(workDirectoryId, CancellationToken.None).ConfigureAwait(false);
+                        if (cleaned.IsError)
+                            Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} failed: {cleaned.Error}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Extension cleanup for deleted work directory {workDirectoryId} threw: {ex}");
+                    }
+                });
+            }
+        }
         Notify(DysonHostChangeKind.SessionGraph);
         return deleted;
     }
@@ -4167,6 +4192,15 @@ public sealed class DysonUiHost : IAsyncDisposable
         if (string.Equals(_session.Mode, agentMode, StringComparison.OrdinalIgnoreCase))
             return VoidResult<string>.Success;
 
+        // Before the tool-policy refresh below, so a refused switch leaves the session untouched.
+        var allowed = DysonSessionPolicy.ValidateAgentModeChange(_session.Mode, agentMode);
+        if (allowed.IsError)
+        {
+            LastError = allowed.Error;
+            Notify(DysonHostChangeKind.SessionGraph | DysonHostChangeKind.Error);
+            return allowed;
+        }
+
         var fromMode = _session.Mode;
         var leavingPlan = string.Equals(
             fromMode, DysonAgentModes.Plan, StringComparison.OrdinalIgnoreCase);
@@ -4564,7 +4598,7 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         if (string.Equals(_session.Mode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase))
         {
-            LastError = "Meta Agent context is fixed at 180K.";
+            LastError = "Meta Agent context is fixed at 250K.";
             Notify(DysonHostChangeKind.Catalogs | DysonHostChangeKind.Error);
             return new VoidResult<string>(LastError);
         }
@@ -7722,6 +7756,9 @@ public sealed class DysonUiHost : IAsyncDisposable
                     var prompt = DysonSubagentHostLogic.BuildSubagentEventContinuationPrompt(
                         interrupt, title, parent.Mode);
                     var turn = DysonSubagentHostLogic.CreateTurn(prompt);
+                    // Parent already reported: the event is acknowledged (child wait failed), no model turn.
+                    if (parent.RefuseStaleParentEvent(turn, interrupt.EventId))
+                        continue;
                     var eventResult = await ExecutePromptOnSessionAsync(
                             parent,
                             (session, token) => session.PromptHarnessTurnAsync(turn, token),
@@ -8111,11 +8148,16 @@ public sealed class DysonUiHost : IAsyncDisposable
             {
                 var turnsBefore = session.Turns.Count;
                 var result = await run(session, token).ConfigureAwait(false);
+                // A report accepted during this prompt: automatic turns already copied into the FIFO go too,
+                // also when the prompt errored (same order as the runtime).
+                RetainHostPrompts(sessionId, session.ShouldRunAutomaticTurn);
+
                 // A child no-report finish still reaches the watch below (hold / remind / synthesize).
                 if (result.IsError && !DysonChildReportWatch.IsHarnessNoReportError(result.Error))
                     return result;
 
                 // The turn this prompt ran, not Turns[^1]: a concurrent child turn may be newer and still running.
+
                 if (session.TryGetTurnRanSince(turnsBefore, out var last))
                 {
                     // ShellExited: drop auto-read tail from Instruction before persist (transcript hygiene).
@@ -8132,7 +8174,7 @@ public sealed class DysonUiHost : IAsyncDisposable
                         {
                             // Classify the FIFO before the fresh continuation is queued, so the host
                             // drain below copies it in instead of the clear dropping it.
-                            RetainHostPromptsAfterSummary(sessionId);
+                            RetainHostPrompts(sessionId, DysonQueuedTurnAfterSummary.KeepAfterSummary);
                             DysonCompactionFlow.QueueFreshContinuationIfNeeded(session, resume: false);
                         }
                     }
@@ -8285,14 +8327,15 @@ public sealed class DysonUiHost : IAsyncDisposable
         return surviving;
     }
 
-    private void RetainHostPromptsAfterSummary(Guid sessionId)
+    /// <summary>Thin adapter: drops host-FIFO entries the Engine classifier <paramref name="keep"/> rejects.</summary>
+    private void RetainHostPrompts(Guid sessionId, Func<DysonAgentTurn, bool> keep)
     {
         lock (_promptQueueGate)
         {
             if (!_promptQueues.TryGetValue(sessionId, out var list))
                 return;
 
-            list.RemoveAll(entry => !DysonQueuedTurnAfterSummary.KeepAfterSummary(entry.Turn));
+            list.RemoveAll(entry => !keep(entry.Turn));
             if (list.Count == 0)
                 _promptQueues.Remove(sessionId);
         }
@@ -8409,6 +8452,13 @@ public sealed class DysonUiHost : IAsyncDisposable
         DropQueuedTaskEndReflect(sessionId);
         if (!turn.AllowEnqueue)
             return VoidResult<string>.AsError("TaskEndReflect cannot be enqueued.");
+
+        // A reported child takes no automatic turn into the FIFO (the Engine decides; dropped and logged there).
+        if (_sessionsById.TryGetValue(sessionId, out var target) && !target.ShouldRunAutomaticTurn(turn))
+        {
+            target.AppendLog($"report accepted: dropped late {turn.Kind} turn");
+            return VoidResult<string>.Success;
+        }
 
         if (IsRuntimeOwned(sessionId))
         {
@@ -8560,6 +8610,15 @@ public sealed class DysonUiHost : IAsyncDisposable
 
         if (!TryDequeuePrompt(sessionId, out var next))
             return;
+
+        // Stale automatic turn of a reported child (Engine decides): drop it without logging a user prompt.
+        if (!session.ShouldRunAutomaticTurn(next.Turn))
+        {
+            session.AppendLog($"report accepted: dropped late {next.Turn.Kind} turn");
+            Notify(DysonHostChangeKind.Busy);
+            await DrainQueuedPromptsAsync(sessionId).ConfigureAwait(false);
+            return;
+        }
 
         if (!next.Turn.AllowEnqueue)
         {

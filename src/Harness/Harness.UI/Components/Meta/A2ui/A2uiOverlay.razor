@@ -4,7 +4,7 @@
 @using DysonHarness
 
 @* Feedback and overlay components: Popover (+ PopoverTrigger/PopoverContent), Modal, Tooltip, FlashcardFlip,
-   PulseIndicator. In-surface only: no JS interop, no portal. Text is Blazor-escaped; enums map to fixed classes;
+   PulseIndicator. In-surface only: no JS interop, no portal. While open, keys stop here (Escape closes only this, not the HUD drawer). Text is Blazor-escaped; enums map to fixed classes;
    the only number that reaches style is Modal.maxWidth, clamped and formatted by us. *@
 @{
     var aria = A2uiProps.Aria(View, Component, Scope, _domId, out var description);
@@ -14,7 +14,7 @@
     case "Popover":
         var popoverTrigger = PartId("PopoverTrigger");
         var popoverContent = PartId("PopoverContent");
-        <div class="a2ui-popover" @attributes="aria" @onkeydown="OnKey">
+        <div class="a2ui-popover" @attributes="aria" @onkeydown="OnKey" @onkeydown:stopPropagation="_open">
             @Trigger(popoverTrigger)
             @if (_open && popoverContent is not null)
             {
@@ -35,7 +35,7 @@
         break;
     case "Modal":
         var modalTitle = A2uiProps.String(View, Component["title"], Scope);
-        <div class="a2ui-modal" @attributes="aria" @onkeydown="OnKey">
+        <div class="a2ui-modal" @attributes="aria" @onkeydown="OnKey" @onkeydown:stopPropagation="_open">
             @Trigger(Str("trigger"))
             @if (_open)
             {

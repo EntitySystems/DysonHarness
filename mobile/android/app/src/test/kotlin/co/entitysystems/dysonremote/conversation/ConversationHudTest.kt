@@ -1,9 +1,15 @@
 package co.entitysystems.dysonremote.conversation
 
+import co.entitysystems.dysonremote.a2ui.A2uiEmbeddedQuestion
+import co.entitysystems.dysonremote.a2ui.parseA2uiSurface
 import co.entitysystems.dysonremote.hub.ConnState
 import co.entitysystems.dysonremote.hub.HubEvent
 import co.entitysystems.dysonremote.hub.HubResult
+import co.entitysystems.dysonremote.protocol.A2uiActionResult
 import co.entitysystems.dysonremote.protocol.ConversationDto
+import co.entitysystems.dysonremote.protocol.DysonJson
+import co.entitysystems.dysonremote.protocol.a2uiMedia
+import co.entitysystems.dysonremote.protocol.a2uiMediaError
 import co.entitysystems.dysonremote.protocol.ImageUploadDto
 import co.entitysystems.dysonremote.protocol.MetaHudDto
 import co.entitysystems.dysonremote.protocol.SendPromptResult
@@ -20,8 +26,10 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,6 +39,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+/** A C45 HUD surface with every kind the deny-list used to drop: a QuestionSlot with its C34c card and C37-decorated media. */
+private const val HUD_SURFACE = """{"surfaceId":"meta_hud_surface","revision":4,"dataModel":{},
+"components":[{"id":"root","component":"Column","children":["slot","img","clip"]},
+{"id":"slot","component":"QuestionSlot","questionId":"q1"},
+{"id":"img","component":"Image","path":"a.png","@media":{"token":"mt-1","contentType":"image/png","size":10,"kind":"image"}},
+{"id":"clip","component":"AudioPlayer","path":"a.mp3","@mediaError":"File not found"}],
+"embeddedQuestions":[{"id":"q1","question":"Pick?","choices":["A"],"card":{"surfaceId":"dyson_question_q1","questionId":"q1","components":[{"id":"root","component":"Text","text":"Pick?"}],"dataModel":{},"revision":1}}]}"""
+
 private fun hud(rev: Int, turn: String = "h1") = MetaHudDto(turn, buildJsonObject { put("surfaceId", "meta_hud_surface"); put("revision", rev) })
 
 private class HudHub : ConversationHub {
@@ -39,8 +55,14 @@ private class HudHub : ConversationHub {
     var gate: CompletableDeferred<Unit>? = null
     override suspend fun subscribe(sessionId: String): HubResult<Unit> = HubResult.Ok(Unit)
     override suspend fun unsubscribe(sessionId: String): HubResult<Unit> = HubResult.Ok(Unit)
-    override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?) =
-        HubResult.Ok(ConversationDto(emptyList()))
+    override suspend fun getConversation(sessionId: String, beforeTurnId: String?, sinceTurnId: String?, limit: Int?): HubResult<ConversationDto> {
+        if (sinceTurnId != null) calls += "getConversation(since=$sinceTurnId)"
+        return HubResult.Ok(ConversationDto(emptyList()))
+    }
+    override suspend fun submitA2uiAction(sessionId: String, turnId: String, surfaceId: String, sourceComponentId: String, localModel: JsonObject): HubResult<A2uiActionResult> {
+        calls += "submit($turnId,$surfaceId)"
+        return HubResult.Ok(A2uiActionResult(true))
+    }
     override suspend fun sendPrompt(sessionId: String, text: String, clientMessageId: String?): HubResult<SendPromptResult> = HubResult.NotConnected
     override suspend fun sendPromptWithImages(sessionId: String, text: String?, clientMessageId: String?, images: List<ImageUploadDto>): HubResult<SendPromptResult> =
         HubResult.NotConnected
@@ -129,6 +151,41 @@ class ConversationHudTest {
         val v = vm(meta = false)
         assertTrue(hub.calls.isEmpty())
         assertNull(v.hud.value)
+    }
+
+    @Test
+    fun aSameRevisionRePushWithAChangedEmbeddedQuestionReplacesTheHud() = runTest {
+        val v = vm()
+        val open = MetaHudDto("h1", DysonJson.parseToJsonElement(HUD_SURFACE).jsonObject)
+        val answered = MetaHudDto("h1", DysonJson.parseToJsonElement(HUD_SURFACE.replace("\"choices\"", "\"answer\":{\"selected\":[\"A\"],\"answeredUtc\":\"2026-12-16T10:00:00Z\"},\"choices\"")).jsonObject)
+        hudEvents.emit(HubEvent.MetaHudChanged("s1", open))
+        runCurrent()
+        hudEvents.emit(HubEvent.MetaHudChanged("s1", answered))
+        runCurrent()
+        assertEquals(answered, v.hud.value)
+        assertEquals(open.revision, v.hud.value!!.revision)
+        assertFalse(isNewHudRevision("h1" to open.revision, "h1" to answered.revision)) // same revision: no auto-open
+    }
+
+    @Test
+    fun aHudQuestionSlotCardActionReloadsTheHudNotAConversationPage() = runTest {
+        val v = vm()
+        hub.hudResult = HubResult.Ok(hud(1).copy(surface = buildJsonObject { put("surfaceId", "meta_hud_surface"); put("revision", 1); put("answered", true) }))
+        v.onA2uiAction("h1", "dyson_question_q1", "submit", buildJsonObject {})
+        runCurrent()
+        assertEquals(listOf("getMetaHud(s1)", "submit(h1,dyson_question_q1)", "getMetaHud(s1)"), hub.calls)
+        assertEquals(hub.hudResult, HubResult.Ok(v.hud.value))
+        assertTrue(v.state.value.a2uiBusy.isEmpty())
+        assertNull(v.state.value.a2uiErrors["h1"])
+    }
+
+    @Test
+    fun theHudSurfaceParsesItsEmbeddedQuestionCardAndMedia() {
+        val data = parseA2uiSurface(DysonJson.parseToJsonElement(HUD_SURFACE).jsonObject)
+        val q = data.embedded["q1"] as A2uiEmbeddedQuestion.Present
+        assertEquals("dyson_question_q1", (q.card!!["surfaceId"] as JsonPrimitive).content)
+        assertEquals("mt-1", data.components.getValue("img").a2uiMedia()!!.token)
+        assertEquals("File not found", data.components.getValue("clip").a2uiMediaError())
     }
 
     @Test

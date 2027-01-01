@@ -52,13 +52,23 @@
              aria-labelledby="meta-hud-tab"
              @onkeydown="OnPanelKeyDownAsync">
             <div class="meta-hud__body">
+                @* Unmounted once collapsed (after the close transition), as on the phones: media players and Model3D viewers
+                   dispose, so a hidden HUD never holds the page's 8-viewer cap or keeps audio playing. *@
+                @if (_open || _closing)
+                {
                 <A2uiSurfaceView @key="TurnId"
                                  Surface="surface"
                                  TurnId="TurnId"
+                                 Busy="@(State?.IsBusy(surface.SurfaceId) ?? false)"
                                  Error="@State?.ErrorFor(surface.SurfaceId)"
+                                 OnAction="OnAction"
                                  OnOpen="OpenAsync"
                                  OpenBusy="_openBusy"
+                                 EmbeddedQuestions="EmbeddedQuestions"
                                  State="State" />
+                }
+                @* JS-owned (A2uiModel3D.razor.js): the HUD's Model3D viewer iframes live here, like the feed's layer. Keep it empty. *@
+                <div class="meta-hud__model3d-layer"></div>
             </div>
         </div>
         </div>
@@ -76,6 +86,9 @@
     private bool _open;
     private bool _unseen;
     private bool _openBusy;
+    /// <summary>True during the close transition: the surface stays mounted so the panel can slide shut.</summary>
+    private bool _closing;
+    private int _closeGeneration;
     private bool _manual;
     /// <summary>False until the session's mode is read: until then a new revision only marks the tab (dot), never opens.</summary>
     private bool _modeLoaded;
@@ -101,7 +114,16 @@
     /// <summary>ActionButton func key; the page routes it like a meta-chat func.</summary>
     [Parameter] public EventCallback<string> OnOpen { get; set; }
 
-    /// <summary>Busy/error map for the HUD surface (the page notes func errors under <see cref="DysonMetaHud.SurfaceId"/>).</summary>
+    /// <summary>
+    /// Button and QuestionSlot card clicks (derived cards use <c>dyson_question_{id:N}</c>); the page submits them like a chat
+    /// action and notes busy/error on <see cref="State"/>.
+    /// </summary>
+    [Parameter] public EventCallback<MetaChatA2uiAction> OnAction { get; set; }
+
+    /// <summary>QuestionSlot targets of the HUD (<see cref="DysonMetaHud.EmbeddedQuestions"/>); answered ones render locked.</summary>
+    [Parameter] public IReadOnlyDictionary<Guid, DysonUserQuestion?> EmbeddedQuestions { get; set; } = MetaChatItems.NoEmbeddedQuestions;
+
+    /// <summary>Busy/error map for the HUD surface and its QuestionSlot cards (keyed by surface id).</summary>
     [Parameter] public MetaChatA2uiState? State { get; set; }
 
     protected override async Task OnParametersSetAsync()
@@ -112,6 +134,7 @@
             _sessionKey = SessionKey;
             _seen = null;
             _open = false;
+            _closing = false;
             _unseen = false;
             _modeGeneration++;
             _manual = false;
@@ -182,8 +205,29 @@
 
     private void Toggle()
     {
-        _open = !_open;
+        if (_open)
+            Collapse();
+        else
+            _open = true;
         _unseen = false;
+    }
+
+    /// <summary>Closes the drawer and unmounts the surface after the close transition (a reopen meanwhile keeps it).</summary>
+    private void Collapse()
+    {
+        _open = false;
+        _closing = true;
+        var gen = ++_closeGeneration;
+        _ = UnmountLaterAsync(gen);
+    }
+
+    private async Task UnmountLaterAsync(int gen)
+    {
+        await Task.Delay(400);
+        if (gen != _closeGeneration || _open)
+            return;
+        _closing = false;
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task OnPanelKeyDownAsync(KeyboardEventArgs e)
@@ -191,7 +235,7 @@
         if (e.Key != "Escape" || !_open)
             return;
 
-        _open = false;
+        Collapse();
         _unseen = false;
         try { await _tab.FocusAsync(); }
         catch (Exception ex) when (DysonCircuitJs.IsBenign(ex)) { }

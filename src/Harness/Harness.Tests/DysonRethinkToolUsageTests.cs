@@ -166,18 +166,29 @@ public class DysonRethinkToolUsageTests
 
     private static void AssertMaxToolRounds()
     {
-        if (OpenAiCompatibleAgentSession.MaxToolRounds != 50
+        if (OpenAiCompatibleAgentSession.MaxToolRounds != 80
             || OpenAiCompatibleAgentSession.MaxToolRoundsExplore != 120)
         {
-            throw new InvalidOperationException("MaxToolRounds must be 50; Explore 120.");
+            throw new InvalidOperationException("MaxToolRounds must be 80; Explore 120.");
         }
 
-        if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Work) != 50
-            || OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Ask) != 50
-            || OpenAiCompatibleAgentSession.ResolveMaxToolRounds(DysonAgentModes.Explore) != 120)
+        foreach (var mode in new[]
         {
-            throw new InvalidOperationException(
-                "ResolveMaxToolRounds: Explore=120, non-Explore=50.");
+            DysonAgentModes.Work, DysonAgentModes.Ask, DysonAgentModes.Drone,
+            DysonAgentModes.MetaAgent, DysonAgentModes.MetaAgentDrone,
+        })
+        {
+            if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(mode) != 80)
+                throw new InvalidOperationException($"ResolveMaxToolRounds({mode}) must be 80.");
+        }
+
+        foreach (var mode in new[]
+        {
+            DysonAgentModes.Explore, DysonAgentModes.BugReview, DysonAgentModes.SecurityReview,
+        })
+        {
+            if (OpenAiCompatibleAgentSession.ResolveMaxToolRounds(mode) != 120)
+                throw new InvalidOperationException($"ResolveMaxToolRounds({mode}) must be 120.");
         }
     }
 

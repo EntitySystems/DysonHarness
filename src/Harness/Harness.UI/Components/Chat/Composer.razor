@@ -181,8 +181,11 @@
                                           Value="@_effortDraft"
                                           Disabled="@Disabled"
                                           OnPick="OnEffortPickedAsync" />
-                    <AgentModePicker SelectedMode="@SelectedAgentMode"
-                                     SelectedModeChanged="SelectedAgentModeChanged" />
+                    @if (!AgentModeLocked)
+                    {
+                        <AgentModePicker SelectedMode="@SelectedAgentMode"
+                                         SelectedModeChanged="SelectedAgentModeChanged" />
+                    }
                     <label class="composer-chip composer-worktree @(WorktreeCheckboxDisabled ? "is-muted" : null)"
                            title="@WorktreeCheckboxTitle">
                         <input type="checkbox"
@@ -220,7 +223,7 @@
                 </div>
             </div>
             <div class="composer__footer-secondary">
-                <div class="composer-context-limit" title="@(ContextLimitLocked ? "Meta Agent context is fixed at 180K" : "Max target context (0 = Off). Context is summarized automatically when it passes the limit.")">
+                <div class="composer-context-limit" title="@(ContextLimitLocked ? "Meta Agent context is fixed at 250K" : "Max target context (0 = Off). Context is summarized automatically when it passes the limit.")">
                     <span class="composer-effort__label">Context</span>
                     @if (!ContextLimitLocked)
                     {
@@ -247,6 +250,10 @@
                     </span>
                 </div>
                 <div class="composer__hint">
+                    @if (_pastePath is { } pastePath && Host.PendingFilePaths.Contains(pastePath))
+                    {
+                        <span class="list-item__meta composer__paste-note" role="status">@DysonComposerUploads.PastedTextSavedNote(System.IO.Path.GetFileName(pastePath))</span>
+                    }
                     <span class="list-item__meta">Ctrl+Enter to send · paste/drop files or images · /help for commands@(ContextLimitLocked ? " · hold Ctrl+M to talk" : "")</span>
                 </div>
             </div>
@@ -264,6 +271,8 @@
     private ComposerHelpModal? _helpModal;
     private bool _textareaBound;
     private bool _imageCaptureBound;
+    /// <summary>Last long paste's upload path; "Long paste saved as …" shows while it is still attached.</summary>
+    private string? _pastePath;
     private bool _dragOver;
     private DotNetObjectReference<Composer>? _dotNetRef;
     private int _fileInputKey;
@@ -307,6 +316,9 @@
 
     private bool ContextLimitLocked =>
         string.Equals(SelectedAgentMode, DysonAgentModes.MetaAgent, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Meta Agent session never changes mode (engine-enforced); no picker, no /ask /plan /work.</summary>
+    private bool AgentModeLocked => DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode);
 
     private string _effortDraft = "";
     private readonly Dictionary<Guid, IReadOnlyList<string>> _slugReasoningModes = new();
@@ -392,7 +404,7 @@
         if (!_imageCaptureBound)
         {
             _dotNetRef ??= DotNetObjectReference.Create(this);
-            if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _dotNetRef) is null)
+            if (await DysonCircuitJs.InvokeVoidAsync(Js, "dysonComposer.attachImageCapture", _shell, _dotNetRef, DysonComposerUploads.PasteCaptureOptions) is null)
                 _imageCaptureBound = true;
         }
     }
@@ -658,7 +670,10 @@
         switch (suggestion.Kind)
         {
             case ComposerSlashCommands.Kind.Mode when suggestion.Mode is not null:
-                await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
+                if (AgentModeLocked)
+                    Host.ReportError(DysonSessionPolicy.MetaModeLockedMessage);
+                else
+                    await SelectedAgentModeChanged.InvokeAsync(suggestion.Mode);
                 break;
             case ComposerSlashCommands.Kind.NewSession:
                 await OnNewSession.InvokeAsync();
@@ -775,24 +790,40 @@
         var maxCount = Math.Max(DysonUserImageFactory.MaxPendingImages, DysonComposerUploads.MaxPendingFiles);
         foreach (var file in e.GetMultipleFiles(maxCount))
         {
+            // A long text paste arrives here as a .txt from theme.js; it is saved like any other upload.
+            var pasted = DysonComposerUploads.IsPastedTextMarker(file.Name);
+            var name = pasted ? DysonComposerUploads.PastedTextFileName(DateTime.Now) : file.Name;
             try
             {
                 await using var stream = file.OpenReadStream(DysonComposerUploads.MaxRawBytes);
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
                 var bytes = ms.ToArray();
-                if (DysonComposerUploads.LooksLikeImage(file.ContentType, file.Name))
-                    await Host.QueuePendingImageFromBytesAsync(file.Name, bytes);
+                if (!pasted && DysonComposerUploads.LooksLikeImage(file.ContentType, name))
+                    await Host.QueuePendingImageFromBytesAsync(name, bytes);
                 else
-                    await Host.QueuePendingFileFromBytesAsync(file.Name, bytes);
+                    NotePastedTextSaved(pasted, await Host.QueuePendingFileFromBytesAsync(name, bytes));
             }
             catch (Exception ex)
             {
-                Host.ReportError($"Could not read file: {ex.Message}");
+                Host.ReportError(pasted
+                    ? DysonComposerUploads.PastedTextSaveFailed(ex.Message)
+                    : $"Could not read file: {ex.Message}");
             }
         }
 
         _fileInputKey++;
+    }
+
+    /// <summary>Long-paste note or error; a normal upload already reported its own error through the host.</summary>
+    private void NotePastedTextSaved(bool pasted, Result<string, string> queued)
+    {
+        if (!pasted)
+            return;
+        if (queued.IsError)
+            Host.ReportError(DysonComposerUploads.PastedTextSaveFailed(queued.Error));
+        else
+            _pastePath = queued.Value;
     }
 
     [JSInvokable]
@@ -829,6 +860,7 @@
         }
 
         _text = "";
+        _pastePath = null;
         _slashOpen = false;
         _suggestions = [];
         _highlight = 0;

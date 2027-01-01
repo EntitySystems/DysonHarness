@@ -8,9 +8,14 @@ namespace DysonHarness;
 public static partial class DysonCustomMcpConfigLoader
 {
     public const string RelativeDirectory = ".dyson/mcp";
+    public const string IncludeModeKey = "includeMode";
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex ServerIdRegex();
+
+    /// <summary>True for localhost, 127.0.0.0/8 and ::1 (the only hosts OAuth may use over plain http).</summary>
+    public static bool IsLoopbackEndpoint(Uri uri) =>
+        uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
 
     public static string GetDirectory(string workRoot) =>
         Path.Combine(workRoot, ".dyson", "mcp");
@@ -125,6 +130,10 @@ public static partial class DysonCustomMcpConfigLoader
 
         var disabled = obj["disabled"] is JsonValue dv && dv.TryGetValue<bool>(out var d) && d;
 
+        var includeMode = ParseIncludeMode(obj[IncludeModeKey]);
+        if (includeMode.IsError)
+            return Result<DysonCustomMcpServerConfig, string>.AsError(includeMode.Error);
+
         string? envFile = obj["envFile"]?.GetValue<string>();
         var fileEnvResult = DysonCustomMcpEnv.LoadEnvFile(workRoot, envFile);
         if (fileEnvResult.IsError)
@@ -164,11 +173,28 @@ public static partial class DysonCustomMcpConfigLoader
                 "HTTP MCP server requires a non-empty 'url'.");
         }
 
+        DysonMcpOAuthConfig? oauth = null;
+        if (transport.Value is not DysonCustomMcpTransportKind.Stdio)
+        {
+            var hasAuthHeader = expandedHeaders.Keys.Any(k => string.Equals(k, "Authorization", StringComparison.OrdinalIgnoreCase));
+            var parsedOAuth = ParseOAuth(obj["oauth"], fileEnv);
+            if (parsedOAuth.IsError)
+                return Result<DysonCustomMcpServerConfig, string>.AsError(parsedOAuth.Error);
+            // An explicit Authorization header turns OAuth off: a 401 is then a plain error.
+            // So does a plain-http, non-loopback endpoint (tokens and the authorization server choice would travel in clear
+            // text): OAuth needs an https endpoint, or http on localhost; a 401 there is an ordinary error (plan 546 SR M2).
+            var plainHttpRemote = Uri.TryCreate(expandedUrl!.Trim(), UriKind.Absolute, out var parsedUrl)
+                && parsedUrl.Scheme == Uri.UriSchemeHttp && !IsLoopbackEndpoint(parsedUrl);
+            oauth = hasAuthHeader || plainHttpRemote ? null : parsedOAuth.Value;
+        }
+
         return Result<DysonCustomMcpServerConfig, string>.AsValue(new DysonCustomMcpServerConfig
         {
+            OAuth = oauth,
             ServerId = serverId.Trim(),
             Transport = transport.Value,
             Disabled = disabled,
+            IncludeMode = includeMode.Value,
             RawJson = rawJson,
             Command = expandedCommand?.Trim(),
             Args = args,
@@ -313,11 +339,125 @@ public static partial class DysonCustomMcpConfigLoader
     }
 
     /// <summary>Sets or clears the <c>disabled</c> flag without blocking the caller on disk.</summary>
-    public static async Task<VoidResult<string>> SetDisabledAsync(
+    public static Task<VoidResult<string>> SetDisabledAsync(
         string workRoot,
         string serverId,
         bool disabled,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PatchAsync(
+            workRoot,
+            serverId,
+            obj =>
+            {
+                if (disabled)
+                    obj["disabled"] = true;
+                else
+                    obj.Remove("disabled");
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// Writes <c>"includeMode": "Include"</c> or (Discover, the default) removes the key, keeping every other key.
+    /// </summary>
+    public static Task<VoidResult<string>> SetIncludeModeAsync(
+        string workRoot,
+        string serverId,
+        DysonCustomMcpIncludeMode mode,
+        CancellationToken cancellationToken = default) =>
+        PatchAsync(
+            workRoot,
+            serverId,
+            obj =>
+            {
+                if (mode == DysonCustomMcpIncludeMode.Include)
+                    obj[IncludeModeKey] = nameof(DysonCustomMcpIncludeMode.Include);
+                else
+                    obj.Remove(IncludeModeKey);
+            },
+            cancellationToken);
+
+    /// <summary>Sets <c>oauth.clientId</c> (the pre-registered public client id); an empty id removes it. Keeps every other key.</summary>
+    public static Task<VoidResult<string>> SetOAuthClientIdAsync(
+        string workRoot,
+        string serverId,
+        string? clientId,
+        CancellationToken cancellationToken = default) =>
+        PatchAsync(
+            workRoot,
+            serverId,
+            obj =>
+            {
+                var id = clientId?.Trim();
+                var block = obj["oauth"] as JsonObject ?? new JsonObject();
+                if (string.IsNullOrEmpty(id))
+                    block.Remove("clientId");
+                else
+                    block["clientId"] = id;
+                if (block.Count == 0)
+                    obj.Remove("oauth");
+                else
+                    obj["oauth"] = block;
+            },
+            cancellationToken);
+
+    internal static Result<DysonMcpOAuthConfig?, string> ParseOAuth(JsonNode? node, IReadOnlyDictionary<string, string> fileEnv)
+    {
+        switch (node)
+        {
+            case null:
+                return Result<DysonMcpOAuthConfig?, string>.AsValue(new DysonMcpOAuthConfig());
+            case JsonValue v when v.TryGetValue<bool>(out var flag):
+                return Result<DysonMcpOAuthConfig?, string>.AsValue(flag ? new DysonMcpOAuthConfig() : null);
+            case JsonObject block:
+                string? clientId = null;
+                if (block["clientId"] is JsonValue cv && cv.TryGetValue<string>(out var rawClient) && !string.IsNullOrWhiteSpace(rawClient))
+                    clientId = DysonCustomMcpEnv.Expand(rawClient, fileEnv).Trim();
+
+                var scopes = ReadStringArray(block["scopes"]).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList();
+
+                var port = 0;
+                if (block["callbackPort"] is { } pn)
+                {
+                    if (pn is not JsonValue pv || !pv.TryGetValue<int>(out port) || port is < 0 or > 65535)
+                        return Result<DysonMcpOAuthConfig?, string>.AsError("oauth.callbackPort must be an integer from 0 to 65535.");
+                }
+
+                string? metadataUrl = null;
+                if (block["clientMetadataUrl"] is JsonValue mv && mv.TryGetValue<string>(out var rawMeta) && !string.IsNullOrWhiteSpace(rawMeta))
+                {
+                    if (!Uri.TryCreate(rawMeta.Trim(), UriKind.Absolute, out var meta) || meta.Scheme != Uri.UriSchemeHttps)
+                        return Result<DysonMcpOAuthConfig?, string>.AsError("oauth.clientMetadataUrl must be an https URL.");
+                    metadataUrl = meta.AbsoluteUri;
+                }
+
+                return Result<DysonMcpOAuthConfig?, string>.AsValue(new DysonMcpOAuthConfig(clientId, scopes, port, metadataUrl));
+            default:
+                return Result<DysonMcpOAuthConfig?, string>.AsError("oauth must be true, false or an object.");
+        }
+    }
+
+    /// <summary>Exact, ordinal, case-sensitive: missing/null = Discover, "Include"/"Discover" = themselves, anything else is an error.</summary>
+    internal static Result<DysonCustomMcpIncludeMode, string> ParseIncludeMode(JsonNode? node)
+    {
+        if (node is null)
+            return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Discover);
+
+        if (node is JsonValue v && v.TryGetValue<string>(out var s))
+        {
+            if (s == nameof(DysonCustomMcpIncludeMode.Include))
+                return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Include);
+            if (s == nameof(DysonCustomMcpIncludeMode.Discover))
+                return Result<DysonCustomMcpIncludeMode, string>.AsValue(DysonCustomMcpIncludeMode.Discover);
+        }
+
+        return Result<DysonCustomMcpIncludeMode, string>.AsError("includeMode must be \"Include\" or \"Discover\".");
+    }
+
+    private static async Task<VoidResult<string>> PatchAsync(
+        string workRoot,
+        string serverId,
+        Action<JsonObject> patch,
+        CancellationToken cancellationToken)
     {
         var idCheck = ValidateServerId(serverId);
         if (idCheck.IsError)
@@ -346,10 +486,7 @@ public static partial class DysonCustomMcpConfigLoader
         if (node is not JsonObject obj)
             return new VoidResult<string>("Server config must be a JSON object.");
 
-        if (disabled)
-            obj["disabled"] = true;
-        else
-            obj.Remove("disabled");
+        patch(obj);
 
         return await WriteAsync(
                 workRoot,

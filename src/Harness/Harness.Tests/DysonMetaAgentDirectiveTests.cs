@@ -30,6 +30,14 @@ public class DysonMetaAgentDirectiveTests
     }
 
     [Fact]
+    public void Rename_rule_is_in_the_meta_agent_drone_directive_only()
+    {
+        MustContain(DysonAgentSystemPrompts.MetaAgentDroneDirective, "call RenameSession with a short human-readable title", "MetaAgentDroneDirective");
+        MustContain(DysonAgentSystemPrompts.MetaAgentDroneDirective, "Do not rename every turn", "MetaAgentDroneDirective");
+        MustNotContain(DysonAgentSystemPrompts.DroneDirective, "Session title:", "DroneDirective");
+    }
+
+    [Fact]
     public void Hud_bullet_is_in_the_meta_directive_only()
     {
         var meta = DysonAgentSystemPrompts.MetaAgentDirective;

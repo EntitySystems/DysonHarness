@@ -10,9 +10,13 @@ public sealed class DysonCustomMcpPromptUpdater : IAsyncDisposable
     private readonly object _gate = new();
     private readonly TimeSpan _debounce = TimeSpan.FromMilliseconds(300);
 
+    private readonly HashSet<string> _restartIds = new(StringComparer.Ordinal);
+
     private FileSystemWatcher? _watcher;
     private CancellationTokenSource? _debounceCts;
+    private TaskCompletionSource? _idle;
     private bool _pendingDuringRefresh;
+    private bool _restartAll;
     private State _state = State.Idle;
     private int _disposed;
 
@@ -81,11 +85,52 @@ public sealed class DysonCustomMcpPromptUpdater : IAsyncDisposable
 
     public void NotifyMcpActiveChanged() => EnqueueRefresh();
 
+    /// <summary>Forces a reconnect of <paramref name="serverId"/> (null = every server) on the next refresh.</summary>
     public void NotifyRestartRequested(string? serverId = null)
     {
-        // Targeted reconnect still goes through the same refresh path (plan).
-        _ = serverId;
+        lock (_gate)
+        {
+            if (serverId is null)
+                _restartAll = true;
+            else
+                _restartIds.Add(serverId);
+        }
+
         EnqueueRefresh();
+    }
+
+    /// <summary>Takes (and clears) the restarts requested since the last refresh.</summary>
+    internal (bool All, IReadOnlySet<string> Ids) TakePendingRestarts()
+    {
+        lock (_gate)
+        {
+            var taken = (_restartAll, (IReadOnlySet<string>)new HashSet<string>(_restartIds, StringComparer.Ordinal));
+            _restartAll = false;
+            _restartIds.Clear();
+            return taken;
+        }
+    }
+
+    /// <summary>Enqueues a refresh and waits until the updater is idle again, at most <paramref name="cap"/>.</summary>
+    internal async Task RefreshAndWaitAsync(TimeSpan cap)
+    {
+        EnqueueRefresh();
+        Task idle;
+        lock (_gate)
+        {
+            idle = _state == State.Idle
+                ? Task.CompletedTask
+                : (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+
+        await Task.WhenAny(idle, Task.Delay(cap)).ConfigureAwait(false);
+    }
+
+    private void SetIdleLocked()
+    {
+        _state = State.Idle;
+        _idle?.TrySetResult();
+        _idle = null;
     }
 
     /// <summary>Kick an immediate debounce cycle (also used after Retain).</summary>
@@ -159,7 +204,7 @@ public sealed class DysonCustomMcpPromptUpdater : IAsyncDisposable
                 }
                 else
                 {
-                    _state = State.Idle;
+                    SetIdleLocked();
                 }
             }
 
@@ -200,7 +245,7 @@ public sealed class DysonCustomMcpPromptUpdater : IAsyncDisposable
                 _watcher = null;
             }
 
-            _state = State.Idle;
+            SetIdleLocked();
         }
 
         await Task.CompletedTask.ConfigureAwait(false);

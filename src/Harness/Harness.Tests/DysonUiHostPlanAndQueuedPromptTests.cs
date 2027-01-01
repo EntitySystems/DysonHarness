@@ -113,6 +113,52 @@ public class DysonUiHostPlanAndQueuedPromptTests
     }
 
     [Fact]
+    public async Task Meta_root_mode_switch_from_host_is_refused_and_row_keeps_Meta_Agent()
+    {
+        await using var ctx = await HostContext.CreateAsync();
+        var workRoot = Path.Combine(Path.GetTempPath(), $"dyson-host-metalock-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workRoot);
+        try
+        {
+            var wd = await ctx.WorkDirectories.CreateAsync(workRoot, "MetaLock");
+            Assert.True(wd.IsSuccess, wd.IsError ? wd.Error : null);
+            var create = await ctx.Models.CreateProviderAsync(new DysonModelProviderEntity
+            {
+                DisplayName = "OpenAI Local",
+                ProviderKind = DysonProviderKinds.OpenAICompatible,
+                BaseUrl = "https://example.invalid/v1",
+                ApiKey = "sk-test",
+            });
+            Assert.True(create.IsSuccess, create.IsError ? create.Error : null);
+            var slug = await ctx.Models.AddSlugAsync(create.Value, "gpt-test", "GPT Test");
+            Assert.True(slug.IsSuccess, slug.IsError ? slug.Error : null);
+
+            var opened = await ctx.Host.OpenMetaAgentRootAsync(wd.Value, slug.Value);
+            Assert.True(opened.IsSuccess, opened.IsError ? opened.Error : null);
+            var session = ctx.Host.Session ?? throw new InvalidOperationException("Expected focused session.");
+            var turns = session.Turns.Count;
+
+            var switched = await ctx.Host.SetSessionAgentModeAsync(DysonAgentModes.Work);
+            Assert.True(switched.IsError);
+            Assert.Equal(DysonSessionPolicy.MetaModeLockedMessage, switched.Error);
+
+            // PromptAsync with a stale composer mode must refuse before queuing or switching.
+            var prompted = await ctx.Host.PromptAsync("hello", DysonAgentModes.Plan);
+            Assert.True(prompted.IsError);
+
+            Assert.Equal(DysonAgentModes.MetaAgent, session.Mode);
+            Assert.Equal(turns, session.Turns.Count);
+            var full = await ctx.Sessions.GetFullSessionAsync(session.PersistenceId);
+            Assert.True(full.IsSuccess, full.IsError ? full.Error : null);
+            Assert.Equal(DysonAgentModes.MetaAgent, full.Value.Session.AgentMode);
+        }
+        finally
+        {
+            try { Directory.Delete(workRoot, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
     public async Task Queued_multiline_prompt_round_trips_full_Text()
     {
         await using var ctx = await HostContext.CreateAsync();

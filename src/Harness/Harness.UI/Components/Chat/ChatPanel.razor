@@ -34,18 +34,22 @@
                 <div class="empty-state empty-state--session">
                     <p class="empty-state__message">Welcome Operator. What's the mission?</p>
                     <div class="btn-row empty-state__actions">
-                        <button type="button"
-                                class="btn"
-                                disabled="@SessionBusy"
-                                @onclick="OnCreatePlanAsync">
-                            Create plan
-                        </button>
-                        <button type="button"
-                                class="btn"
-                                disabled="@SessionBusy"
-                                @onclick="OnAskQuestionAsync">
-                            Ask question
-                        </button>
+                        @* These switch to Plan / Ask; a Meta Agent session never changes mode. *@
+                        @if (!DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode))
+                        {
+                            <button type="button"
+                                    class="btn"
+                                    disabled="@SessionBusy"
+                                    @onclick="OnCreatePlanAsync">
+                                Create plan
+                            </button>
+                            <button type="button"
+                                    class="btn"
+                                    disabled="@SessionBusy"
+                                    @onclick="OnAskQuestionAsync">
+                                Ask question
+                            </button>
+                        }
                         <button type="button"
                                 class="btn"
                                 disabled="@SessionBusy"

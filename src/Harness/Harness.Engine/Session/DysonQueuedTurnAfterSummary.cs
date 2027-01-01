@@ -47,6 +47,35 @@ public static class DysonQueuedTurnAfterSummary
     }
 
     /// <summary>
+    /// Allow-list of turns that survive an accepted <c>SubmitSubagentReport</c>: parent injections, explicit
+    /// user Normal turns (composer, remote, voice, question and secure-data answers), the first prompt and
+    /// inert UI-only kinds. Every automatic turn is dropped, including ParentEvent, ShellExited,
+    /// SubagentReportProcessing, StartNewTurn, compaction continuations, pipeline batches and the harness's
+    /// own Normal follow-ups. Deliberately narrower than <see cref="KeepAfterSummary"/>.
+    /// </summary>
+    public static bool KeepAfterReport(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+
+        if (turn.Instruction?.StartsWith(InjectedSubagentPromptPrefix, StringComparison.Ordinal) == true)
+            return true;
+
+        return turn.Kind switch
+        {
+            DysonAgentTurnKind.InitializeSession
+                or DysonAgentTurnKind.PlanResult
+                or DysonAgentTurnKind.DisplayInfo
+                or DysonAgentTurnKind.ModeSwitch
+                or DysonAgentTurnKind.WorktreeCreating => true,
+            DysonAgentTurnKind.Normal => !turn.FromStartNewTurn
+                                         && !turn.AfterSummaryResume
+                                         && !IsHarnessFollowUp(turn.Instruction)
+                                         && !DysonInjectedUserComments.IsPipelineText(turn.Instruction),
+            _ => false,
+        };
+    }
+
+    /// <summary>
     /// Classify-and-rebuild the session pending queue in order. Returns how many turns were dropped.
     /// </summary>
     public static int RetainPendingTurns(DysonAgentSession session)

@@ -20,12 +20,15 @@
     {
         <div class="a2ui-error" role="alert">@Error</div>
     }
-    @if (UsesModel3D)
-    {
-        <A2uiModel3DModal Item="_model3d" OnClose="CloseModel3D" />
-    }
-    <A2uiImageModal View="this" Item="_image" OnClose="CloseImage" />
-    <A2uiDirectoryModal View="this" Item="_directory" OnClose="CloseDirectory" />
+    @* Escape closes the open modal only: it must not reach a host's own Escape handler (the HUD drawer collapses on it). *@
+    <div class="a2ui-surface__modals" @onkeydown:stopPropagation="true">
+        @if (UsesModel3D)
+        {
+            <A2uiModel3DModal Item="_model3d" OnClose="CloseModel3D" />
+        }
+        <A2uiImageModal View="this" Item="_image" OnClose="CloseImage" />
+        <A2uiDirectoryModal View="this" Item="_directory" OnClose="CloseDirectory" />
+    </div>
 </div>
 
 @code {

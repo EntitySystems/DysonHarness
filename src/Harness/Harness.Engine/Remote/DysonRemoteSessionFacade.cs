@@ -289,27 +289,33 @@ public sealed partial class DysonRemoteSessionFacade
     /// <summary>
     /// C45: the Meta root's persistent HUD surface, or null when it has none (never written, deleted, or empty). A session that
     /// is not a Meta root has no HUD, so it answers null too. Unknown sessions answer <see cref="UnknownSessionError"/>.
-    /// The HUD allows no media or question components, so there is no C37 <c>@media</c> decoration (ponytail: revisit if that changes).
+    /// Like a chat surface it carries <c>embeddedQuestions</c> (QuestionSlot) and, for a known <paramref name="deviceId"/>, C37 <c>@media</c> tokens.
     /// </summary>
     public async Task<Result<MetaHudDto?, string>> GetMetaHudAsync(
         Guid sessionId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid deviceId = default)
     {
         var loaded = await LoadAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (loaded.IsError)
             return Result<MetaHudDto?, string>.AsError(IsNotFound(loaded.Error) ? UnknownSessionError : loaded.Error);
 
-        return Result<MetaHudDto?, string>.AsValue(IsMetaRoot(loaded.Value.Session) ? ProjectHud(loaded.Value.Session) : null);
+        var hud = IsMetaRoot(loaded.Value.Session) ? ProjectHud(loaded.Value.Session) : null;
+        if (hud is not null && deviceId != Guid.Empty)
+        {
+            var workDirectoryId = await WorkDirectoryIdAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            hud = hud with { Surface = await DecorateMediaAsync(deviceId, workDirectoryId, hud.Surface, cancellationToken).ConfigureAwait(false) };
+        }
+
+        return Result<MetaHudDto?, string>.AsValue(hud);
     }
 
     private static MetaHudDto? ProjectHud(DysonAgentSession session)
     {
         var turns = session.Turns.ToArray();
-        if (DysonMetaHud.Find(turns) is not { } hud)
-            return null;
-
-        // Not A2uiToJson: the HUD has no QuestionSlot, so there are no embeddedQuestions to project.
-        return new MetaHudDto(hud.TurnId, (JsonObject)JsonNode.Parse(DysonA2uiSurfaceSerializer.Serialize(hud.Surface)!)!);
+        return DysonMetaHud.Find(turns) is { } hud
+            ? new MetaHudDto(hud.TurnId, A2uiToJson(hud.Surface, DysonMetaHud.EmbeddedQuestions(turns, hud.Surface)))
+            : null;
     }
 
     /// <summary>
@@ -1127,7 +1133,7 @@ public sealed partial class DysonRemoteSessionFacade
     /// Meta root only (any other session gets a no-op lease): full <see cref="MetaAgentsDto"/> snapshots when the
     /// tree changes, full plan lists when the root's work directory plans change and (C40, when <c>onScratch</c> is set)
     /// full scratch lists when its scratch files change and (C45, when <c>onHud</c> is set) the HUD surface or null when it
-    /// is cleared, each coalesced to one push per
+    /// is cleared (re-pushed when an embedded question changes; <c>@media</c> decorated for a subscriber with a <c>deviceId</c>), each coalesced to one push per
     /// <see cref="MetaPanelPushIntervalMs"/>. Callbacks run on thread-pool threads and must not block. Ref-counted per
     /// Meta root; disposing the last lease unsubscribes from the bus.
     /// </summary>
@@ -1137,7 +1143,8 @@ public sealed partial class DysonRemoteSessionFacade
         Action<Guid, IReadOnlyList<PlanDto>> onPlans,
         CancellationToken cancellationToken = default,
         Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? onScratch = null,
-        Action<Guid, MetaHudDto?>? onHud = null)
+        Action<Guid, MetaHudDto?>? onHud = null,
+        Guid deviceId = default)
     {
         ArgumentNullException.ThrowIfNull(onAgents);
         ArgumentNullException.ThrowIfNull(onPlans);
@@ -1158,7 +1165,7 @@ public sealed partial class DysonRemoteSessionFacade
             workDirectoryId = full.Value.Session.WorkDirectoryId ?? Guid.Empty;
         }
 
-        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch, onHud);
+        var subscriber = new MetaSubscriber(onAgents, onPlans, onScratch, onHud, deviceId);
         MetaPanelFeed? created = null;
         lock (_feedGate)
         {
@@ -1320,13 +1327,13 @@ public sealed partial class DysonRemoteSessionFacade
             var surface = projection.SurfaceFor(turn, index, voice);
             if (surface is { Components.Count: > 0 })
             {
-                a2ui = A2uiToJson(surface, projection);
+                a2ui = A2uiToJson(surface, projection.EmbeddedFor(surface));
                 agentSurface = true;
             }
             else if (projection.QuestionCardFor(turn, index, voice) is { } card)
             {
                 // C34c: no agent form to draw, so the question's host-derived card is the a2ui.
-                a2ui = A2uiToJson(card, projection);
+                a2ui = A2uiToJson(card, projection.EmbeddedFor(card));
             }
         }
 
@@ -1663,7 +1670,8 @@ public sealed partial class DysonRemoteSessionFacade
         Action<Guid, MetaAgentsDto> OnAgents,
         Action<Guid, IReadOnlyList<PlanDto>> OnPlans,
         Action<Guid, IReadOnlyList<ScratchFileSummaryDto>>? OnScratch = null,
-        Action<Guid, MetaHudDto?>? OnHud = null);
+        Action<Guid, MetaHudDto?>? OnHud = null,
+        Guid DeviceId = default);
 
     private sealed class NoopLease : IDisposable
     {
@@ -1809,11 +1817,16 @@ public sealed partial class DysonRemoteSessionFacade
             _hudThrottle = new Throttle(() => _ = Task.Run(PushHudAsync), MetaPanelPushIntervalMs);
         }
 
-        // Fires on the publisher thread: only the cheap HUD-turn test and a Notify.
+        // Fires on the publisher thread: only cheap tests and a Notify. A question turn re-pushes only when the HUD slots it (QuestionSlot).
         private void OnHudTurn(object? sender, DysonAgentTurn turn)
         {
-            if (DysonMetaHud.IsHudTurn(turn))
+            if (DysonMetaHud.IsHudTurn(turn)
+                || (turn.UserQuestion is { } question
+                    && DysonMetaHud.FindTurn(_root.Turns.ToArray())?.A2uiSurface is { } hud
+                    && DysonA2uiSurfaces.QuestionSlotIds(hud).Contains(question.Id)))
+            {
                 _hudThrottle.Notify();
+            }
         }
 
         /// <summary>Handlers only call <see cref="Throttle.Notify"/>: they run on the publisher thread.</summary>
@@ -2053,7 +2066,10 @@ public sealed partial class DysonRemoteSessionFacade
                     {
                         try
                         {
-                            subscriber.OnHud?.Invoke(_rootId, hud);
+                            var pushed = hud is not null && subscriber.DeviceId != Guid.Empty
+                                ? hud with { Surface = await _owner.DecorateMediaAsync(subscriber.DeviceId, _workDirectoryId, hud.Surface, CancellationToken.None).ConfigureAwait(false) }
+                                : hud;
+                            subscriber.OnHud?.Invoke(_rootId, pushed);
                         }
                         catch (Exception)
                         {

@@ -116,6 +116,53 @@ public sealed partial class DysonWorkspaceToolExecutor
         }));
     }
 
+    /// <summary>
+    /// ActualizeA2UISurface: moves an existing surface to a new newest DisplayInfo turn (<see cref="DysonAgentSession.TryActualizeA2uiSurface"/>).
+    /// Hosts persist and push both turns through the usual TurnAdded / TurnUpdated path; a moved open question's pending row is
+    /// re-pointed by the TurnAdded insert (<see cref="DysonPendingUserQuestionHooks.InsertAsync"/> is idempotent per card).
+    /// </summary>
+    private DysonToolCallResult ActualizeA2uiSurface(DysonToolCall call)
+    {
+        var denied = RejectUnlessMetaAgent(call, "ActualizeA2UISurface");
+        if (denied is not null)
+            return denied;
+
+        string? surfaceId;
+        string? message;
+        try
+        {
+            using var doc = JsonDocument.Parse(ArgsOrEmpty(call));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return Error(call, "ActualizeA2UISurface: surfaceId is required.");
+            surfaceId = GetOptionalString(doc.RootElement, "surfaceId");
+            message = GetOptionalString(doc.RootElement, "message");
+        }
+        catch (JsonException)
+        {
+            return Error(call, "ActualizeA2UISurface: invalid JSON arguments.");
+        }
+
+        if (surfaceId is null)
+            return Error(call, "ActualizeA2UISurface: surfaceId is required.");
+        if (message is { Length: > 2000 })
+            return Error(call, "ActualizeA2UISurface: message is longer than 2000 characters.");
+
+        var moved = _session.TryActualizeA2uiSurface(surfaceId, message);
+        if (moved.IsError)
+            return Error(call, "ActualizeA2UISurface: " + moved.Error);
+
+        var m = moved.Value;
+        return Ok(call, JsonSerializer.Serialize(new
+        {
+            ok = true,
+            surfaceId = m.SurfaceId,
+            turnId = m.TurnId,
+            fromTurnId = m.FromTurnId,
+            // false: it already was the latest chat bubble, nothing changed.
+            moved = m.Moved,
+        }));
+    }
+
     /// <summary>Inline error strip (only when the error names a stub-safe surfaceId) plus the wire error as the tool result.</summary>
     private DysonToolCallResult A2uiError(DysonToolCall call, DysonA2uiError error, Guid? questionId, string? message)
     {

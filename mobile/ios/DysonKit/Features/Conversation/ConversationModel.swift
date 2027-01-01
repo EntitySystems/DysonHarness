@@ -332,12 +332,18 @@ final class ConversationModel {
         } catch {
             if let text = a2uiActionErrorText(error) { return failed(text) }
         }
-        // The question of the surface that acted: the turn's own, or the embedded card's (not the layout's).
-        let a2ui = store.turns.last(where: { $0.id == turnId })?.a2ui
+        // The question of the surface that acted: the turn's own, or the embedded card's (not the layout's). The HUD turn is never in
+        // the feed: its surface is the HUD's, and it reloads through GetMetaHud (a since-cursor on it would return an unrelated page).
+        let isHud = hud?.turnId == turnId
+        let a2ui = isHud ? hud?.surface : store.turns.last(where: { $0.id == turnId })?.a2ui
         let acted = a2ui?["surfaceId"]?.string == surfaceId
             ? a2ui : a2ui?["embeddedQuestions"]?.array?.first(where: { $0["card"]?["surfaceId"]?.string == surfaceId })?["card"]
         if let q = acted?["questionId"]?.string { a2uiAnswered.insert(q) }
-        if let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) { apply(r.turns) }
+        if isHud {
+            await loadHud(repo)
+        } else if let r = try? await repo.getConversation(sessionId, sinceTurnId: turnId) {
+            apply(r.turns)
+        }
         a2uiBusy.remove(turnId)
         a2uiErrors[turnId] = nil
     }

@@ -145,7 +145,8 @@ public sealed partial class DysonWorkspaceToolExecutor
                 call,
                 $"Tool '{call.ToolName}' is not available in this session's catalog " +
                 "(disabled by agent-mode policy or structural gate)." +
-                CatalogMissHint(call.ToolName));
+                CatalogMissHint(call.ToolName) +
+                CustomMcpDiscoveryHint(call.ToolName));
         }
 
         try
@@ -160,6 +161,8 @@ public sealed partial class DysonWorkspaceToolExecutor
 
             return call.ToolName switch
             {
+                "ListCustomMcps" => ListCustomMcps(call),
+                "DiscoverCustomMcp" => DiscoverCustomMcp(call),
                 "RenameSession" => await RenameSessionAsync(call, cancellationToken).ConfigureAwait(false),
                 "GetDateTime" => await GetDateTimeAsync(call, cancellationToken).ConfigureAwait(false),
                 "GetOpenRulesConfig" => await GetOpenRulesConfigAsync(call, cancellationToken).ConfigureAwait(false),
@@ -249,6 +252,7 @@ public sealed partial class DysonWorkspaceToolExecutor
                 "ReadTempFile" => await ReadTempFileAsync(call, cancellationToken).ConfigureAwait(false),
                 "RenderHtmlVisualization" => await RenderHtmlVisualizationAsync(call, cancellationToken).ConfigureAwait(false),
                 "RenderA2ui" => await RenderA2uiAsync(call, cancellationToken).ConfigureAwait(false),
+                "ActualizeA2UISurface" => ActualizeA2uiSurface(call),
                 "ListPipelineRuns" => await ListPipelineRunsAsync(call, cancellationToken).ConfigureAwait(false),
                 "GenerateImage" => await GenerateImageAsync(call, cancellationToken).ConfigureAwait(false),
                 "WriteFile" => await WriteFileAsync(call, cancellationToken).ConfigureAwait(false),
@@ -1224,7 +1228,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = DysonTaskCompletionFlow.CreateCompletionConfirmTurn(summary);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("CompleteTask"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1257,7 +1262,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = DysonTaskCompletionFlow.CreateReportSummaryTurn(rationale);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ConfirmTaskComplete"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1295,7 +1301,8 @@ public sealed partial class DysonWorkspaceToolExecutor
             return Error(call, "ContinueWork: reason or remainingWork is required.");
 
         var turn = DysonTaskCompletionFlow.CreateContinuationTurn(reason, remainingWork);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ContinueWork"));
 
         return Ok(call, JsonSerializer.Serialize(new
         {
@@ -1351,17 +1358,30 @@ public sealed partial class DysonWorkspaceToolExecutor
         if (string.IsNullOrWhiteSpace(rationale) && string.IsNullOrWhiteSpace(continuationInstructions))
             return Error(call, "ResumeCurrentTask: rationale or continuationInstructions is required.");
 
-        var turn = DysonRethinkToolUsageFlow.CreateResumeTurn(rationale, continuationInstructions);
-        _session.EnqueuePendingTurn(turn);
+        // Exactly one continuation per rethink turn: a second (same-stage) resume is an error, not a second turn.
+        var rethink = _session.InFlightPromptTurn ?? _session.Turns[^1];
+        if (!rethink.TryClaimContinuation())
+            return Error(call, "ResumeCurrentTask: continuation already queued for this rethink turn.");
 
-        return Ok(call, JsonSerializer.Serialize(new
-        {
-            status = "queued",
-            nextTurnKind = DysonAgentTurnKind.Normal.ToString(),
-            rationale,
-            continuationInstructions,
-        }));
+        var turn = DysonRethinkToolUsageFlow.CreateResumeTurn(rationale, continuationInstructions);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ResumeCurrentTask"));
+
+        return Ok(
+            call,
+            JsonSerializer.Serialize(new
+            {
+                status = "queued",
+                nextTurnKind = DysonAgentTurnKind.Normal.ToString(),
+                rationale,
+                continuationInstructions,
+            }),
+            endsCurrentTurn: true);
     }
+
+    /// <summary>The session already submitted its report: the follow-up turn was refused, so nothing is queued.</summary>
+    private static string TurnRefusedError(string tool) =>
+        $"{tool}: the session already submitted its report; no follow-up turn was queued.";
 
     private DysonToolCallResult ExpandThoughtProcess(DysonToolCall call)
     {
@@ -1383,7 +1403,8 @@ public sealed partial class DysonWorkspaceToolExecutor
         }
 
         var turn = _session.CreateExpandThoughtProcessTurn(focus);
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("ExpandThoughtProcess"));
 
         return Ok(
             call,
@@ -1414,7 +1435,8 @@ public sealed partial class DysonWorkspaceToolExecutor
 
         var turn = DysonAgentSession.CreateNormalTurn(promptInstructions);
         turn.FromStartNewTurn = true;
-        _session.EnqueuePendingTurn(turn);
+        if (!_session.EnqueuePendingTurn(turn))
+            return Error(call, TurnRefusedError("StartNewTurn"));
 
         return Ok(
             call,

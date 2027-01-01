@@ -52,6 +52,9 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
     /// the turn; it is not a failure to surface.
     /// </summary>
     public const string PromptDeferredError = "Prompt deferred: a background run is active on this session.";
+
+    /// <summary><see cref="EnqueuePrompt"/> refused an automatic turn: the session's report was accepted.</summary>
+    public const string ReportAcceptedDroppedError = "Turn dropped: the session already submitted its report.";
     private readonly ConcurrentDictionary<int, Task> _persistTasks = new();
     private readonly ConcurrentDictionary<int, Task> _executionTasks = new();
     private readonly SemaphoreSlim _graphGate = new(1, 1);
@@ -309,6 +312,13 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
 
         if (!turn.AllowEnqueue)
             return Result<DysonQueuedPrompt, string>.AsError("TaskEndReflect cannot be enqueued.");
+
+        // A reported child takes no automatic turn until a deliberate reopen (plan 552).
+        if (!session.ShouldRunAutomaticTurn(turn))
+        {
+            session.AppendLog($"report accepted: dropped late {turn.Kind} turn");
+            return Result<DysonQueuedPrompt, string>.AsError(ReportAcceptedDroppedError);
+        }
 
         var entry = new DysonQueuedPrompt
         {
@@ -1128,6 +1138,9 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
                 if (result.IsError && _supersededPromptCts.ContainsKey(linked))
                     return VoidResult<string>.AsError(PromptSupersededError);
 
+                // A report accepted during this prompt: automatic turns already copied into the FIFO go too.
+                RetainPrompts(sessionId, session.ShouldRunAutomaticTurn);
+
                 // A child no-report finish still reaches the watch below (hold / remind / synthesize).
                 if (result.IsError && !DysonChildReportWatch.IsHarnessNoReportError(result.Error))
                     return result;
@@ -1145,7 +1158,7 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
                         // Children and a pre-prompt summary already cleared _pendingTurns inside RunAsync.
                         // Classify the FIFO first: QueueFreshContinuationIfNeeded enqueues the fresh
                         // continuation onto the session queue, and a host drain copies it in afterwards.
-                        var fifoDropped = RetainPromptsAfterSummary(sessionId);
+                        var fifoDropped = RetainPrompts(sessionId, DysonQueuedTurnAfterSummary.KeepAfterSummary);
                         if (session.Parent is null)
                             DysonCompactionFlow.QueueFreshContinuationIfNeeded(session, resume: false, fifoDropped);
                     }
@@ -1820,10 +1833,11 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
     }
 
     /// <summary>
-    /// After a successful summary, drop harness follow-ups already copied into this session's FIFO.
+    /// Drops prompts already copied into this session's FIFO that <paramref name="keep"/> rejects: harness
+    /// follow-ups after a successful summary, or automatic turns after an accepted report. Order kept.
     /// Raises <see cref="DysonRuntimeChangeKind.Queue"/> when the queue changes.
     /// </summary>
-    private int RetainPromptsAfterSummary(Guid sessionId)
+    private int RetainPrompts(Guid sessionId, Func<DysonAgentTurn, bool> keep)
     {
         var dropped = 0;
         lock (_promptQueueGate)
@@ -1834,7 +1848,7 @@ public sealed partial class DysonSessionRuntime : IAsyncDisposable
             var kept = new Queue<DysonQueuedPrompt>();
             while (queue.TryDequeue(out var entry))
             {
-                if (DysonQueuedTurnAfterSummary.KeepAfterSummary(entry.Turn))
+                if (keep(entry.Turn))
                     kept.Enqueue(entry);
                 else
                     dropped++;

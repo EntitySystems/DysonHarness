@@ -111,6 +111,10 @@ Ship stubs now:
 
 `IDysonSubjectContext` carries `SubjectId` only today; future work may add roles / user id on the same context or a sibling `IDysonPrincipal`.
 
+## MCP OAuth in Cloud
+
+Remote MCP sign-in ([engine README](../engine/README.md#mcp-access)) is **not available in Cloud yet**: the server's `127.0.0.1` is not the user's machine, so a loopback callback cannot receive the browser redirect, and a custom MCP host is shared by work-directory id across subjects while tokens are per subject. In Cloud mode `DysonMcpOAuthService` skips the SDK OAuth path, uses no stored tokens, reports `MCP sign-in is not available in cloud mode yet` on a 401 and refuses `AuthorizeAsync` with the same message. Credential rows (`mcp_oauth_credentials`, `mcp_oauth_clients`, [models.md](models.md#mcp-oauth-credentials-mcp_oauth_credentials-mcp_oauth_clients)) already carry `SubjectId`, so a later Cloud sign-in (paste-back or an HTTPS callback route on the cloud host) stays per subject.
+
 ## Related
 
 - Workspace FS cloud note (separate from persistence subjects): [work-directories.md — Cloud hosting / custom implementations](work-directories.md#cloud-hosting--custom-implementations)

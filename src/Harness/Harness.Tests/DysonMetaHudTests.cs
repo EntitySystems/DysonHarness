@@ -113,22 +113,76 @@ public class DysonMetaHudTests
 
     [Theory]
     [InlineData("Image", "\"url\":\"https://example.com/a.png\"")]
+    [InlineData("Image", "\"path\":\"a.png\"")]
+    [InlineData("ImageGallery", "\"images\":[\"https://example.com/a.png\",\"b.png\"]")]
+    [InlineData("LocalVideo", "\"path\":\"a.mp4\"")]
+    [InlineData("Model3D", "\"path\":\"a.glb\"")]
     [InlineData("AudioPlayer", "\"path\":\"a.mp3\"")]
-    public void Disallowed_component_is_VALIDATION_FAILED_and_changes_nothing(string component, string props)
+    public void Media_components_validate_in_the_HUD(string component, string props)
     {
         var session = new StubSession();
-        var bad = JsonNode.Parse($"{{\"id\":\"x\",\"component\":\"{component}\",{props}}}")!.AsObject();
+        var media = JsonNode.Parse($"{{\"id\":\"x\",\"component\":\"{component}\",\"@catalogId\":\"{DysonCatalog}\",{props}}}")!.AsObject();
 
         var result = session.TryApplyA2ui(
-            Parse(Create(Hud, new JsonObject { ["id"] = "root", ["component"] = "Column", ["children"] = new JsonArray("x") }, bad)),
+            Parse(Create(Hud, new JsonObject { ["id"] = "root", ["component"] = "Column", ["children"] = new JsonArray("x") }, media)),
             null,
             null);
 
-        Assert.True(result.IsError);
-        Assert.Equal(DysonA2uiProtocol.ValidationFailed, result.Error.Code);
-        Assert.Equal("/messages/0", result.Error.Path);
-        Assert.Contains("not allowed in the HUD (meta_hud_surface)", result.Error.Message, StringComparison.Ordinal);
-        Assert.Empty(session.Turns);
+        Assert.False(result.IsError, result.IsError ? result.Error.Message : null);
+        Assert.True(result.Value.Rendered);
+        Assert.Contains("x", DysonMetaHud.Find(session.Turns)!.Value.Surface.Components.Keys);
+    }
+
+    [Fact]
+    public void HUD_QuestionSlot_applies_and_never_hides_the_chat_card_or_blocks_a_chat_layout()
+    {
+        var session = new StubSession();
+        var question = Open(session);
+
+        var hud = session.TryApplyA2ui(Parse(Slot(Hud, question.Id)), null, null);
+        Assert.False(hud.IsError, hud.IsError ? hud.Error.Message : null);
+
+        Assert.Contains(MetaChatItems.Build(session.Turns, []), i => i.UserQuestion?.Id == question.Id);
+        var questionTurn = session.Turns.Single(t => t.UserQuestion is not null);
+        Assert.False(DysonA2uiFeedProjection.Build(session.Turns).IsEmbedded(questionTurn));
+
+        // The HUD and one chat layout may embed the same question, in either order.
+        var layout = session.TryApplyA2ui(Parse(Slot("lay", question.Id)), null, null);
+        Assert.False(layout.IsError, layout.IsError ? layout.Error.Message : null);
+        Assert.True(DysonA2uiFeedProjection.Build(session.Turns).IsEmbedded(questionTurn));
+        var again = session.TryApplyA2ui(Parse(Slot(Hud, question.Id)), null, null);
+        Assert.False(again.IsError, again.IsError ? again.Error.Message : null);
+
+        // Unknown question and a duplicate slot in the HUD itself are still rejected.
+        Assert.True(session.TryApplyA2ui(Parse(Slot(Hud, Guid.NewGuid())), null, null).IsError);
+    }
+
+    [Fact]
+    public void EmbeddedQuestions_returns_the_open_then_the_answered_question_and_an_answered_slot_still_updates()
+    {
+        var session = new StubSession();
+        var question = Open(session);
+        Assert.False(session.TryApplyA2ui(Parse(Slot(Hud, question.Id)), null, null).IsError);
+        var surface = DysonMetaHud.Find(session.Turns)!.Value.Surface;
+
+        Assert.Null(DysonMetaHud.EmbeddedQuestions(session.Turns, surface)[question.Id]!.Answer);
+
+        Assert.False(session.TryRecordUserQuestionAnswer(question.Id, ["A"], null).IsError);
+        Assert.NotNull(DysonMetaHud.EmbeddedQuestions(session.Turns, surface)[question.Id]!.Answer);
+
+        var update = session.TryApplyA2ui(
+            Parse(Env("updateComponents", new JsonObject { ["surfaceId"] = Hud, ["components"] = new JsonArray(Text("title", "after")) })),
+            null,
+            null);
+        Assert.False(update.IsError, update.IsError ? update.Error.Message : null);
+
+        // An unknown id maps to null (withdrawn); no slots means the shared empty map.
+        var ghostSlot = new JsonObject { ["id"] = "g", ["component"] = "QuestionSlot", ["@catalogId"] = DysonCatalog, ["questionId"] = Guid.NewGuid().ToString("D") };
+        var ghost = surface with { Components = new Dictionary<string, JsonObject>(surface.Components) { ["g"] = ghostSlot } };
+        Assert.Contains(DysonMetaHud.EmbeddedQuestions(session.Turns, ghost), p => p.Key != question.Id && p.Value is null);
+        Assert.Same(
+            MetaChatItems.NoEmbeddedQuestions,
+            DysonMetaHud.EmbeddedQuestions(session.Turns, new DysonA2uiSurface(Hud, null, new Dictionary<string, JsonObject>(), new JsonObject(), 1, null)));
     }
 
     [Fact]
@@ -255,6 +309,18 @@ public class DysonMetaHudTests
         Assert.False(DysonMetaHud.IsHudCall(Call("RenderA2ui", "{}")));
         Assert.False(DysonMetaHud.IsHudCall(Call("RenderA2ui", "{\"messages\":[]}")));
     }
+
+    private const string DysonCatalog = "a2ui://dyson/catalogs/v1/catalog.json";
+
+    private static DysonUserQuestion Open(StubSession session) =>
+        session.AppendDisplayInfoTurn("Which?", userQuestion: new DysonUserQuestion(Guid.NewGuid(), "Which?", ["A", "B"], false, true, null)).UserQuestion!;
+
+    private static JsonObject Slot(string surfaceId, Guid questionId) =>
+        Create(
+            surfaceId,
+            new JsonObject { ["id"] = "root", ["component"] = "Column", ["children"] = new JsonArray("title", "q") },
+            Text("title", "hud"),
+            new JsonObject { ["id"] = "q", ["component"] = "QuestionSlot", ["@catalogId"] = DysonCatalog, ["questionId"] = questionId.ToString("D") });
 
     internal static string HudArgs(string surfaceId) =>
         new JsonObject

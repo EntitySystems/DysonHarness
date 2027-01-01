@@ -165,6 +165,9 @@
         SyncSelectedSlugFromSession();
         SyncReasoningEffortFromHost();
         SyncContextTokensFromHost();
+        // "Open full session" lands here with the session already focused; without this the composer
+        // keeps the Work default and the next send would switch the session's mode.
+        SyncSelectedAgentModeFromSession();
         RefreshSessionLogRows();
 
         if (_selectedSlugId is null)
@@ -705,7 +708,8 @@
 
     private async Task PromptAsync(string prompt)
     {
-        await Host.PromptAsync(prompt, _selectedAgentMode);
+        // A Meta Agent session keeps its mode: send without a mode so a stale composer pick cannot block the send.
+        await Host.PromptAsync(prompt, DysonSessionPolicy.IsMetaAgent(Host.Session?.Mode) ? null : _selectedAgentMode);
         SyncSelectedAgentModeFromSession();
         await RefreshSessionsAsync();
     }

@@ -37,6 +37,7 @@ public static class DysonMetaAgentTools
     /// <summary>Exact Meta Agent catalog when browser tools are not on the pipeline (no project file/shell/wait/completion tools). <c>WriteTempFile</c> and <c>ReadTempFile</c> are temp-scoped. Browser names are not listed here.</summary>
     public static readonly IReadOnlyList<string> AllowedToolNames =
     [
+        "ActualizeA2UISurface",
         "BeginBuildPlan",
         "CanCreateNote",
         "CreateMetaScratchFile",
@@ -564,6 +565,25 @@ public static class DysonMetaAgentTools
                     "description":"A2UI v1.0 agent-to-renderer messages, each {\"version\":\"1.0\", <one of createSurface|updateComponents|updateDataModel|deleteSurface>}. All messages target one surfaceId."},
                   "questionId":{"type":"string","description":"Open PostUserQuestion id. Binds the surface to that card; a Button action.event answers it."},
                   "message":{"type":"string","maxLength":2000,"description":"Bubble text when a new unbound surface is created. Default 'Interactive view'."}}}
+                """,
+        };
+
+        yield return new DysonMcpTool
+        {
+            Name = "ActualizeA2UISurface",
+            Description =
+                "Move (re-surface) an existing A2UI surface to the bottom of the meta chat as the newest message, " +
+                "so the user can see it again without scrolling. " +
+                "Use it when a surface the user needs to look at has scrolled far up, instead of re-creating it. " +
+                "The surface's current state (components and data model) moves; the old bubble keeps its text with a 'Moved' note and no surface. " +
+                "It also renders again if it had aged out of the newest-50 window. " +
+                "A form bound to an open question moves with its question; an answered one cannot move. " +
+                "Not for meta_hud_surface (the HUD is a drawer, not a bubble). Unknown surfaceIds are an error.",
+            InputSchemaJson = """
+                {"type":"object","additionalProperties":false,"required":["surfaceId"],
+                 "properties":{
+                  "surfaceId":{"type":"string","description":"Id of an existing surface created with RenderA2ui."},
+                  "message":{"type":"string","maxLength":2000,"description":"Optional short bubble text for the moved surface. Default: the old bubble's text."}}}
                 """,
         };
 

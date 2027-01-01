@@ -8,7 +8,7 @@
 @inject IJSRuntime Js
 
 @* Model3D card: header (title + expand) and a Blazor-owned viewport slot. The three.js iframe is JS-owned and lives in
-   MetaChatFeed's model3d layer, positioned over the slot, so surface re-renders never reload it (A2uiModel3D.razor.js).
+   MetaChatFeed's (or MetaHudDrawer's) model3d layer, positioned over the slot, so surface re-renders never reload it (A2uiModel3D.razor.js).
    Card data is DysonA2uiModel3D (Engine); bytes come from the existing /__dyson/file-preview route. *@
 <div class="a2ui-model3d" @attributes="Aria">
     <div class="a2ui-model3d__header">

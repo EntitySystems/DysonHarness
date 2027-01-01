@@ -412,6 +412,12 @@ public static class DysonAppSettingKeys
                 : SpeechVoiceModeCallsign);
     }
 
+    /// <summary><c>extensions.{id}.enabled</c>: <c>"true"</c> when the extension is globally enabled; absent = off.</summary>
+    public static string ExtensionEnabled(string extensionId) => $"extensions.{extensionId}.enabled";
+
+    /// <summary><c>extensions.{id}.settings</c>: compact JSON object of the extension's validated settings.</summary>
+    public static string ExtensionSettings(string extensionId) => $"extensions.{extensionId}.settings";
+
     /// <summary>
     /// Lenient. A trimmed integer in 1000..10000 is returned. Missing, blank, non-numeric, or
     /// out of range returns <paramref name="fallback"/>. A bad row must never block voice.

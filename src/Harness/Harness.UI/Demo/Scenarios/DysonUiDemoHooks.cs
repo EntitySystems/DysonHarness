@@ -401,7 +401,7 @@ public sealed class DysonUiDemoHooks : IDysonDemoHooks
             // Meta Agent roots are undeletable by policy (host, runtime, and repository).
             // The sandbox root is demoted to Work, live and persisted, so the normal host
             // delete unregisters it from this circuit and the runtime and cascades its rows.
-            liveSession?.ApplyAgentMode(DysonAgentModes.Work);
+            liveSession?.ApplyAgentModeUnguarded(DysonAgentModes.Work);
             var demoted = await _sessions.UpdateSessionMetaAsync(
                 new DysonSessionMetaUpdate { SessionId = sessionId, AgentMode = DysonAgentModes.Work },
                 ct).ConfigureAwait(true);

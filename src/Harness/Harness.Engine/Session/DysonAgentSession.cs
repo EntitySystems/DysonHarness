@@ -103,6 +103,11 @@ public abstract class DysonAgentSession
     private bool _inFlightSummaryResume;
     private int _childReportRemindersSent;
     private bool _subagentReportAccepted;
+    // Both guarded by _terminalGate. Set by an accepted report: automatic turns are purged, refused at
+    // enqueue and refused at start until a deliberate reopen (a parent message or an explicit user turn).
+    // The generation bumps on accept and on that reopen, so an automatic turn stamped before either is stale.
+    private bool _reportBlocksAutomaticTurns;
+    private int _reportGeneration;
     private string? _systemPromptSuffix;
     private string _voiceSidecarMemory = "";
 
@@ -134,11 +139,61 @@ public abstract class DysonAgentSession
         McpPipeline.ConfigureInterAgentTools(0);
         DysonSessionToolsetBuilder.OmitSubmitSubagentReport(McpPipeline);
         DysonSessionToolsetBuilder.ReapplyDisabledTools(
-            McpPipeline, Config, Mode, ResolveModelSlugId());
+            McpPipeline, Config, Mode, ResolveModelSlugId(), DiscoveredCustomMcpServerIds);
     }
 
-    private Guid? ResolveModelSlugId() =>
+    internal Guid? ResolveModelSlugId() =>
         Provider is OpenAiCompatibleAgentProvider oai ? oai.SlugId : null;
+
+    // Per-session (children share the parent's Config, so this cannot live there): runtime only, never persisted.
+    // _pending holds this round's DiscoverCustomMcp calls; they join _discovered at the next provider-request
+    // boundary so the request's tools[] and the executor gate (both read McpPipeline) can never disagree mid-round.
+    private readonly object _customMcpDiscoveryGate = new();
+    private readonly HashSet<string> _discoveredCustomMcps = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingCustomMcps = new(StringComparer.Ordinal);
+
+    /// <summary>Active-only snapshot of custom MCP server ids this session discovered (pending ones excluded).</summary>
+    public IReadOnlySet<string> DiscoveredCustomMcpServerIds
+    {
+        get
+        {
+            lock (_customMcpDiscoveryGate)
+                return new HashSet<string>(_discoveredCustomMcps, StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>True when the id is active or queued for the next request boundary (what <c>ListCustomMcps</c> reports).</summary>
+    internal bool IsCustomMcpDiscovered(string serverId)
+    {
+        lock (_customMcpDiscoveryGate)
+            return _discoveredCustomMcps.Contains(serverId) || _pendingCustomMcps.Contains(serverId);
+    }
+
+    /// <summary>Queues a discovery for the next request boundary. True only when the id was in neither set.</summary>
+    internal bool RequestCustomMcpDiscovery(string serverId)
+    {
+        lock (_customMcpDiscoveryGate)
+            return !_discoveredCustomMcps.Contains(serverId) && _pendingCustomMcps.Add(serverId);
+    }
+
+    /// <summary>
+    /// Provider-request boundary: promotes queued discoveries and rebuilds this session's custom catalog once.
+    /// True when anything was promoted.
+    /// </summary>
+    protected internal bool ApplyPendingCustomMcpDiscovery()
+    {
+        lock (_customMcpDiscoveryGate)
+        {
+            if (_pendingCustomMcps.Count == 0)
+                return false;
+
+            _discoveredCustomMcps.UnionWith(_pendingCustomMcps);
+            _pendingCustomMcps.Clear();
+        }
+
+        Config.CustomMcpHost?.ReapplyTo(this);
+        return true;
+    }
 
     /// <summary>0 = root, 1 = direct child of root, 2+ = deeper.</summary>
     public int ComputeDepth()
@@ -470,8 +525,26 @@ public abstract class DysonAgentSession
     /// Rebuilds <see cref="Mode"/> / <see cref="SystemPrompt"/> and the MCP catalog for a
     /// mid-session mode switch (full rebuild so re-enabled tools return).
     /// No-op (no generation bump) when <paramref name="agentMode"/> matches current mode.
+    /// Refuses per <see cref="DysonSessionPolicy.ValidateAgentModeChange"/>: a Meta Agent session keeps its mode,
+    /// and no session switches into Meta Agent.
     /// </summary>
     public VoidResult<string> ApplyAgentMode(string agentMode, string? systemPromptSuffix = null)
+    {
+        if (string.IsNullOrWhiteSpace(agentMode))
+            return new VoidResult<string>("Agent mode is required.");
+
+        var allowed = DysonSessionPolicy.ValidateAgentModeChange(Mode, agentMode);
+        if (allowed.IsError)
+            return allowed;
+
+        return ApplyAgentModeUnguarded(agentMode, systemPromptSuffix);
+    }
+
+    /// <summary>
+    /// <see cref="ApplyAgentMode"/> without the Meta Agent lock. Harness-owned teardown only (the demo sandbox
+    /// demotes its Meta root to Work so the normal delete path can remove it). Never a user-facing path.
+    /// </summary>
+    internal VoidResult<string> ApplyAgentModeUnguarded(string agentMode, string? systemPromptSuffix = null)
     {
         if (string.IsNullOrWhiteSpace(agentMode))
             return new VoidResult<string>("Agent mode is required.");
@@ -498,7 +571,8 @@ public abstract class DysonAgentSession
             Mode,
             interAgentDepth: ComputeDepth(),
             omitRootTaskCompletionTools: Parent is not null,
-            modelSlugId: ResolveModelSlugId());
+            modelSlugId: ResolveModelSlugId(),
+            discoveredCustomMcps: DiscoveredCustomMcpServerIds);
         SystemPrompt = ComposeSystemPrompt(prompt.Value);
         SystemPromptGeneration++;
         AppendLog($"mode → {Mode} (system prompt + toolset rebuilt)");
@@ -550,7 +624,8 @@ public abstract class DysonAgentSession
             Mode,
             interAgentDepth: ComputeDepth(),
             omitRootTaskCompletionTools: Parent is not null,
-            modelSlugId: ResolveModelSlugId());
+            modelSlugId: ResolveModelSlugId(),
+            discoveredCustomMcps: DiscoveredCustomMcpServerIds);
         SystemPrompt = ComposeSystemPrompt(prompt.Value);
         SystemPromptGeneration++;
         AppendLog(voice is null ? "voice mode off" : "voice mode on");
@@ -1032,7 +1107,8 @@ public abstract class DysonAgentSession
         DysonSessionToolsetBuilder.OmitRootTaskCompletionTools(child.McpPipeline);
         child.McpPipeline.ConfigureInterAgentTools(child.ComputeDepth());
         DysonSessionToolsetBuilder.ReapplyDisabledTools(
-            child.McpPipeline, child.Config, child.Mode, child.ResolveModelSlugId());
+            child.McpPipeline, child.Config, child.Mode, child.ResolveModelSlugId(),
+            child.DiscoveredCustomMcpServerIds);
         child.Config.CustomMcpHost?.AttachSession(child);
         child.Config.PluginMcpHost?.AttachSession(child);
     }
@@ -2285,16 +2361,167 @@ public abstract class DysonAgentSession
         }
     }
 
-    /// <summary>Queues a harness follow-up turn (completion confirm, report, inject, etc.).</summary>
-    public void EnqueuePendingTurn(DysonAgentTurn turn)
+    /// <summary>
+    /// Queues a harness follow-up turn (completion confirm, report, inject, etc.). After an accepted
+    /// <c>SubmitSubagentReport</c> an automatic turn (not <see cref="DysonQueuedTurnAfterSummary.KeepAfterReport"/>)
+    /// is dropped and logged, and false is returned. Admission and the accept-time purge share
+    /// <c>_terminalGate</c>, so an enqueue is either purged by the accept or refused after it.
+    /// </summary>
+    public bool EnqueuePendingTurn(DysonAgentTurn turn)
     {
         ArgumentNullException.ThrowIfNull(turn);
-        _pendingTurns.Enqueue(turn);
+        lock (_terminalGate)
+        {
+            if (!_reportBlocksAutomaticTurns || DysonQueuedTurnAfterSummary.KeepAfterReport(turn))
+            {
+                // A re-queued turn keeps its first stamp, so a rebuild cannot refresh a stale one.
+                turn.ReportGeneration ??= _reportGeneration;
+                _pendingTurns.Enqueue(turn);
+                return true;
+            }
+        }
+
+        AppendLog($"report accepted: dropped late {turn.Kind} turn");
+        return false;
     }
 
-    /// <summary>Dequeues the next pending harness turn, if any.</summary>
-    public bool TryDequeuePendingTurn(out DysonAgentTurn turn) =>
-        _pendingTurns.TryDequeue(out turn!);
+    /// <summary>
+    /// Dequeues the next pending harness turn, if any. A stale automatic turn (see
+    /// <see cref="ShouldRunAutomaticTurn"/>) is discarded on the way out.
+    /// </summary>
+    public bool TryDequeuePendingTurn(out DysonAgentTurn turn)
+    {
+        var stale = 0;
+        var found = false;
+        lock (_terminalGate)
+        {
+            while (_pendingTurns.TryDequeue(out turn!))
+            {
+                if (!IsStaleAutomaticTurnLocked(turn))
+                {
+                    found = true;
+                    break;
+                }
+
+                stale++;
+            }
+        }
+
+        if (stale > 0)
+            AppendLog($"report accepted: dropped {stale} stale queued harness turn(s)");
+        return found;
+    }
+
+    /// <summary>
+    /// False for an automatic turn that must not run: a report was accepted and no deliberate reopen
+    /// happened since, or the turn was stamped before the latest accept/reopen. Parent injections and
+    /// explicit user turns (<see cref="DysonQueuedTurnAfterSummary.KeepAfterReport"/>) always run.
+    /// Hosts ask this before draining a queued or interrupt-driven turn.
+    /// </summary>
+    public bool ShouldRunAutomaticTurn(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        lock (_terminalGate)
+            return !IsStaleAutomaticTurnLocked(turn);
+    }
+
+    /// <summary>
+    /// Start choke point (every provider prompt, before <see cref="BeginInFlightPrompt"/> can reopen):
+    /// refuses a stale automatic turn, logging once. A kept turn starting while blocked is the deliberate
+    /// reopen: it lifts the block and bumps the generation in the same section.
+    /// </summary>
+    internal bool TryAdmitTurnStart(DysonAgentTurn turn)
+    {
+        ArgumentNullException.ThrowIfNull(turn);
+        lock (_terminalGate)
+        {
+            if (DysonQueuedTurnAfterSummary.KeepAfterReport(turn))
+            {
+                LiftReportBlockLocked();
+                return true;
+            }
+
+            if (!IsStaleAutomaticTurnLocked(turn))
+                return true;
+        }
+
+        AppendLog($"report accepted: refused to start stale {turn.Kind} turn");
+        return false;
+    }
+
+    /// <summary>
+    /// Interrupt-queue ParentEvent turn on a session whose report was accepted: the turn is not run, so the
+    /// child's <c>TriggerParentEvent</c> wait is failed here instead of hanging. True when refused.
+    /// </summary>
+    public bool RefuseStaleParentEvent(DysonAgentTurn turn, Guid? eventId)
+    {
+        if (ShouldRunAutomaticTurn(turn))
+            return false;
+
+        if (eventId is Guid id && id != Guid.Empty)
+            _ = FailPendingParentEvent(id, ParentReportedEventError);
+        AppendLog("report accepted: parent event not run; child wait failed");
+        return true;
+    }
+
+    /// <summary>Reply a child's pending event gets when this session already reported.</summary>
+    public const string ParentReportedEventError =
+        "TriggerParentEvent: the parent already submitted its report and is not taking events. Continue on your own judgment or SubmitSubagentReport.";
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. A host-built FullSummarize (the user's Summarize action, never
+    /// stamped by the session queue) is not stale: it never reopens (<see cref="BeginInFlightPrompt"/>) and is
+    /// not a follow-up of the report. A queued one (stamped) is purged like any automatic turn.
+    /// </summary>
+    private bool IsStaleAutomaticTurnLocked(DysonAgentTurn turn) =>
+        !DysonQueuedTurnAfterSummary.KeepAfterReport(turn)
+        && !(turn.Kind == DysonAgentTurnKind.FullSummarize && turn.ReportGeneration is null)
+        && (_reportBlocksAutomaticTurns
+            || (turn.ReportGeneration is int stamped && stamped != _reportGeneration));
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. Deliberate reopen after a report: lift the block and bump the
+    /// generation, so an automatic turn stamped earlier (one a concurrent queue rebuild put back after the
+    /// accept purge) stays refused and is dropped here. No-op unless a report set the block.
+    /// </summary>
+    private void LiftReportBlockLocked()
+    {
+        if (!_reportBlocksAutomaticTurns)
+            return;
+
+        _ = BlockAutomaticTurnsLocked();
+        _reportBlocksAutomaticTurns = false;
+    }
+
+    /// <summary>
+    /// Caller holds <see cref="_terminalGate"/>. Accepted report: block automatic turns, bump the generation
+    /// and purge every queued automatic turn, keeping parent injections and user turns in order.
+    /// Returns how many were dropped (the caller logs outside the gate).
+    /// </summary>
+    private int BlockAutomaticTurnsLocked()
+    {
+        _reportBlocksAutomaticTurns = true;
+        _reportGeneration++;
+        var kept = new List<DysonAgentTurn>();
+        var dropped = 0;
+        while (_pendingTurns.TryDequeue(out var queued))
+        {
+            if (DysonQueuedTurnAfterSummary.KeepAfterReport(queued))
+                kept.Add(queued);
+            else
+                dropped++;
+        }
+
+        foreach (var queued in kept)
+            _pendingTurns.Enqueue(queued);
+        return dropped;
+    }
+
+    private void LogReportPurge(int dropped)
+    {
+        if (dropped > 0)
+            AppendLog($"report accepted: dropped {dropped} queued harness turn(s)");
+    }
 
     /// <summary>True when at least one harness follow-up turn is still queued on the session.</summary>
     public bool HasPendingTurn => !_pendingTurns.IsEmpty;
@@ -2748,7 +2975,8 @@ public abstract class DysonAgentSession
 
     /// <summary>Explore never compacts and the voice sidecar has nothing to act on; FullSummarize is the compaction.</summary>
     private bool WarnsBeforeCompaction(DysonAgentTurn turn) =>
-        turn.Kind != DysonAgentTurnKind.FullSummarize
+        turn.CanTriggerSummarize
+        && turn.Kind != DysonAgentTurnKind.FullSummarize
         && !string.Equals(Mode, DysonAgentModes.Explore, StringComparison.OrdinalIgnoreCase)
         && !DysonSessionPolicy.IsVoiceSidecar(Mode);
 
@@ -3653,6 +3881,11 @@ public abstract class DysonAgentSession
                 "Harness auto-failed after 2 failed SubmitSubagentReport calls this turn (no parseable summary).";
             if (TryMarkTerminal(DysonSessionStatus.Failed, failSummary))
             {
+                // The harness report for this turn: same purge and block as an accepted report.
+                int purged;
+                lock (_terminalGate)
+                    purged = BlockAutomaticTurnsLocked();
+                LogReportPurge(purged);
                 await PersistTerminalChildStatusAsync(
                         this,
                         DysonSessionStatus.Failed,
@@ -3748,6 +3981,7 @@ public abstract class DysonAgentSession
             previous = Status;
             Status = DysonSessionStatus.Active;
             _subagentReportAccepted = false;
+            LiftReportBlockLocked();
             deferredMerge = _deferredMergeCts;
             _deferredMergeCts = null;
             next = Status;
@@ -3833,6 +4067,7 @@ public abstract class DysonAgentSession
         DysonSessionStatus next = default;
         string? raisedSummary = null;
         var changed = false;
+        var purged = 0;
         lock (_terminalGate)
         {
             if (Status is DysonSessionStatus.Completed or DysonSessionStatus.Blocked)
@@ -3858,6 +4093,8 @@ public abstract class DysonAgentSession
                 ? previous
                 : status;
             _subagentReportAccepted = true;
+            // Same section as the status flip: an enqueue is either purged here or refused after it.
+            purged = BlockAutomaticTurnsLocked();
             LastReportSummary = summary;
             _terminalTcs.TrySetResult((Status, summary));
             next = Status;
@@ -3865,6 +4102,7 @@ public abstract class DysonAgentSession
             changed = true;
         }
 
+        LogReportPurge(purged);
         if (changed)
         {
             StatusChanged?.Invoke(this, new DysonSessionStatusChangedEventArgs
@@ -4547,6 +4785,15 @@ public abstract class DysonAgentSession
             LastReportSummary = reason == DysonTurnInterruptionReasons.ApplicationRestart
                 ? DysonChildReportWatch.ApplicationRestartReason
                 : reason ?? LastReportSummary;
+        }
+
+        // A resumed reported child stays guarded: automatic turns wait for a deliberate reopen (plan 552).
+        // Interrupted is an application restart, not a report, so it is left open for the resume path.
+        if (state.Session.ParentSessionId is not null
+            && Status is DysonSessionStatus.Completed or DysonSessionStatus.Failed
+                or DysonSessionStatus.Blocked or DysonSessionStatus.Stopped)
+        {
+            _reportBlocksAutomaticTurns = true;
         }
 
         if (IsTerminal)
@@ -5581,16 +5828,8 @@ public abstract class DysonAgentSession
             }
             else
             {
-                if (hud)
-                {
-                    var banned = surface.Components.Values
-                        .Select(c => DysonA2uiSurfaces.Name(c))
-                        .FirstOrDefault(n => n is not null && DysonMetaHud.DisallowedComponents.Contains(n));
-                    if (banned is not null)
-                        return A2uiFail(surfaceId, "/messages/0", $"{banned} is not allowed in the HUD ({DysonMetaHud.SurfaceId})");
-                    if (replacing)
-                        surface = surface with { Revision = current!.Revision + 1 };
-                }
+                if (hud && replacing)
+                    surface = surface with { Revision = current!.Revision + 1 };
 
                 var slotError = CheckQuestionSlots(surface, current, messages);
                 if (slotError is not null)
@@ -5620,6 +5859,124 @@ public abstract class DysonAgentSession
 
         TurnUpdated?.Invoke(this, updated);
         return Result<DysonA2uiApplied, DysonA2uiError>.AsValue(applied);
+    }
+
+    /// <summary>Line appended to a bubble whose surface <see cref="TryActualizeA2uiSurface"/> moved to the bottom of the chat.</summary>
+    public const string A2uiMovedMarker = "Moved to the latest message.";
+
+    /// <summary>
+    /// ActualizeA2UISurface: moves the live surface <paramref name="surfaceId"/> off its DisplayInfo turn onto one newly
+    /// appended DisplayInfo turn, so it is the newest chat bubble and the newest surface of the render window. The old
+    /// bubble keeps its text plus <see cref="A2uiMovedMarker"/> and no surface (one live copy). A surface bound to an open
+    /// question moves together with that question card; one bound to an answered question is refused. The HUD, unknown
+    /// ids and error stubs are refused. Already the latest visible bubble (and no new text) is a no-op (<c>Moved</c> false).
+    /// </summary>
+    public Result<DysonA2uiActualized, string> TryActualizeA2uiSurface(string surfaceId, string? message)
+    {
+        if (string.IsNullOrWhiteSpace(surfaceId))
+            return Result<DysonA2uiActualized, string>.AsError("surfaceId is required.");
+        if (string.Equals(surfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal))
+            return Result<DysonA2uiActualized, string>.AsError(
+                $"{DysonMetaHud.SurfaceId} is the session HUD (a drawer above the chat), not a chat bubble; it cannot be moved.");
+
+        var newText = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
+        DysonAgentTurn old;
+        DysonAgentTurn added;
+        lock (_userQuestionGate)
+        {
+            var turn = FindA2uiSurfaceTurn(surfaceId);
+            if (turn?.A2uiSurface is not { } surface)
+                return Result<DysonA2uiActualized, string>.AsError($"surface '{surfaceId}' not found.");
+            if (surface.Components.Count == 0)
+                return Result<DysonA2uiActualized, string>.AsError(
+                    $"surface '{surfaceId}' has no render (only an error); fix it with RenderA2ui first.");
+            if (surface.QuestionId is { } bound)
+            {
+                if (turn.UserQuestion is not { Answer: null })
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' is bound to a question that is already answered or withdrawn; it cannot be moved.");
+                // An embedded question hides its own card and bound form, so the moved bubble would show nothing.
+                if (FindOtherSurfaceEmbedding(bound, surfaceId) is { } layout)
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' answers a question embedded in surface '{layout}'; move that surface instead.");
+            }
+
+            // Moving an aged-out layout back into the window must not embed a question twice (CheckQuestionSlots invariant).
+            foreach (var slotted in DysonA2uiSurfaces.QuestionSlotIds(surface))
+            {
+                if (FindOtherSurfaceEmbedding(slotted, surfaceId) is { } other)
+                    return Result<DysonA2uiActualized, string>.AsError(
+                        $"surface '{surfaceId}' embeds a question that surface '{other}' already embeds; it cannot be moved.");
+            }
+
+            var lastVisible = -1;
+            for (var i = TurnHistory.Count - 1; i >= 0; i--)
+            {
+                if (DysonMetaChatWindow.IsVisible(TurnHistory[i]))
+                {
+                    lastVisible = i;
+                    break;
+                }
+            }
+
+            if (lastVisible >= 0 && ReferenceEquals(TurnHistory[lastVisible], turn)
+                && (newText is null || newText == turn.AssistantText))
+            {
+                return Result<DysonA2uiActualized, string>.AsValue(
+                    new DysonA2uiActualized(turn.Id, turn.Id, surfaceId, Moved: false, turn));
+            }
+
+            var text = newText ?? StripMovedMarker(turn.AssistantText);
+            if (string.IsNullOrWhiteSpace(text))
+                text = "Interactive view";
+            if (text == DysonMetaHud.TurnText)
+                text = "\\" + text;
+
+            var questionMoves = surface.QuestionId is not null;
+            var now = DateTime.UtcNow;
+            added = new DysonAgentTurn
+            {
+                Kind = DysonAgentTurnKind.DisplayInfo,
+                AssistantText = text,
+                StartedUtc = now,
+                CompletedUtc = now,
+                UserQuestion = questionMoves ? turn.UserQuestion : null,
+                A2uiSurface = surface with { LastError = null },
+            };
+            if (turn.ConversationActions.Count > 0)
+                added.RestoreConversationActions(turn.ConversationActions);
+
+            // The surface's actions were hidden behind it (the surface wins); they travel with it so the old bubble shows no stray pills.
+            turn.A2uiSurface = null;
+            turn.RestoreConversationActions([]);
+            if (questionMoves)
+                turn.UserQuestion = null;
+            turn.AssistantText = AppendMovedMarker(turn.AssistantText);
+            old = turn;
+
+            // ponytail: appended under the gate like TryApplyA2ui; TurnAdded handlers then run inside the (reentrant) gate.
+            AddTurn(added);
+        }
+
+        TurnUpdated?.Invoke(this, old);
+        return Result<DysonA2uiActualized, string>.AsValue(
+            new DysonA2uiActualized(added.Id, old.Id, surfaceId, Moved: true, added));
+    }
+
+    private static string AppendMovedMarker(string? assistantText)
+    {
+        var text = (assistantText ?? "").TrimEnd();
+        if (text.EndsWith(A2uiMovedMarker, StringComparison.Ordinal))
+            return text;
+        return text.Length == 0 ? A2uiMovedMarker : text + "\n\n" + A2uiMovedMarker;
+    }
+
+    private static string StripMovedMarker(string? assistantText)
+    {
+        var text = (assistantText ?? "").TrimEnd();
+        while (text.EndsWith(A2uiMovedMarker, StringComparison.Ordinal))
+            text = text[..^A2uiMovedMarker.Length].TrimEnd();
+        return text;
     }
 
     /// <summary>
@@ -5710,7 +6067,8 @@ public abstract class DysonAgentSession
 
     /// <summary>
     /// QuestionSlot session checks on the applied, unpublished surface. Ids the previous revision already
-    /// embedded skip the open check, so a slot whose question was answered later still updates.
+    /// embedded skip the open check, so a slot whose question was answered later still updates. The HUD drawer is
+    /// independent of chat embedding: it may embed a question a chat layout also embeds (no cross-surface check).
     /// </summary>
     private DysonA2uiError? CheckQuestionSlots(
         DysonA2uiSurface surface,
@@ -5725,6 +6083,7 @@ public abstract class DysonAgentSession
             ? new HashSet<Guid>()
             : new HashSet<Guid>(DysonA2uiSurfaces.QuestionSlotIds(current));
         var seen = new HashSet<Guid>();
+        var hud = string.Equals(surface.SurfaceId, DysonMetaHud.SurfaceId, StringComparison.Ordinal);
         foreach (var id in ids)
         {
             string? reason = null;
@@ -5734,7 +6093,7 @@ public abstract class DysonAgentSession
                 reason = "QuestionSlot: question is this surface's own bound question";
             else if (!before.Contains(id) && CheckOpenQuestion(id) is not null)
                 reason = "QuestionSlot: question not found or not open";
-            else if (FindOtherSurfaceEmbedding(id, surface.SurfaceId) is { } other)
+            else if (!hud && FindOtherSurfaceEmbedding(id, surface.SurfaceId) is { } other)
                 reason = $"QuestionSlot: question already embedded in surface {other}";
 
             if (reason is not null)
@@ -5750,7 +6109,8 @@ public abstract class DysonAgentSession
 
     /// <summary>
     /// Another rendered surface already embedding <paramref name="questionId"/>. An aged-out surface (outside the
-    /// newest-50 window) does not render its slot, so it does not block a new embedding.
+    /// newest-50 window) does not render its slot, so it does not block a new embedding. The HUD turn never counts
+    /// (a drawer slot does not hide the chat card, see <see cref="DysonMetaHud"/>).
     /// </summary>
     private string? FindOtherSurfaceEmbedding(Guid questionId, string surfaceId)
     {
@@ -5761,6 +6121,7 @@ public abstract class DysonAgentSession
             var turn = Turns[i];
             if (turn.Kind != DysonAgentTurnKind.DisplayInfo
                 || turn.A2uiSurface is not { } other
+                || DysonMetaHud.IsHudTurn(turn)
                 || string.Equals(other.SurfaceId, surfaceId, StringComparison.Ordinal))
                 continue;
             if (DysonA2uiSurfaces.QuestionSlotIds(other).Contains(questionId))

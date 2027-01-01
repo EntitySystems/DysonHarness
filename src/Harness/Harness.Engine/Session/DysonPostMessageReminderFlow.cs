@@ -24,6 +24,7 @@ public static class DysonPostMessageReminderFlow
         "PostConversationMessage",
         "PostUserQuestion",
         "RenderA2ui",
+        "ActualizeA2UISurface",
         "RequestSecureData",
     };
 
